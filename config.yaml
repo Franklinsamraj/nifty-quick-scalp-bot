@@ -1,0 +1,82 @@
+# Credentials belong in .env, not here.
+strategy:
+  target_points: 10.0
+  strike_step: 50
+  trailing_activation_minutes: 0
+  square_off: "15:15"
+
+risk:
+  lots: 1
+  exit_lots: 1
+
+# SENSEX S1-S3 use the same rules and parameters as their NIFTY counterparts.
+# New Sensex workers start in paper mode; each can be switched to live separately.
+sensex:
+  enabled: true
+  security_id: "51"
+  strike_step: 100
+
+vwma_strategy:
+  enabled: true
+  auto_strike: true
+  product_type: "MARGIN"
+
+  nifty_security_id: "13"
+  nifty_exchange_segment: "IDX_I"
+  entry_lots: 1
+  exit_lots: 1
+  partial_exit_lots: 0
+  entry_start: "09:31"
+  entry_end: "14:59"
+  mandatory_exit_time: "15:10"
+  enable_orb_filter: false
+  orb_minutes: 5
+  vwma_length: 20
+  nifty_ema_length: 20
+  points_sl: 10.0
+  points_target: 10.0
+  enable_trailing_sl: true
+  enable_fixed_target: true
+
+# Strategy 3: 9-EMA / 14-SMA on 1m and 3m plus index Supertrend confirmation.
+ma_crossover_strategy:
+  enabled: true
+  auto_strike: true
+  product_type: "MARGIN"
+  nifty_security_id: "13"
+  nifty_exchange_segment: "IDX_I"
+  entry_lots: 1
+  exit_lots: 1
+  target_points: 10.0
+  mandatory_exit_time: "15:15"
+
+cross_strategy:
+  allow_parallel_strategy_positions: true
+  allow_opposite_strategy_positions: false
+  # Applies only to combined realized P/L from LIVE strategies.
+  # Set to null or manage it from the dashboard to disable the gate.
+  global_max_daily_loss_rupees: null
+
+dhan:
+  api_base_url: "https://api.dhan.co/v2"
+  market_feed_url: "wss://api-feed.dhan.co"
+  order_feed_url: "wss://api-order-update.dhan.co"
+  nifty_security_id: "13"
+  nifty_exchange_segment: "IDX_I"
+  nifty_instrument_type: "INDEX"
+  option_exchange_segment: "NSE_FNO"
+  option_instrument_type: "OPTIDX"
+  request_timeout_seconds: 15
+
+operations:
+  state_database: "runtime/quick_scalp_live.sqlite3"
+  log_file: "logs/quick_scalp_live.log"
+  # Loopback-only; Tailscale Serve exposes it privately to the tailnet.
+  dashboard_host: "127.0.0.1"
+  dashboard_port: 8700
+  feed_stale_seconds: 12
+  reconcile_seconds: 2
+  startup_history_minutes: 390
+  # Options cannot use STOP_LOSS_MARKET. The protective stop is STOP_LOSS
+  # with a sell limit this many ticks below the trigger price.
+  option_stop_limit_buffer_ticks: 2

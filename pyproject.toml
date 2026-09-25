@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nifty-quick-scalp-live-dhan"
+version = "1.0.0"
+description = "Risk-controlled NIFTY ITM+1 09:15 high/VWAP live trading service for DhanHQ"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+  "python-dotenv>=1.0,<2",
+  "fastapi>=0.116,<1",
+  "PyYAML>=6.0,<7",
+  "requests>=2.32,<3",
+  "truststore>=0.10,<1",
+  "uvicorn>=0.35,<1",
+  "websocket-client>=1.8,<2",
+  "tzdata>=2025.2",
+]
+
+[project.optional-dependencies]
+dev = ["httpx>=0.28,<1", "pytest>=8,<10"]
+
+[project.scripts]
+nifty-quick-scalp = "quick_scalp_live.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["quick_scalp_live*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.setuptools.package-data]
+quick_scalp_live = ["dashboard.html"]

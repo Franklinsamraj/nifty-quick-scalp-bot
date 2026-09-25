@@ -1,0 +1,14 @@
+.env
+.venv/
+.venv-old/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.pytest_tmp/
+test_tmp/
+runtime/
+logs/
+review_artifacts/
+*.egg-info/
+*.tar.gz
+*.exe

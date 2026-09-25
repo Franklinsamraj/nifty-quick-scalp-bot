@@ -1,0 +1,66 @@
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sys
+
+# Use the operating system's trusted certificate roots.  This keeps HTTPS
+# verification enabled on Windows networks that install their own trusted CA.
+import truststore
+truststore.inject_into_ssl()
+
+from .broker import DhanLiveBroker
+from .config import ConfigurationError, load_settings
+from .marketdata import DhanRestClient
+from .runner import TradingBot, configure_logging, install_signal_handlers
+from .store import StateStore
+
+
+def parser() -> argparse.ArgumentParser:
+    root = argparse.ArgumentParser(
+        prog="nifty-quick-scalp",
+        description="Dhan NIFTY ITM+1 09:15-high/VWAP trading service")
+    root.add_argument("command", nargs="?", default="run",
+                      choices=("run", "preflight", "status"))
+    root.add_argument("--config", default="config.yaml",
+                      help="YAML config path (default: config.yaml)")
+    root.add_argument("--mode", choices=("paper", "live"),
+                      help="paper is default; live also requires LIVE_TRADING_CONFIRM")
+    root.add_argument("--lots", type=int, help="number of exchange lots")
+    root.add_argument("--verbose", action="store_true")
+    return root
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parser().parse_args(argv)
+    try:
+        # Preflight itself does not place orders, so it can inspect static-IP setup
+        # without requiring the live-order unlock phrase.
+        selected_mode = "paper" if args.command == "preflight" else args.mode
+        settings = load_settings(
+            args.config, mode=selected_mode, lots=args.lots,
+            max_loss_per_trade=None)
+        configure_logging(settings.log_file, args.verbose)
+        if args.command == "status":
+            print(json.dumps(StateStore(settings.state_database).status(),
+                             indent=2, default=str))
+            return
+        if args.command == "preflight":
+            rest = DhanRestClient(
+                settings.client_id, settings.access_token,
+                settings.api_base_url, settings.request_timeout)
+            result = DhanLiveBroker(
+                rest, option_stop_limit_buffer_ticks=settings.option_stop_limit_buffer_ticks).preflight()
+            print(json.dumps({"ok": True, **result}, indent=2, default=str))
+            return
+        bot = TradingBot(settings)
+        install_signal_handlers(bot)
+        bot.run()
+    except (ConfigurationError, RuntimeError, OSError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
+
+
+if __name__ == "__main__":
+    main()

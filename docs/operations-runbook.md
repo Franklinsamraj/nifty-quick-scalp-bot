@@ -1,0 +1,143 @@
+# Operations runbook
+
+Run every command below from the project root:
+
+```powershell
+cd "C:\Users\frank\OneDrive\Documents\Trading\Algo\Nifty Quick Scalp bot"
+```
+
+## Run locally
+
+### First-time setup or broken virtual environment
+
+```powershell
+.\scripts\ensure-venv.ps1 -InstallDependencies
+```
+
+If `.env` does not exist yet, create it once and add the current Dhan client ID
+and access token:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Keep `TRADING_MODE=paper`. Leave `LIVE_TRADING_CONFIRM` empty unless live order
+placement is deliberately required.
+
+### Start the bot in paper mode
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+python -m quick_scalp_live preflight
+python -m quick_scalp_live run --mode paper
+```
+
+Open <http://127.0.0.1:8700/>. Stop the local process with `Ctrl+C`.
+
+If PowerShell prevents virtual-environment activation, run the interpreter
+directly:
+
+```powershell
+.\.venv\Scripts\python.exe -m quick_scalp_live run --mode paper
+```
+
+## Test locally
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider
+node deployment\check_dashboard_syntax.cjs
+node deployment\check_dashboard_views.cjs
+```
+
+## Deploy and restart AWS
+
+The current Lightsail static IP is `13.127.32.7`. The deployment script's
+default SSH key is:
+
+```text
+C:\Users\frank\Downloads\keys\LightsailDefaultKey-ap-south-1.pem
+```
+
+Deploy the current source and restart the service:
+
+```powershell
+.\deployment\deploy_to_lightsail.ps1 -LightsailIP 13.127.32.7
+```
+
+The script excludes `.env`, `.venv`, runtime state, and logs from replacement.
+It packages the source, uploads it, validates it, synchronizes it to
+`/opt/nifty-quick-scalp`, installs the package, restarts the service, and prints
+the final systemd status.
+
+If the SSH key moves:
+
+```powershell
+.\deployment\deploy_to_lightsail.ps1 `
+  -LightsailIP 13.127.32.7 `
+  -KeyPath "C:\path\to\LightsailDefaultKey-ap-south-1.pem"
+```
+
+## Check AWS status and logs
+
+```powershell
+ssh -i "C:\Users\frank\Downloads\keys\LightsailDefaultKey-ap-south-1.pem" ubuntu@13.127.32.7 "sudo systemctl status nifty-quick-scalp --no-pager"
+```
+
+```powershell
+ssh -i "C:\Users\frank\Downloads\keys\LightsailDefaultKey-ap-south-1.pem" ubuntu@13.127.32.7 "sudo journalctl -u nifty-quick-scalp -n 100 --no-pager"
+```
+
+Restart without deploying code:
+
+```powershell
+ssh -i "C:\Users\frank\Downloads\keys\LightsailDefaultKey-ap-south-1.pem" ubuntu@13.127.32.7 "sudo systemctl restart nifty-quick-scalp && sudo systemctl status nifty-quick-scalp --no-pager"
+```
+
+## Open the AWS dashboard securely
+
+Do not expose dashboard port 8700 publicly. Create an SSH tunnel:
+
+```powershell
+ssh -i "C:\Users\frank\Downloads\keys\LightsailDefaultKey-ap-south-1.pem" -N -L 8700:127.0.0.1:8700 ubuntu@13.127.32.7
+```
+
+Keep that terminal open and browse to <http://127.0.0.1:8700/>. Stop the tunnel
+with `Ctrl+C`.
+
+### Mobile access through Tailscale
+
+The dashboard remains bound to `127.0.0.1:8700` on AWS and is not exposed by
+the Lightsail public firewall. On the AWS instance, install/connect Tailscale
+once and publish the local dashboard only to the tailnet:
+
+```bash
+curl -fsSL https://tailscale.com/install.sh | sh
+sudo tailscale up
+sudo tailscale serve --bg 8700
+tailscale serve status
+```
+
+Install Tailscale on the phone, sign into the same tailnet, and open the HTTPS
+URL shown by `tailscale serve status`. Do not enable Tailscale Funnel and do not
+open TCP port 8700 in the Lightsail public firewall.
+
+## Update only the AWS Dhan token
+
+After updating the token in the local `.env`, run:
+
+```powershell
+.\deployment\update_lightsail_token.ps1 -LightsailIP 13.127.32.7
+```
+
+This updates the protected AWS environment file and restarts the service. It
+does not deploy source code or copy the rest of the local `.env`.
+
+## Safety notes
+
+- Never commit or upload `.env` or the SSH private key.
+- Confirm the dashboard shows all strategies flat before a manual restart.
+- New deployments preserve `/opt/nifty-quick-scalp/runtime`, logs, `.env`, and
+  the protected `/etc/nifty-quick-scalp.env` file.
+- All strategies start in paper mode. Switching an individual card to Live
+  remains an explicit dashboard action and requires the live confirmation
+  phrase on the host.

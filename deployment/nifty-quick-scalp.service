@@ -1,0 +1,24 @@
+[Unit]
+Description=NIFTY Quick Scalp Dhan live trading bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/nifty-quick-scalp
+EnvironmentFile=/etc/nifty-quick-scalp.env
+ExecStart=/opt/nifty-quick-scalp/.venv/bin/python -m quick_scalp_live run --config /opt/nifty-quick-scalp/config.yaml
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/nifty-quick-scalp/runtime /opt/nifty-quick-scalp/logs
+
+[Install]
+WantedBy=multi-user.target
