@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Strategy Deployments</title>
+<style>
+:root{--bg:#f4f6fb;--panel:#fff;--soft:#f0f3fa;--text:#16213a;--muted:#6b7794;--border:#e1e6f2;--up:#16a34a;--down:#dc2626;--accent:#4f46e5;--warn:#b45309;--shadow:0 1px 2px rgba(20,30,60,.06),0 6px 20px rgba(20,30,60,.06);color-scheme:light}
+:root[data-theme="dark"],:root[data-theme="midnight"]{--bg:#0d1220;--panel:#151c2f;--soft:#1b2440;--text:#e6ebf7;--muted:#8f9bb8;--border:#263050;--up:#34d399;--down:#f87171;--accent:#818cf8;--warn:#fbbf24;--shadow:0 1px 2px rgba(0,0,0,.4),0 8px 24px rgba(0,0,0,.35);color-scheme:dark}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0d1220;--panel:#151c2f;--soft:#1b2440;--text:#e6ebf7;--muted:#8f9bb8;--border:#263050;--up:#34d399;--down:#f87171;--accent:#818cf8;--warn:#fbbf24;--shadow:0 1px 2px rgba(0,0,0,.4),0 8px 24px rgba(0,0,0,.35);color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:0 16px}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+.top{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:16px 0 8px;max-width:1300px;margin:0 auto}
+.brand h1{margin:0;font-size:20px}.brand p{margin:2px 0 0;color:var(--muted);font-size:12px}
+nav{display:flex;flex-wrap:wrap;gap:8px}
+.btn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--border);background:var(--panel);color:var(--text);border-radius:10px;padding:7px 12px;font:inherit;font-size:13px;cursor:pointer;text-decoration:none}
+.btn:hover{border-color:var(--accent);text-decoration:none}.btn:disabled{opacity:.5;cursor:not-allowed}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}.btn.danger{color:var(--down);border-color:color-mix(in srgb,var(--down) 50%,var(--border))}
+.btn.armed{background:var(--down);border-color:var(--down);color:#fff}
+.pill{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:3px 10px;font-size:11px;font-weight:600;border:1px solid var(--border);background:var(--soft);color:var(--muted);white-space:nowrap}
+.pill i{width:7px;height:7px;border-radius:50%;background:var(--muted);display:inline-block}.pill.ok i{background:var(--up)}.pill.warn i{background:var(--warn)}
+.pill.paper{color:var(--accent)}
+main{max-width:1300px;margin:0 auto;padding-bottom:40px;display:grid;grid-template-columns:minmax(300px,420px) 1fr;gap:16px;align-items:start}
+@media (max-width:900px){main{grid-template-columns:1fr}}
+.panel{background:var(--panel);border:1px solid var(--border);border-radius:16px;box-shadow:var(--shadow);padding:16px;min-width:0}
+.panel h2{margin:0 0 4px;font-size:16px}.hint{color:var(--muted);font-size:12px;margin:0 0 12px}
+.notice{grid-column:1/-1;background:color-mix(in srgb,var(--warn) 12%,var(--panel));border:1px solid color-mix(in srgb,var(--warn) 45%,var(--border));border-radius:12px;padding:10px 14px;font-size:13px}
+.types{display:grid;gap:8px;margin-bottom:12px}
+.type{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--border);border-radius:12px;padding:10px 12px;cursor:pointer;background:var(--soft)}
+.type input{margin-top:3px}.type.on{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,var(--panel))}
+.type b{display:block}.type span{color:var(--muted);font-size:12px}
+label{display:block;font-size:12px;color:var(--muted);margin:10px 0 3px;font-weight:600}
+input[type=text],input[type=number],select{width:100%;border:1px solid var(--border);background:var(--panel);color:var(--text);border-radius:9px;padding:8px 10px;font:inherit}
+input:focus,select:focus{outline:2px solid color-mix(in srgb,var(--accent) 50%,transparent);border-color:var(--accent)}
+.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:0 12px}
+.field small{display:block;color:var(--muted);font-size:11px;margin-top:2px}
+.mode{display:flex;gap:8px;margin:6px 0}
+.mode label{margin:0;display:flex;gap:6px;align-items:center;border:1px solid var(--border);border-radius:9px;padding:7px 10px;color:var(--text);font-weight:600;flex:1}
+.mode label.off{opacity:.5}
+.err{display:none;margin:10px 0 0;padding:8px 10px;border-radius:9px;background:color-mix(in srgb,var(--down) 12%,var(--panel));border:1px solid var(--down);font-size:13px}.err.on{display:block}
+.ok-msg{display:none;margin:10px 0 0;padding:8px 10px;border-radius:9px;background:color-mix(in srgb,var(--up) 12%,var(--panel));border:1px solid var(--up);font-size:13px}.ok-msg.on{display:block}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.dep{border:1px solid var(--border);border-radius:14px;padding:12px 14px;margin-bottom:12px;background:var(--panel)}
+.dep header{display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:flex-start}
+.dep h3{margin:0;font-size:15px}.dep .sub{color:var(--muted);font-size:12px}
+.tags{display:flex;gap:6px;flex-wrap:wrap}
+.kv{display:flex;flex-wrap:wrap;gap:4px 18px;margin:8px 0;font-size:13px}.kv span{color:var(--muted)}.kv b{font-variant-numeric:tabular-nums}
+.pos{color:var(--up)}.neg{color:var(--down)}
+.edit{display:none;margin-top:8px;border-top:1px dashed var(--border);padding-top:8px}.edit.on{display:block}
+.cap{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:6px}
+.empty{border:1px dashed var(--border);border-radius:14px;padding:24px;text-align:center;color:var(--muted)}
+details.retired{margin-top:10px;color:var(--muted)}details.retired summary{cursor:pointer;font-size:13px}
+details.retired div{padding:6px 0;font-size:13px}
+</style>
+</head>
+<body>
+<div class="top">
+  <div class="brand"><h1>Strategy Deployments</h1><p>Deploy extra instances of your strategies with their own parameters</p></div>
+  <nav>
+    <a class="btn primary" href="/updated">Updated Dashboard</a>
+    <a class="btn" href="/">Trading dashboard</a>
+    <button class="btn" id="theme" type="button">Theme</button>
+  </nav>
+</div>
+<main>
+  <div class="notice"><b>Paper only for now.</b> Deployments run on live market data with simulated fills; they never place real orders, never block your three live strategies, and never count toward the live P&amp;L lock. Live deployment arrives in a later release. Entry windows and re-entry rules follow each strategy's built-in rules and cannot be changed per deployment.</div>
+
+  <section class="panel" aria-labelledby="new-h">
+    <h2 id="new-h">New deployment</h2>
+    <p class="hint">Pick a strategy, name it and set its parameters. It starts paused so you can check it first.</p>
+    <div class="types" id="types" role="radiogroup" aria-label="Strategy type"></div>
+    <label for="name">Name</label>
+    <input type="text" id="name" maxlength="40" placeholder="e.g. Nifty scalp · 2 lots · tight stop" autocomplete="off">
+    <label>Mode</label>
+    <div class="mode"><label><input type="radio" name="mode" value="paper" checked> Paper</label><label class="off" title="Live deployment is not available yet"><input type="radio" name="mode" value="live" disabled> Live <span class="pill">soon</span></label></div>
+    <div class="fields" id="newFields"></div>
+    <div class="err" id="newErr" role="alert"></div><div class="ok-msg" id="newOk" role="status"></div>
+    <div class="actions"><button class="btn primary" id="deploy" type="button">Deploy to paper</button><button class="btn" id="reset" type="button">Reset form</button></div>
+  </section>
+
+  <section class="panel" aria-labelledby="list-h">
+    <div class="cap"><h2 id="list-h" style="margin:0">Deployments</h2><span class="pill" id="cap">0 of 6 active</span></div>
+    <div id="list"></div>
+    <details class="retired" id="retiredBox" hidden><summary id="retiredSum">Retired</summary><div id="retired"></div></details>
+  </section>
+</main>
+<script>
+(function(){
+'use strict';
+var DATA={types:{},params:{},deployments:[],max:6}, status=null, selected=null, editOpen={}, armed={}, busy=false;
+function $(id){return document.getElementById(id)}
+function esc(v){return String(v==null?'':v).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+function num(v){var n=Number(v);return Number.isFinite(n)?n:null}
+function inr(v){var n=num(v);if(n===null)return '—';return (n>0?'+':n<0?'-':'')+'₹'+Math.abs(n).toLocaleString('en-IN',{maximumFractionDigits:0})}
+function cls(v){var n=num(v);return !n?'':(n>0?'pos':'neg')}
+function getTheme(){try{return localStorage.getItem('algo-theme')}catch(e){return null}}
+function applyTheme(t){var r=document.documentElement;if(t==='light'||t==='dark'||t==='midnight')r.setAttribute('data-theme',t);else r.removeAttribute('data-theme')}
+$('theme').addEventListener('click',function(){var cur=document.documentElement.getAttribute('data-theme')||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light');var n=cur==='light'?'dark':'light';try{localStorage.setItem('algo-theme',n)}catch(e){}applyTheme(n)});
+applyTheme(getTheme());
+
+function call(method,url,body){
+  return fetch(url,{method:method,cache:'no-store',headers:{'X-Requested-With':'quick-scalp-dashboard','Content-Type':'application/json'},body:body?JSON.stringify(body):undefined})
+   .then(function(r){return r.json().catch(function(){return {}}).then(function(j){if(!r.ok||j.ok===false)throw new Error(j.detail||j.error||('Request failed ('+r.status+')'));return j})});
+}
+var BASE_KEY={QS_NIFTY:'existing_strategy',QS_SENSEX:'sensex_existing_strategy',N2:'index_consensus_strategy'};
+var DESC={QS_NIFTY:'Buys the strike that clears the 09:15 high and VWAP on Nifty options.',QS_SENSEX:'The same Quick Scalp rules on Sensex options.',N2:'Enters Nifty options on completed-candle Supertrend alignment; exits by your chosen Supertrend rule.'};
+
+/* ---------- form generation from the server schema ---------- */
+function defaults(kind){
+  var out={},base=(status&&status[BASE_KEY[kind]]&&status[BASE_KEY[kind]].trade_controls)||{};
+  (DATA.params[kind]||[]).forEach(function(p){out[p.key]=base[p.key]!=null?base[p.key]:p.default});return out;
+}
+function fieldHtml(prefix,p,value){
+  var id=prefix+'_'+p.key,h='<div class="field"><label for="'+id+'">'+esc(p.label)+'</label>';
+  if(p.kind==='select'){h+='<select id="'+id+'" data-k="'+p.key+'" data-kind="select">'+p.options.map(function(o){return '<option value="'+esc(o)+'"'+(String(o)===String(value)?' selected':'')+'>'+esc(o)+'</option>'}).join('')+'</select>'}
+  else{h+='<input type="number" id="'+id+'" data-k="'+p.key+'" data-kind="'+p.kind+'" value="'+esc(value)+'"'+(p.min!=null?' min="'+p.min+'"':'')+(p.max!=null?' max="'+p.max+'"':'')+' step="'+(p.kind==='int'?'1':'any')+'" inputmode="decimal">'}
+  return h+(p.help?'<small>'+esc(p.help)+'</small>':'')+'</div>';
+}
+function readFields(root){
+  var out={};
+  Array.prototype.forEach.call(root.querySelectorAll('[data-k]'),function(el){
+    var k=el.getAttribute('data-k'),kind=el.getAttribute('data-kind');
+    if(kind==='select'){var o=el.value;out[k]=/^-?\d+(\.\d+)?$/.test(o)?Number(o):o}
+    else{if(el.value==='')throw new Error('Enter a value for '+el.previousSibling.textContent);out[k]=Number(el.value)}
+  });
+  return out;
+}
+function renderTypes(){
+  var keys=Object.keys(DATA.types);if(!selected&&keys.length)selected=keys[0];
+  $('types').innerHTML=keys.map(function(k){return '<label class="type'+(k===selected?' on':'')+'"><input type="radio" name="type" value="'+k+'"'+(k===selected?' checked':'')+'><div><b>'+esc(DATA.types[k].label)+'</b><span>'+esc(DESC[k]||'')+'</span></div></label>'}).join('');
+  renderNewFields(false);
+}
+function renderNewFields(keepValues){
+  var vals=keepValues?safeRead($('newFields')):defaults(selected);
+  $('newFields').innerHTML=(DATA.params[selected]||[]).map(function(p){return fieldHtml('new',p,vals[p.key]!=null?vals[p.key]:p.default)}).join('');
+}
+function safeRead(root){try{return readFields(root)}catch(e){return defaults(selected)}}
+$('types').addEventListener('change',function(e){if(e.target.name==='type'){selected=e.target.value;renderTypes()}});
+$('reset').addEventListener('click',function(){$('name').value='';renderNewFields(false);msg('newErr','');msg('newOk','')});
+function msg(id,text){var el=$(id);el.textContent=text||'';el.className=(id==='newOk'?'ok-msg':'err')+(text?' on':'')}
+$('deploy').addEventListener('click',function(){
+  msg('newErr','');msg('newOk','');
+  var params,name=$('name').value.trim();
+  if(!name){msg('newErr','Give the deployment a name');return}
+  try{params=readFields($('newFields'))}catch(e){msg('newErr',e.message);return}
+  var b=$('deploy');b.disabled=true;
+  call('POST','/api/deployments',{type:selected,name:name,mode:'paper',params:params}).then(function(r){
+    msg('newOk',r.message||'Deployed');$('name').value='';return load();
+  }).catch(function(e){msg('newErr',e.message)}).then(function(){b.disabled=false});
+});
+
+/* ---------- deployment list ---------- */
+function stateOf(row){
+  if(row.manual_paused)return ['PAUSED','warn'];
+  if(row.position)return ['IN TRADE','ok'];
+  var ph=row.phase;
+  return [!ph||ph==='INITIALIZING'||ph==='MONITORING'?'RUNNING':ph.replace(/_/g,' '),'ok'];
+}
+function depHtml(row){
+  var d=row.deployment,id=row.strategy_id,st=stateOf(row),p=row.position,open=!!p,tc=row.trade_controls||{},paused=!!row.manual_paused;
+  var specs=DATA.params[d.type]||[];
+  var vals={};specs.forEach(function(s){vals[s.key]=tc[s.key]!=null?tc[s.key]:s.default});
+  var h='<article class="dep" data-id="'+esc(id)+'"><header><div><h3>'+esc(d.name)+'</h3><div class="sub">'+esc(d.label)+' · '+esc(id)+'</div></div><div class="tags"><span class="pill paper">PAPER</span><span class="pill '+st[1]+'"><i></i>'+esc(st[0])+'</span></div></header>';
+  h+='<div class="kv"><div><span>Booked </span><b class="'+cls(row.realized_pnl)+'">'+esc(inr(row.realized_pnl))+'</b></div>';
+  h+='<div><span>Lots </span><b>'+esc(tc.entry_lots!=null?tc.entry_lots:'—')+'</b></div><div><span>Target </span><b>'+esc(tc.target_points!=null?tc.target_points:'—')+'</b></div><div><span>SL </span><b>'+esc(tc.sl_points!=null?tc.sl_points:'—')+'</b></div>';
+  h+='<div><span>Position </span><b>'+(open?esc((p.symbol||'')+' @ '+Number(p.entry_price).toFixed(2)):'flat')+'</b></div></div>';
+  if(row.message)h+='<div class="sub">'+esc(row.message)+'</div>';
+  h+='<div class="actions">';
+  h+=paused?'<button class="btn primary" data-a="start">Start</button>':'<button class="btn" data-a="pause">Pause</button>';
+  h+='<button class="btn" data-a="edit">'+(editOpen[id]?'Close':'Edit parameters')+'</button>';
+  if(open)h+=armBtn(id,'exit','Exit position','Confirm exit');
+  h+=armBtn(id,'retire','Retire','Confirm retire',open);
+  h+='<a class="btn" href="/updated">View on dashboard</a></div>';
+  h+='<div class="edit'+(editOpen[id]?' on':'')+'" data-edit="'+esc(id)+'"><p class="hint">Saved settings apply to the next entry; an open position keeps its own exit plan.</p><div class="fields">'+specs.map(function(s){return fieldHtml('e'+id,s,vals[s.key])}).join('')+'</div><div class="err" data-err></div><div class="actions"><button class="btn primary" data-a="save">Save parameters</button></div></div>';
+  return h+'</article>';
+}
+function armBtn(id,action,label,confirmLabel,disabled){
+  var on=armed[id+':'+action];
+  return '<button class="btn danger'+(on?' armed':'')+'" data-a="'+action+'"'+(disabled?' disabled title="Exit the open position first"':'')+'>'+esc(on?confirmLabel:label)+'</button>';
+}
+function renderList(){
+  var live=DATA.deployments.filter(function(r){return !r.retired}),gone=DATA.deployments.filter(function(r){return r.retired});
+  $('cap').textContent=live.length+' of '+DATA.max+' active';$('cap').className='pill '+(live.length>=DATA.max?'warn':'ok');
+  $('deploy').title=live.length>=DATA.max?'Retire a deployment first':'';
+  var ae=document.activeElement;
+  // Never rebuild the list while someone is typing in an edit form (buttons must not block it).
+  if(ae&&ae.matches&&ae.matches('input,select')&&ae.closest('[data-edit]'))return;
+  $('list').innerHTML=live.length?live.map(depHtml).join(''):'<div class="empty">No deployments yet. Create one on the left — it will start paused.</div>';
+  $('retiredBox').hidden=!gone.length;$('retiredSum').textContent='Retired ('+gone.length+')';
+  $('retired').innerHTML=gone.map(function(r){return '<div>'+esc(r.deployment.name)+' · '+esc(r.deployment.label)+' · '+esc(r.strategy_id)+' <span class="pill">history kept</span></div>'}).join('');
+}
+$('list').addEventListener('click',function(e){
+  var btn=e.target.closest('button[data-a]');if(!btn)return;
+  var art=btn.closest('.dep'),id=art.getAttribute('data-id'),a=btn.getAttribute('data-a');
+  if(a==='edit'){editOpen[id]=!editOpen[id];renderList();return}
+  if(a==='save'){
+    var box=art.querySelector('[data-edit]'),err=box.querySelector('[data-err]'),params;
+    err.className='err';
+    try{params=readFields(box)}catch(x){err.textContent=x.message;err.className='err on';return}
+    call('PUT','/api/deployments/'+encodeURIComponent(id),{params:params}).then(function(){editOpen[id]=false;return load()}).catch(function(x){err.textContent=x.message;err.className='err on'});return;
+  }
+  if(a==='exit'||a==='retire'){
+    var key=id+':'+a;
+    if(!armed[key]){armed[key]=true;renderList();setTimeout(function(){delete armed[key];renderList()},5000);return}
+    delete armed[key];
+  }
+  call('POST','/api/deployments/'+encodeURIComponent(id)+'/'+a).then(load).catch(function(x){alert2(art,x.message)});
+});
+function alert2(art,text){var el=art.querySelector('[data-err]');if(el){el.textContent=text;el.className='err on';art.querySelector('[data-edit]').className='edit on'}else{var n=document.createElement('div');n.className='err on';n.textContent=text;art.appendChild(n);setTimeout(function(){n.remove()},6000)}}
+
+/* ---------- data ---------- */
+function load(){
+  return Promise.all([fetch('/api/deployments',{cache:'no-store'}).then(function(r){if(!r.ok)throw new Error(r.status);return r.json()}),
+                      fetch('/api/status',{cache:'no-store'}).then(function(r){return r.ok?r.json():null}).catch(function(){return null})]).then(function(res){
+    var d=res[0];status=res[1]||status;DATA.types=d.types;DATA.params=d.params;DATA.max=d.max_active;DATA.deployments=d.deployments||[];
+    if(!$('types').children.length)renderTypes();
+    renderList();
+  }).catch(function(){});
+}
+document.addEventListener('visibilitychange',function(){if(!document.hidden)load()});
+load();setInterval(function(){if(!document.hidden)load()},3000);
+window.__strategy={load:load,DATA:DATA};
+})();
+</script>
+</body>
+</html>

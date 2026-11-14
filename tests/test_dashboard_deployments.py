@@ -1,0 +1,181 @@
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from fastapi.testclient import TestClient
+
+from quick_scalp_live.dashboard import DashboardServer
+from quick_scalp_live.deployments import MAX_ACTIVE, param_specs
+from quick_scalp_live.marketdata import DhanApiError
+from quick_scalp_live.models import Candle, Instrument
+from quick_scalp_live.runner import TradingBot
+
+AUTH = ("operator", "a-long-dashboard-password")
+HEADERS = {"X-Requested-With": "quick-scalp-dashboard"}
+
+
+def server(candles=None, status=None):
+    calls = []
+
+    def control(action, payload):
+        calls.append((action, payload))
+        return {"ok": True, "message": "accepted"}
+
+    app = DashboardServer("127.0.0.1", 8787, AUTH[0], AUTH[1],
+                          status or (lambda: {"ok": True, "deployments": []}), control,
+                          candles_provider=candles)
+    return TestClient(app.app), calls
+
+
+def test_new_pages_and_chart_library_require_auth_and_are_served_locally():
+    client, _ = server()
+    for path in ("/updated", "/strategy", "/assets/lightweight-charts.js"):
+        assert client.get(path).status_code == 401
+    updated = client.get("/updated", auth=AUTH)
+    assert updated.status_code == 200 and "Updated Dashboard" in updated.text
+    # Same-origin script only: the CSP forbids CDNs, so the page must not use one.
+    assert '<script src="/assets/lightweight-charts.js">' in updated.text
+    assert "cdn.jsdelivr" not in updated.text and "unpkg" not in updated.text
+    assert "TradingView" in updated.text                      # licence attribution
+    assert "Strategy Deployments" in client.get("/strategy", auth=AUTH).text
+    library = client.get("/assets/lightweight-charts.js", auth=AUTH)
+    assert library.status_code == 200
+    assert library.headers["content-type"].startswith("application/javascript")
+    assert "createChart" in library.text and "Apache License 2.0" in library.text
+    csp = library.headers["content-security-policy"]
+    assert "script-src 'self'" in csp and "cdn" not in csp
+
+
+def test_main_dashboard_links_to_the_new_pages():
+    client, _ = server()
+    html = client.get("/", auth=AUTH).text
+    assert 'href="/updated"' in html and 'href="/strategy"' in html
+
+
+def test_deployment_routes_forward_to_the_control_action():
+    client, calls = server()
+    assert client.post("/api/deployments", auth=AUTH, json={"type": "N2"}).status_code == 403
+    created = client.post("/api/deployments", auth=AUTH, headers=HEADERS,
+                          json={"type": "QS_NIFTY", "name": "A", "params": {"entry_lots": 2}})
+    assert created.status_code == 200
+    assert calls[-1] == ("deployment_control", {
+        "type": "QS_NIFTY", "name": "A", "params": {"entry_lots": 2}, "command": "create"})
+
+    assert client.put("/api/deployments/NIFTY_QS1_EXISTING", auth=AUTH, headers=HEADERS,
+                      json={"params": {"sl_points": 5}}).status_code == 200
+    assert calls[-1] == ("deployment_control", {
+        "params": {"sl_points": 5}, "command": "update", "id": "NIFTY_QS1_EXISTING"})
+
+    for command in ("start", "pause", "exit", "retire"):
+        response = client.post(f"/api/deployments/NIFTY_QS1_EXISTING/{command}", auth=AUTH, headers=HEADERS)
+        assert response.status_code == 200
+        assert calls[-1] == ("deployment_control", {"command": command, "id": "NIFTY_QS1_EXISTING"})
+    assert client.post("/api/deployments/NIFTY_QS1_EXISTING/destroy",
+                       auth=AUTH, headers=HEADERS).status_code == 404
+    assert client.post("/api/deployments/NIFTY_QS1_EXISTING/start", auth=AUTH).status_code == 403
+
+
+def test_control_errors_surface_with_their_status_and_message():
+    app = DashboardServer("127.0.0.1", 8787, AUTH[0], AUTH[1], lambda: {},
+                          lambda action, payload: {"ok": False, "status_code": 422, "error": "Lots must be 1-100"})
+    response = TestClient(app.app).post("/api/deployments", auth=AUTH, headers=HEADERS, json={"type": "N2"})
+    assert response.status_code == 422 and "Lots must be 1-100" in response.json()["detail"]
+
+
+def test_deployment_list_comes_from_status_and_carries_the_form_schema():
+    rows = [{"strategy_id": "NIFTY_QS1_EXISTING", "deployment": {"id": "NIFTY_QS1_EXISTING"}}]
+    client, calls = server(status=lambda: {"ok": True, "deployments": rows})
+    body = client.get("/api/deployments", auth=AUTH).json()
+    assert body["deployments"] == rows and body["max_active"] == MAX_ACTIVE
+    assert set(body["types"]) == {"QS_NIFTY", "QS_SENSEX", "N2"} == set(body["params"])
+    assert calls == []                                       # reads never touch the trading queue
+    keys = {p["key"] for p in param_specs()["N2"]}
+    assert {"entry_lots", "target_points", "sl_points", "exit_rule", "funds_percent"} <= keys
+    for specs in param_specs().values():                     # every field is self-describing
+        for spec in specs:
+            assert spec["kind"] in {"int", "number", "select"} and "default" in spec
+
+
+def test_candles_endpoint_maps_provider_results_to_http():
+    results = {
+        "ok": {"ok": True, "security_id": "13", "tf": 1, "candles": [{"time": 1}]},
+        "pending": {"ok": False, "pending": True, "status_code": 202, "error": "refreshing"},
+        "missing": {"ok": False, "status_code": 404, "error": "Instrument is not subscribed yet"},
+        "bad": {"ok": False, "status_code": 422, "error": "tf must be 1, 3 or 5"},
+    }
+    seen = []
+
+    def provider(security_id, tf):
+        seen.append((security_id, tf))
+        return results[{"13": "ok", "p": "pending", "m": "missing"}.get(security_id, "bad")]
+
+    client, calls = server(candles=provider)
+    assert client.get("/api/candles?security_id=13&tf=3").status_code == 401
+    assert client.get("/api/candles", params={"security_id": "13", "tf": 3}, auth=AUTH).json()["ok"] is True
+    assert seen[-1] == ("13", 3)
+    assert client.get("/api/candles", params={"security_id": "p"}, auth=AUTH).status_code == 202
+    assert client.get("/api/candles", params={"security_id": "m"}, auth=AUTH).status_code == 404
+    assert client.get("/api/candles", params={"security_id": "x", "tf": 9}, auth=AUTH).status_code == 422
+    assert calls == []
+    no_provider, _ = server()
+    assert no_provider.get("/api/candles", params={"security_id": "13"}, auth=AUTH).status_code == 503
+    assert no_provider.get("/api/candles", params={"security_id": "13"}).status_code == 401
+
+
+# ---- TradingBot.candles(): the real provider -------------------------------
+
+IST = ZoneInfo("Asia/Kolkata")
+OPEN = datetime.now(IST).replace(hour=9, minute=15, second=0, microsecond=0)
+INDEX = Instrument("13", "IDX_I", "INDEX", "NIFTY")
+
+
+def bars(count):
+    return [Candle("13", OPEN + timedelta(minutes=i), 100 + i, 101 + i, 99 + i, 100.5 + i, 10)
+            for i in range(count)]
+
+
+class FakeRest:
+    def __init__(self, result):
+        self._history_service, self.result, self.calls = object(), result, 0
+
+    def cached_intraday(self, instrument, start, end, **kwargs):
+        self.calls += 1
+        if isinstance(self.result, Exception):
+            raise self.result
+        return list(self.result)
+
+
+def bot_with(rest, running=None):
+    bot = object.__new__(TradingBot)
+    bot._subscribed_instruments = {"13": INDEX}
+    bot.rest = rest
+    bot.builder = type("B", (), {"running": lambda self, sid: running})()
+    return bot
+
+
+def test_bot_candles_shifts_times_to_ist_and_appends_the_forming_bar():
+    forming = Candle("13", OPEN + timedelta(minutes=6), 106, 108, 105, 107, 3)
+    result = bot_with(FakeRest(bars(6)), forming).candles("13", 1)
+    rows = result["candles"]
+    assert result["ok"] and len(rows) == 7 and result["symbol"] == "NIFTY"
+    assert rows[0]["time"] == int(OPEN.timestamp()) + 19800    # 09:15 IST shown as 09:15 on a UTC axis
+    assert rows[-1]["close"] == 107                            # live partial bar included
+    assert [r["time"] for r in rows] == sorted(r["time"] for r in rows)
+
+
+def test_bot_candles_aggregates_and_validates_and_reports_refreshing():
+    assert [r["time"] for r in bot_with(FakeRest(bars(6))).candles("13", 3)["candles"]] == [
+        int(OPEN.timestamp()) + 19800, int(OPEN.timestamp()) + 19800 + 180]
+    assert bot_with(FakeRest(bars(2))).candles("13", 4)["status_code"] == 422
+    assert bot_with(FakeRest(bars(2))).candles("999", 1)["status_code"] == 404
+    pending = bot_with(FakeRest(DhanApiError("Finalized candles are refreshing in background"))).candles("13", 1)
+    assert pending["status_code"] == 202 and pending["pending"] is True
+    no_history = bot_with(FakeRest(bars(1)))
+    no_history.rest._history_service = None                   # would otherwise do HTTP on a web thread
+    assert no_history.candles("13", 1)["status_code"] == 503
+
+
+def test_bot_candles_cache_protects_the_history_service_from_polling():
+    rest = FakeRest(bars(5))
+    bot = bot_with(rest)
+    first, second = bot.candles("13", 1), bot.candles("13", 1)
+    assert first is second and rest.calls == 1
