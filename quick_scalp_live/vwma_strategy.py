@@ -337,8 +337,6 @@ class VwmaStrategy:
             return None, "PAUSED"
         if self.position is not None:
             return None, "POSITION_OPEN"
-        if not self.entry_start <= now.time() <= self.entry_end or now.time() >= self.mandatory_exit:
-            return None, "OUTSIDE_ENTRY_WINDOW"
         result = self.entry_conditions(now)
         self.armed_side = result.armed_side
         self.state = f"{result.armed_side}_ARMED" if result.armed_side else "MONITORING"
@@ -449,12 +447,7 @@ class VwmaStrategy:
         if ltp <= pos.hard_stop_price:
             if getattr(pos, "in_profit_zone", False) and pos.hard_stop_price > (pos.entry_price - self.points_sl):
                 return "VWMA Trailing Stop Loss (1M VWMA)"
-            return "VWMA Fixed Stop Loss"
-
-        # Mandatory 15:10 exit
-        effective_time = (now if now is not None else datetime.now(IST)).time()
-        if effective_time >= self.mandatory_exit:
-            return "15:10 Mandatory Exit"
+            return "Fixed SL Hit"
 
         # Target Exits
         if self.enable_target:
@@ -489,11 +482,6 @@ class VwmaStrategy:
         pos = self.position
         if pos is None:
             return None
-
-        # Check mandatory 15:10 exit
-        effective_time = (now if now is not None else datetime.now(IST)).time()
-        if effective_time >= self.mandatory_exit:
-            return "15:10 Mandatory Exit"
 
         # Check opposite strike 3M setup armed (Trend Reversal Exit)
         nifty_3m_list = self.candles_3m.get(self.nifty.security_id, [])
@@ -684,8 +672,10 @@ class VwmaStrategy:
                             and c_1m.close > call_1m_vwma and n_1m.close > nifty_1m_ema and p_1m.close < put_1m_vwma)
         put_1m_pass = bool(p_1m and n_1m and c_1m and put_1m_vwma and nifty_1m_ema and call_1m_vwma
                            and p_1m.close > put_1m_vwma and n_1m.close < nifty_1m_ema and c_1m.close < call_1m_vwma)
-        call_st = calculate_supertrend(c_1m_list, 10, 2.0)
-        put_st = calculate_supertrend(p_1m_list, 10, 2.0)
+        # One-minute confirmation uses the tighter (10, 1) Supertrend.
+        # The three-minute index confirmation is calculated separately as (10, 2).
+        call_st = calculate_supertrend(c_1m_list, 10, 1.0)
+        put_st = calculate_supertrend(p_1m_list, 10, 1.0)
 
         orb_call_pass = bool(self.orb.completed and self.orb.high is not None and n_1m and n_1m.close > self.orb.high)
         orb_put_pass = bool(self.orb.completed and self.orb.low is not None and n_1m and n_1m.close < self.orb.low)

@@ -5,7 +5,10 @@ import json
 from pathlib import Path
 import sqlite3
 import threading
+import queue
+import time
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from .models import Position, TradeResult
 
@@ -17,6 +20,10 @@ class StateStore:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        # (strategy_id, execution_mode) -> encoded JSON (or None). Only this
+        # class writes the runtime-settings tables, always under self._lock, so
+        # a write-through cache avoids a SQLite connection per hot-path read.
+        self._runtime_cache: dict[tuple[str, str], str | None] = {}
         with self._connect() as db:
             db.executescript("""
                 PRAGMA journal_mode=WAL;
@@ -69,7 +76,9 @@ class StateStore:
                     status TEXT NOT NULL,
                     strategy_id TEXT NOT NULL DEFAULT 'EXISTING',
                     product_type TEXT NOT NULL DEFAULT 'INTRADAY',
-                    remaining_quantity INTEGER
+                    remaining_quantity INTEGER,
+                    entry_stage INTEGER NOT NULL DEFAULT 0,
+                    highest_price REAL
                 );
                 CREATE TABLE IF NOT EXISTS order_intents (
                     correlation_id TEXT PRIMARY KEY,
@@ -111,6 +120,58 @@ class StateStore:
                 );
             """)
             self._migrate(db)
+            db.executescript('''
+                CREATE INDEX IF NOT EXISTS events_strategy_id_desc ON events(strategy_id, id DESC);
+                CREATE INDEX IF NOT EXISTS events_timestamp ON events(timestamp);
+                CREATE INDEX IF NOT EXISTS trades_date_strategy_time ON trades(trading_date, strategy_id, entry_time DESC);
+                CREATE INDEX IF NOT EXISTS intents_status_time ON order_intents(status, created_at);
+                CREATE INDEX IF NOT EXISTS intents_broker_order ON order_intents(broker_order_id);
+                CREATE INDEX IF NOT EXISTS events_event_timestamp ON events(event, timestamp);
+                CREATE INDEX IF NOT EXISTS intents_created_at ON order_intents(created_at);
+                CREATE INDEX IF NOT EXISTS intents_strategy_mode_status ON order_intents(strategy_id, execution_mode, status);
+            ''')
+
+    def start_diagnostics(self):
+        if getattr(self, '_diagnostic_thread', None) and self._diagnostic_thread.is_alive():
+            return
+        self._diagnostic_queue = queue.Queue(maxsize=2000)
+        self._diagnostic_stop = threading.Event()
+        self._diagnostic_dropped = 0
+        def write():
+            while not self._diagnostic_stop.is_set() or not self._diagnostic_queue.empty():
+                grouped = {}
+                try:
+                    first = self._diagnostic_queue.get(timeout=0.25)
+                except queue.Empty:
+                    continue
+                batch = [first]
+                for _ in range(255):
+                    try:
+                        batch.append(self._diagnostic_queue.get_nowait())
+                    except queue.Empty:
+                        break
+                for stamp, level, event, payload, strategy in batch:
+                    key = (level, event, payload, strategy)
+                    previous = grouped.get(key)
+                    grouped[key] = (stamp, 1 + (previous[1] if previous else 0))
+                try:
+                    with self._lock, self._connect() as db:
+                        for (level, event, payload, strategy), (stamp, count) in grouped.items():
+                            body = json.loads(payload)
+                            if count > 1:
+                                body['repeat_count'] = count
+                            db.execute('INSERT INTO events(timestamp,level,event,payload_json,strategy_id) VALUES (?,?,?,?,?)',
+                                       (stamp, level, event, json.dumps(body), strategy))
+                except sqlite3.Error:
+                    self._diagnostic_dropped += len(batch)
+        self._diagnostic_thread = threading.Thread(target=write, name='diagnostic-writer', daemon=True)
+        self._diagnostic_thread.start()
+
+    def stop_diagnostics(self):
+        signal = getattr(self, '_diagnostic_stop', None)
+        if signal is not None:
+            signal.set()
+            self._diagnostic_thread.join(timeout=5)
 
     def _migrate(self, db: sqlite3.Connection) -> None:
         """Idempotent database migration to ensure strategy_id and product_type columns exist."""
@@ -122,6 +183,10 @@ class StateStore:
             db.execute("ALTER TABLE trades ADD COLUMN product_type TEXT NOT NULL DEFAULT 'INTRADAY'")
         if "remaining_quantity" not in trade_cols:
             db.execute("ALTER TABLE trades ADD COLUMN remaining_quantity INTEGER")
+        if "entry_stage" not in trade_cols:
+            db.execute("ALTER TABLE trades ADD COLUMN entry_stage INTEGER NOT NULL DEFAULT 0")
+        if "highest_price" not in trade_cols:
+            db.execute("ALTER TABLE trades ADD COLUMN highest_price REAL")
 
         # 2. order_intents table migration
         intent_cols = {row[1] for row in db.execute("PRAGMA table_info(order_intents)").fetchall()}
@@ -163,13 +228,72 @@ class StateStore:
         db.row_factory = sqlite3.Row
         return db
 
+    def backup_and_clear_transient_state(self) -> dict[str, Any]:
+        """Back up SQLite, then clear broker-reconciled transient engine state.
+
+        Trade history, realized P/L, trade counts, and runtime settings are kept.
+        The caller must verify the broker account is flat before invoking this.
+        """
+        stamp = datetime.now().astimezone()
+        backup = self.path.with_name(
+            self.path.name + ".before-clear-state-" + stamp.strftime("%Y%m%d-%H%M%S"))
+        with self._lock, self._connect() as db:
+            with sqlite3.connect(backup) as copy:
+                db.backup(copy)
+            strategy_rows = db.execute(
+                "SELECT trading_date,execution_mode,strategy_id,extra_json "
+                "FROM strategy_daily_state").fetchall()
+            pending = db.execute(
+                "SELECT COUNT(*) FROM order_intents WHERE status IN "
+                "('SUBMITTED','UNKNOWN','RECONCILIATION_REQUIRED')").fetchone()[0]
+            open_trades = db.execute(
+                "SELECT COUNT(*) FROM trades WHERE status='OPEN'").fetchone()[0]
+            now = stamp.isoformat()
+            with db:
+                for row in strategy_rows:
+                    extra = json.loads(row["extra_json"] or "{}")
+                    extra.update({
+                        "manual_paused": True,
+                        "consumed_side": None,
+                        "last_exit_at": None,
+                        "trailing_ma_mode": None,
+                        "supertrend_trail": {
+                            "lots": 0, "target_exited": False, "seen_green": False},
+                    })
+                    db.execute(
+                        "UPDATE strategy_daily_state SET position_json=NULL,day_locked=0,"
+                        "consecutive_losses=0,extra_json=?,updated_at=? WHERE trading_date=? "
+                        "AND execution_mode=? AND strategy_id=?",
+                        (json.dumps(extra, separators=(",", ":")), now,
+                         row["trading_date"], row["execution_mode"], row["strategy_id"]))
+                db.execute(
+                    "UPDATE daily_state SET position_json=NULL,day_locked=0,updated_at=?", (now,))
+                db.execute(
+                    "UPDATE trades SET status='CLOSED',remaining_quantity=0,"
+                    "exit_reason=COALESCE(exit_reason,'Manual broker cleanup; transient state cleared') "
+                    "WHERE status='OPEN'")
+                db.execute(
+                    "UPDATE order_intents SET status='FAILED',"
+                    "outcome_reason=COALESCE(outcome_reason,'Cleared after broker-flat manual recovery'),"
+                    "updated_at=? WHERE status IN ('SUBMITTED','UNKNOWN','RECONCILIATION_REQUIRED')",
+                    (now,))
+                db.execute(
+                    "INSERT INTO events(timestamp,level,event,payload_json,strategy_id) "
+                    "VALUES (?,?,?,?,?)",
+                    (now, "WARNING", "TRANSIENT_STATE_CLEARED",
+                     json.dumps({"backup": str(backup), "open_trades": open_trades,
+                                 "pending_intents": pending}), "GLOBAL"))
+        return {"backup": str(backup), "open_trades": int(open_trades),
+                "pending_intents": int(pending), "strategy_states": len(strategy_rows)}
+
     def retired_live_positions(self) -> list[str]:
         """Do not silently abandon a saved live position when removing a strategy."""
-        retired = ("NIFTY_NEW_MA_CROSSOVER", "SENSEX_NEW_MA_CROSSOVER", "NIFTY_STRATEGY_5")
+        retired = ("NIFTY_NEW_MA_CROSSOVER", "SENSEX_NEW_MA_CROSSOVER", "NIFTY_STRATEGY_5",
+                   "NIFTY_VWMA", "NIFTY_SUPERTREND")
         with self._lock, self._connect() as db:
             rows = db.execute("""
                 SELECT s.strategy_id, s.position_json FROM strategy_daily_state s
-                WHERE s.execution_mode = 'live' AND s.strategy_id IN (?, ?, ?)
+                WHERE s.execution_mode = 'live' AND s.strategy_id IN (?, ?, ?, ?, ?)
                 AND s.trading_date = (
                     SELECT MAX(t.trading_date) FROM strategy_daily_state t
                     WHERE t.strategy_id = s.strategy_id AND t.execution_mode = s.execution_mode)
@@ -331,6 +455,66 @@ class StateStore:
                                  "open_count": int(row["open_count"] or 0)}
         return summary
 
+    def exit_intents_for_trade(self, trade_id: str) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as db:
+            rows = db.execute("""SELECT * FROM order_intents WHERE role IN ('EXIT', 'PARTIAL_EXIT', 'RESET_EXIT')
+                               AND json_valid(payload_json) AND json_extract(payload_json,'$.trade_id')=?""", (trade_id,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def has_unknown_execution(self, strategy_id):
+        with self._lock, self._connect() as db:
+            return db.execute("""SELECT 1 FROM order_intents WHERE strategy_id=? AND execution_mode='live'
+                AND (status IN ('UNKNOWN','RECONCILIATION_REQUIRED') OR
+                     (role IN ('ENTRY','POSITION_ADD','PARTIAL_REENTRY') AND status='SUBMITTED')) LIMIT 1""",
+                              (strategy_id,)).fetchone() is not None
+
+    def resolve_order_correlation(self, correlation, order_id, status, reason=None):
+        if not correlation:
+            return
+        with self._lock, self._connect() as db:
+            db.execute("""UPDATE order_intents SET status=CASE WHEN status IN ('FILLED','TRADED') THEN status WHEN role IN
+                ('ENTRY','EXIT','PARTIAL_EXIT','POSITION_ADD','PARTIAL_REENTRY','RESET_EXIT') AND ?='TRADED'
+                THEN 'FILLED' ELSE ? END,broker_order_id=?,outcome_reason=?,updated_at=?
+                WHERE correlation_id=? OR (json_valid(payload_json) AND json_extract(payload_json,'$.correlation_id')=?)""",
+                       (status, status, order_id, reason, datetime.now().astimezone().isoformat(), correlation, correlation))
+
+    def strategy_order_references(self, strategy_id: str) -> set[str]:
+        with self._lock, self._connect() as db:
+            rows = db.execute("SELECT correlation_id, broker_order_id FROM order_intents WHERE strategy_id=? AND execution_mode='live'",
+                              (strategy_id,)).fetchall()
+        return {str(value) for row in rows for value in row if value}
+
+    def open_trade_ids(self, strategy_id: str) -> list[str]:
+        with self._lock, self._connect() as db:
+            return [row[0] for row in db.execute("SELECT trade_id FROM trades WHERE strategy_id=? AND status='OPEN'", (strategy_id,))]
+
+    def has_unsettled_broker_intents(self, strategy_id: str) -> bool:
+        with self._lock, self._connect() as db:
+            return db.execute("""SELECT 1 FROM order_intents
+                WHERE strategy_id=? AND execution_mode='live'
+                AND status IN ('SUBMITTED','UNKNOWN','RECONCILIATION_REQUIRED','ACKNOWLEDGED',
+                               'TRANSIT','PENDING','PART_TRADED','CONFIRM','TRIGGERED') LIMIT 1""",
+                              (strategy_id,)).fetchone() is not None
+
+    def booked_trade_pnl(self, trade_id: str) -> float:
+        with self._lock, self._connect() as db:
+            row = db.execute("SELECT COALESCE(profit_loss, 0) FROM trades WHERE trade_id=?", (trade_id,)).fetchone()
+        return float(row[0]) if row else 0.0
+
+    def alternating_loss_trades(self, trading_date: date, execution_mode: str,
+                                strategy_id: str) -> list[dict[str, Any]]:
+        """Three completed trades, including all booked partial-exit P/L."""
+        with self._lock, self._connect() as db:
+            rows = db.execute("""SELECT trade_id, side, profit_loss FROM trades
+                WHERE trading_date=? AND execution_mode=? AND strategy_id=? AND status='CLOSED'
+                ORDER BY exit_time DESC, rowid DESC LIMIT 3""",
+                (trading_date.isoformat(), execution_mode, strategy_id)).fetchall()
+        trades = [dict(row) for row in reversed(rows)]
+        if (len(trades) == 3 and all(t['profit_loss'] is not None and t['profit_loss'] < 0 for t in trades)
+                and [t['side'] for t in trades] in (['CALL', 'PUT', 'CALL'], ['PUT', 'CALL', 'PUT'])):
+            return trades
+        return []
+
     def record_entry(self, position: Position, execution_mode: str) -> None:
         with self._lock, self._connect() as db:
             db.execute("""
@@ -338,8 +522,9 @@ class StateStore:
                     (trade_id, trading_date, execution_mode, side, security_id, symbol, strike,
                      lots, quantity, entry_time, entry_price, target_price,
                      hard_stop_price, tick_size, broker_order_id,
-                     protective_order_id, status, strategy_id, product_type, remaining_quantity)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?)
+                     protective_order_id, status, strategy_id, product_type, remaining_quantity,
+                     entry_stage, highest_price)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?)
                 ON CONFLICT(trade_id) DO NOTHING
             """, (position.trade_id, position.opened_at.date().isoformat(), execution_mode,
                   position.side, position.security_id, position.symbol,
@@ -348,9 +533,11 @@ class StateStore:
                   position.target_price, position.hard_stop_price, position.tick_size,
                   position.broker_order_id, position.protective_order_id,
                   position.strategy_id, position.product_type,
-                  position.remaining_quantity or position.quantity))
+                  position.remaining_quantity or position.quantity,
+                  position.entry_stage, position.highest_price or position.entry_price))
 
-    def record_exit(self, trade_id: str, result: TradeResult) -> None:
+    def record_exit(self, trade_id: str, result: TradeResult,
+                    highest_price: float | None = None) -> None:
         with self._lock, self._connect() as db:
             if result.is_partial:
                 db.execute("""
@@ -362,11 +549,51 @@ class StateStore:
                 db.execute("""
                     UPDATE trades SET exit_time=?, exit_price=?, exit_reason=?,
                         profit_loss=COALESCE(profit_loss, 0) + ?, status='CLOSED',
-                        remaining_quantity=0
+                        remaining_quantity=0,
+                        highest_price=COALESCE(?, highest_price)
                     WHERE trade_id=? AND status='OPEN'
                 """, (result.exit_fill.timestamp.isoformat(),
                       result.exit_fill.average_price, result.reason,
-                      result.pnl, trade_id))
+                      result.pnl, highest_price, trade_id))
+
+    def clear_stale_trade(self, trade_id: str, strategy_id: str, *, reason: str) -> None:
+        """Close only local state after an independently verified broker-flat exit."""
+        stamp = datetime.now().astimezone().isoformat()
+        with self._lock, self._connect() as db:
+            trade = db.execute(
+                "SELECT trading_date,execution_mode,status FROM trades WHERE trade_id=? AND strategy_id=?",
+                (trade_id, strategy_id)).fetchone()
+            if trade is None or trade["status"] != "OPEN":
+                raise ValueError("The stale open trade no longer exists")
+            with db:
+                db.execute("""UPDATE trades SET status='CLOSED',remaining_quantity=0,
+                    exit_time=?,exit_reason=? WHERE trade_id=? AND status='OPEN'""",
+                    (stamp, reason, trade_id))
+                row = db.execute("""SELECT extra_json FROM strategy_daily_state
+                    WHERE trading_date=? AND execution_mode=? AND strategy_id=?""",
+                    (trade["trading_date"], trade["execution_mode"], strategy_id)).fetchone()
+                if row is not None:
+                    extra = json.loads(row["extra_json"] or "{}")
+                    extra.update(manual_paused=True, last_exit_at=stamp,
+                                 trailing_ma_mode=None,
+                                 supertrend_trail={"lots": 0, "target_exited": False,
+                                                   "seen_green": False})
+                    db.execute("""UPDATE strategy_daily_state SET position_json=NULL,
+                        extra_json=?,updated_at=? WHERE trading_date=? AND execution_mode=?
+                        AND strategy_id=?""",
+                        (json.dumps(extra, separators=(",", ":")), stamp,
+                         trade["trading_date"], trade["execution_mode"], strategy_id))
+                db.execute("""UPDATE order_intents SET status='FAILED',updated_at=?,
+                    outcome_reason=COALESCE(outcome_reason,?) WHERE strategy_id=?
+                    AND execution_mode=? AND status IN
+                    ('SUBMITTED','UNKNOWN','RECONCILIATION_REQUIRED','ACKNOWLEDGED',
+                     'TRANSIT','PENDING','PART_TRADED','CONFIRM','TRIGGERED')""",
+                    (stamp, reason, strategy_id, trade["execution_mode"]))
+                db.execute("""INSERT INTO events(timestamp,level,event,payload_json,strategy_id)
+                    VALUES (?,?,?,?,?)""",
+                    (stamp, "WARNING", "STALE_ORDER_CLEARED",
+                     json.dumps({"trade_id": trade_id, "reason": reason},
+                                separators=(",", ":")), strategy_id))
 
     def record_partial_exit(self, trade_id: str, remaining_qty: int, exit_fill: Fill, pnl: float) -> None:
         with self._lock, self._connect() as db:
@@ -377,7 +604,108 @@ class StateStore:
                 WHERE trade_id=? AND status='OPEN'
             """, (remaining_qty, pnl, trade_id))
 
+    def record_position_add(self, trade_id: str, *, lots: int, quantity: int,
+                            remaining_quantity: int, entry_price: float) -> None:
+        """Keep the open-trade ledger aligned after adding to an existing position."""
+        with self._lock, self._connect() as db:
+            db.execute("""UPDATE trades SET lots=?,quantity=?,remaining_quantity=?,entry_price=?
+                WHERE trade_id=? AND status='OPEN'""",
+                       (lots, quantity, remaining_quantity, entry_price, trade_id))
+
+    def trade_actions(self, trading_date: date | str) -> list[dict[str, Any]]:
+        """Return partial exits and re-entry fills for dashboard audit display."""
+        day = (trading_date.isoformat() if hasattr(trading_date, 'isoformat')
+               else str(trading_date))
+        actions: list[dict[str, Any]] = []
+        seen_correlations: set[str] = set()
+        with self._lock, self._connect() as db:
+            trades = {row['trade_id']: dict(row) for row in db.execute(
+                '''SELECT trade_id,strategy_id,execution_mode,side,symbol,
+                          entry_price,product_type
+                   FROM trades WHERE trading_date=?''', (day,)).fetchall()}
+            events = db.execute(
+                '''SELECT id,timestamp,event,payload_json,strategy_id
+                   FROM events WHERE timestamp >= ? AND timestamp < ?
+                     AND event IN ('PARTIAL_EXIT_FILLED','POSITION_ADD_FILLED')
+                   ORDER BY timestamp DESC''', (day, day + '~')).fetchall()
+            for row in events:
+                try:
+                    payload = json.loads(row['payload_json'] or '{}')
+                except json.JSONDecodeError:
+                    continue
+                parent = trades.get(str(payload.get('trade_id') or ''))
+                if not parent:
+                    continue
+                correlation = str(payload.get('correlation_id') or '')
+                if correlation:
+                    seen_correlations.add(correlation)
+                partial = row['event'] == 'PARTIAL_EXIT_FILLED'
+                timestamp = str(row['timestamp'])
+                actions.append({
+                    **parent,
+                    'trade_id': f"{parent['trade_id']}:action:{row['id']}",
+                    'parent_trade_id': parent['trade_id'],
+                    'trade_action': 'PARTIAL_EXIT' if partial else 'REENTRY',
+                    'action_time': timestamp,
+                    'entry_time': timestamp if not partial else None,
+                    'exit_time': timestamp if partial else None,
+                    'entry_price': (payload.get('entry_price') if not partial
+                                    else parent.get('entry_price')),
+                    'exit_price': payload.get('exit_price') if partial else None,
+                    'profit_loss': payload.get('profit_loss') if partial else None,
+                    'quantity': payload.get('quantity'),
+                    'lots': payload.get('lots'),
+                    'exit_reason': payload.get('reason') if partial else 'Configured-size re-entry',
+                    'status': 'FILLED',
+                })
+            intents = db.execute(
+                '''SELECT correlation_id,created_at,role,payload_json,strategy_id,
+                          execution_mode
+                   FROM order_intents
+                   WHERE created_at >= ? AND created_at < ? AND status='FILLED'
+                     AND role IN ('PARTIAL_REENTRY','POSITION_ADD')
+                   ORDER BY created_at DESC''', (day, day + '~')).fetchall()
+            for row in intents:
+                if row['correlation_id'] in seen_correlations:
+                    continue
+                try:
+                    payload = json.loads(row['payload_json'] or '{}')
+                except json.JSONDecodeError:
+                    continue
+                parent = trades.get(str(payload.get('trade_id') or ''))
+                if not parent:
+                    continue
+                timestamp = str(row['created_at'])
+                actions.append({
+                    **parent,
+                    'trade_id': parent['trade_id'] + ':intent:' + row['correlation_id'],
+                    'parent_trade_id': parent['trade_id'],
+                    'trade_action': 'REENTRY',
+                    'action_time': timestamp,
+                    'entry_time': timestamp,
+                    'exit_time': None,
+                    'entry_price': payload.get('entry_price'),
+                    'exit_price': None,
+                    'profit_loss': None,
+                    'quantity': payload.get('quantity'),
+                    'lots': payload.get('lots'),
+                    'exit_reason': 'Configured-size re-entry',
+                    'status': 'FILLED',
+                    'strategy_id': row['strategy_id'],
+                    'execution_mode': row['execution_mode'],
+                })
+        return sorted(actions, key=lambda row: row['action_time'], reverse=True)
+
     def event(self, level: str, event: str, *, strategy_id: str = "GLOBAL", **payload: Any) -> None:
+        diagnostics = getattr(self, '_diagnostic_queue', None)
+        if (diagnostics is not None and not self._diagnostic_stop.is_set()
+                and event.startswith(('MARKET_', 'INDEX_FINAL_', 'OPTION_FINAL_', 'PREPARE_', 'EVENT_QUEUE_'))):
+            try:
+                diagnostics.put_nowait((datetime.now().astimezone().isoformat(), level, event,
+                                       json.dumps(payload, default=str), strategy_id))
+            except queue.Full:
+                self._diagnostic_dropped += 1
+            return
         with self._lock, self._connect() as db:
             db.execute("""
                 INSERT INTO events(timestamp, level, event, payload_json, strategy_id)
@@ -386,18 +714,25 @@ class StateStore:
                   json.dumps(payload, default=str, separators=(",", ":")), strategy_id))
 
     def load_runtime_settings(self, execution_mode: str, strategy_id: str = "EXISTING") -> dict[str, Any] | None:
-        with self._lock, self._connect() as db:
-            row = db.execute(
-                """SELECT values_json FROM strategy_runtime_settings
-                   WHERE strategy_id = ? AND execution_mode = ?""",
-                (strategy_id, execution_mode)).fetchone()
-            if row is None and strategy_id == "EXISTING":
-                row = db.execute(
-                    "SELECT values_json FROM runtime_settings WHERE execution_mode = ?",
-                    (execution_mode,)).fetchone()
-        if row is None:
+        key = (strategy_id, execution_mode)
+        with self._lock:
+            if key in self._runtime_cache:
+                encoded = self._runtime_cache[key]
+            else:
+                with self._connect() as db:
+                    row = db.execute(
+                        """SELECT values_json FROM strategy_runtime_settings
+                           WHERE strategy_id = ? AND execution_mode = ?""",
+                        (strategy_id, execution_mode)).fetchone()
+                    if row is None and strategy_id == "EXISTING":
+                        row = db.execute(
+                            "SELECT values_json FROM runtime_settings WHERE execution_mode = ?",
+                            (execution_mode,)).fetchone()
+                encoded = None if row is None else row["values_json"]
+                self._runtime_cache[key] = encoded
+        if encoded is None:
             return None
-        value = json.loads(row["values_json"])
+        value = json.loads(encoded)  # fresh object: callers mutate the result
         return value if isinstance(value, dict) else None
 
     def save_runtime_settings(self, execution_mode: str,
@@ -421,6 +756,9 @@ class StateStore:
                         values_json=excluded.values_json,
                         updated_at=excluded.updated_at
                 """, (execution_mode, encoded, now))
+            # Invalidate rather than set: if the commit fails the next read
+            # reloads the true value from SQLite.
+            self._runtime_cache.pop((strategy_id, execution_mode), None)
 
     def clear_runtime_settings(self, execution_mode: str, strategy_id: str = "EXISTING") -> None:
         with self._lock, self._connect() as db:
@@ -429,6 +767,7 @@ class StateStore:
             if strategy_id == "EXISTING":
                 db.execute("DELETE FROM runtime_settings WHERE execution_mode = ?",
                            (execution_mode,))
+            self._runtime_cache.pop((strategy_id, execution_mode), None)
 
     def load_default_settings(self, strategy_id: str) -> dict[str, Any] | None:
         with self._lock, self._connect() as db:
@@ -477,7 +816,7 @@ class StateStore:
                         SELECT trade_id, trading_date, execution_mode, side, symbol, lots, quantity,
                                remaining_quantity, entry_time, entry_price, target_price, hard_stop_price,
                                security_id, exit_time, exit_price, exit_reason, profit_loss, status,
-                               strategy_id, product_type
+                               strategy_id, product_type, entry_stage, highest_price
                         FROM trades WHERE strategy_id = ? AND trading_date = ? ORDER BY entry_time DESC
                     """, (strategy_id, date_filter)).fetchall()
                 else:
@@ -485,7 +824,7 @@ class StateStore:
                         SELECT trade_id, trading_date, execution_mode, side, symbol, lots, quantity,
                                remaining_quantity, entry_time, entry_price, target_price, hard_stop_price,
                                security_id, exit_time, exit_price, exit_reason, profit_loss, status,
-                               strategy_id, product_type
+                               strategy_id, product_type, entry_stage, highest_price
                         FROM trades WHERE strategy_id = ? ORDER BY entry_time DESC LIMIT 20
                     """, (strategy_id,)).fetchall()
             else:
@@ -496,7 +835,7 @@ class StateStore:
                         SELECT trade_id, trading_date, execution_mode, side, symbol, lots, quantity,
                                remaining_quantity, entry_time, entry_price, target_price, hard_stop_price,
                                security_id, exit_time, exit_price, exit_reason, profit_loss, status,
-                               strategy_id, product_type
+                               strategy_id, product_type, entry_stage, highest_price
                         FROM trades WHERE trading_date = ? ORDER BY entry_time DESC
                     """, (date_filter,)).fetchall()
                 else:
@@ -504,8 +843,119 @@ class StateStore:
                         SELECT trade_id, trading_date, execution_mode, side, symbol, lots, quantity,
                                remaining_quantity, entry_time, entry_price, target_price, hard_stop_price,
                                security_id, exit_time, exit_price, exit_reason, profit_loss, status,
-                               strategy_id, product_type
+                               strategy_id, product_type, entry_stage, highest_price
                         FROM trades ORDER BY entry_time DESC LIMIT 20
                     """).fetchall()
         return {"daily": dict(daily) if daily else None,
-                "trades": [dict(row) for row in trades]}
+                "trades": [dict(row) for row in trades],
+                "trade_actions": self.trade_actions(date_filter) if date_filter else []}
+
+    def performance_analytics(self, *, start: str | None = None,
+                              end: str | None = None,
+                              strategy_id: str | None = None,
+                              execution_mode: str | None = None,
+                              symbol: str | None = None) -> dict[str, Any]:
+        """Read-only realised performance from canonical closed parent trades."""
+        ist = ZoneInfo("Asia/Kolkata")
+        try:
+            start_day = date.fromisoformat(start) if start else None
+            end_day = date.fromisoformat(end) if end else None
+        except ValueError as exc:
+            raise ValueError("Dates must use YYYY-MM-DD") from exc
+        if start_day and end_day and start_day > end_day:
+            raise ValueError("Start date must not be after end date")
+        mode = str(execution_mode or "").strip().lower()
+        if mode and mode not in {"live", "paper"}:
+            raise ValueError("Mode must be live or paper")
+        strategy = str(strategy_id or "").strip()
+        symbol_filter = str(symbol or "").strip().lower()
+        with self._lock, self._connect() as db:
+            rows = [dict(row) for row in db.execute("""
+                SELECT trade_id,execution_mode,strategy_id,symbol,side,entry_time,
+                       exit_time,profit_loss,quantity,lots,entry_stage
+                FROM trades
+                WHERE status='CLOSED' AND exit_time IS NOT NULL
+                  AND profit_loss IS NOT NULL
+                ORDER BY exit_time,rowid
+            """).fetchall()]
+        options = {
+            "strategies": sorted({str(row["strategy_id"]) for row in rows}),
+            "symbols": sorted({str(row["symbol"]) for row in rows}),
+            "modes": sorted({str(row["execution_mode"]).lower() for row in rows}),
+        }
+        selected: list[tuple[dict[str, Any], date]] = []
+        for row in rows:
+            try:
+                stamp = datetime.fromisoformat(str(row["exit_time"]))
+                if stamp.tzinfo is None:
+                    stamp = stamp.replace(tzinfo=ist)
+                session = stamp.astimezone(ist).date()
+            except (TypeError, ValueError):
+                continue
+            if start_day and session < start_day or end_day and session > end_day:
+                continue
+            if strategy and row["strategy_id"] != strategy:
+                continue
+            if mode and str(row["execution_mode"]).lower() != mode:
+                continue
+            if symbol_filter and symbol_filter not in str(row["symbol"]).lower():
+                continue
+            selected.append((row, session))
+        daily_values: dict[date, float] = {}
+        wins: list[float] = []
+        losses: list[float] = []
+        breakeven = 0
+        for row, session in selected:
+            pnl = float(row["profit_loss"])
+            daily_values[session] = daily_values.get(session, 0.0) + pnl
+            if pnl > 0:
+                wins.append(pnl)
+            elif pnl < 0:
+                losses.append(pnl)
+            else:
+                breakeven += 1
+        cumulative = 0.0
+        peak = 0.0
+        max_drawdown = 0.0
+        daily = []
+        for session, pnl in sorted(daily_values.items()):
+            cumulative += pnl
+            peak = max(peak, cumulative)
+            max_drawdown = max(max_drawdown, peak - cumulative)
+            daily.append({"date": session.isoformat(), "pnl": pnl,
+                          "cumulative": cumulative})
+        total_wins, total_losses = sum(wins), sum(losses)
+        trade_count = len(selected)
+        profit_factor = (total_wins / abs(total_losses) if total_losses < 0
+                         else ("INF" if total_wins > 0 else None))
+        first_session = min((session for _, session in selected), default=None)
+        last_session = max((session for _, session in selected), default=None)
+        return {
+            "scope": {"start": start, "end": end, "strategy_id": strategy or None,
+                      "execution_mode": mode or None, "symbol": symbol or None,
+                      "timezone": "Asia/Kolkata"},
+            "metrics": {
+                "gross_pnl": cumulative,
+                "best_day": max(daily_values.values()) if daily_values else None,
+                "worst_day": min(daily_values.values()) if daily_values else None,
+                "win_rate": (100.0 * len(wins) / trade_count if trade_count else None),
+                "profit_factor": profit_factor,
+                "average_win": (total_wins / len(wins) if wins else None),
+                "average_loss": (total_losses / len(losses) if losses else None),
+                "maximum_drawdown": max_drawdown,
+                "trade_count": trade_count,
+                "winning_trades": len(wins), "losing_trades": len(losses),
+                "breakeven_trades": breakeven,
+            },
+            "daily": daily,
+            "costs": {"amount": None, "status": "UNAVAILABLE",
+                      "message": "Explicit costs are not stored per canonical trade/filter."},
+            "options": options,
+            "available_range": {
+                "start": first_session.isoformat() if first_session else None,
+                "end": last_session.isoformat() if last_session else None,
+            },
+            "definitions": {"trade_count": "Closed parent trades; partial exits remain in parent P&L.",
+                            "breakeven": "Break-even trades count as non-wins.",
+                            "drawdown": "Daily realised curve from an initial zero peak."},
+        }

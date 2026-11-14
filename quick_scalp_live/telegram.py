@@ -51,6 +51,8 @@ class TelegramBot:
         self._sender_thread: threading.Thread | None = None
         self._listener_thread: threading.Thread | None = None
         self._last_update_id = 0
+        self._muted = False
+        self._alert_times: dict[tuple[str, str], float] = {}
 
     @property
     def is_configured(self) -> bool:
@@ -78,9 +80,22 @@ class TelegramBot:
         if self._listener_thread and self._listener_thread.is_alive():
             self._listener_thread.join(timeout=3)
 
-    def send(self, message: str) -> None:
+    @property
+    def muted(self) -> bool:
+        return self._muted
+
+    def set_muted(self, muted: bool, *, discard_pending: bool = False) -> None:
+        self._muted = bool(muted)
+        if discard_pending:
+            while True:
+                try:
+                    self._outbound_queue.get_nowait()
+                except queue.Empty:
+                    break
+
+    def send(self, message: str, *, force: bool = False) -> None:
         """Enqueue message for non-blocking outbound delivery."""
-        if not self.is_configured:
+        if not self.is_configured or (self._muted and not force):
             return
         try:
             self._outbound_queue.put_nowait(message)
@@ -162,7 +177,7 @@ class TelegramBot:
 
         reply = self._dispatch_command(text)
         if reply:
-            self.send(reply)
+            self.send(reply, force=True)
 
     def _dispatch_command(self, text: str) -> str:
         parts = text.split()
@@ -179,6 +194,8 @@ class TelegramBot:
                 "🚨 <b>Controls:</b>\n"
                 "/pause — Pause new entry signals\n"
                 "/resume — Resume entry signals\n"
+                "/halt — Stop feeds, entries and automatic Telegram alerts\n"
+                "/monitor — Resume feeds/alerts; strategies remain paused\n"
                 "/kill — Emergency exit bot position & pause"
             )
 
@@ -196,6 +213,18 @@ class TelegramBot:
             if res.get("ok"):
                 return "▶️ <b>Entries RESUMED.</b>"
             return f"❌ Failed to resume: {res.get('error')}"
+
+        if cmd == "/halt":
+            res = self.control("emergency_halt", {})
+            if res.get("ok"):
+                return "🛑 <b>BOT HALTED.</b> Feeds and automatic alerts stopped; dashboard remains available."
+            return f"❌ Failed to halt: {res.get('error')}"
+
+        if cmd == "/monitor":
+            res = self.control("resume_monitoring", {})
+            if res.get("ok"):
+                return "👁️ <b>MONITORING RESUMED.</b> Strategies remain paused."
+            return f"❌ Failed to resume monitoring: {res.get('error')}"
 
         if cmd == "/kill":
             res = self.control("kill", {})
@@ -426,6 +455,11 @@ class TelegramBot:
     def notify_alert(self, title: str, detail: str, *, mode: str = "live") -> None:
         if str(mode).lower() != "live":
             return
+        now = time_module.monotonic()
+        key = (str(mode).lower(), str(title))
+        if now - self._alert_times.get(key, -10_000.0) < 300:
+            return
+        self._alert_times[key] = now
         msg = (
             f"<b>LIVE ALERT | {html.escape(title)}</b>\n"
             f"<b>At:</b> {_ist_time(datetime.now(ZoneInfo('Asia/Kolkata')))}\n"

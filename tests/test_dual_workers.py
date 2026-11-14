@@ -103,6 +103,70 @@ def test_product_type_separation(tmp_path):
     assert exg_worker.product_type != vwm_worker.product_type
 
 
+def test_quick_scalp_prewarm_caches_chain_and_instrument_master(tmp_path):
+    settings = make_test_settings(tmp_path)
+    worker = ExistingStrategyWorker(
+        settings, StateStore(settings.state_database), PaperBroker(),
+        TelegramBot('', '', lambda: {}, lambda a, p: {}))
+    calls = []
+    expiry = date(2026, 10, 22)
+    rest = SimpleNamespace(
+        expiries=lambda security, segment: calls.append(('expiries', security, segment)) or [expiry],
+        option_security_ids=lambda *args: calls.append(('chain', args)) or ('CE-ID', 'PE-ID'),
+        instrument_metadata=lambda ids, segment: calls.append(('metadata', ids, segment)) or {
+            security_id: dict(symbol=security_id, lot_size=65, tick_size=.05)
+            for security_id in ids},
+    )
+    worker.prewarm_session(datetime(2026, 10, 21, 9, 15, 5, tzinfo=IST), rest, 22811.35)
+    assert calls[0] == ('expiries', '13', 'IDX_I')
+    assert calls[1][0] == 'chain'
+    assert calls[-1] == ('metadata', {'CE-ID', 'PE-ID'}, 'NSE_FNO')
+
+
+def test_live_completed_0915_high_overrides_early_rest_candle(tmp_path):
+    settings = make_test_settings(tmp_path)
+    worker = ExistingStrategyWorker(
+        settings, StateStore(settings.state_database), PaperBroker(),
+        TelegramBot('', '', lambda: {}, lambda a, p: {}))
+    stamp = datetime(2026, 10, 22, 9, 15, tzinfo=IST)
+    spot = Candle('13', stamp, 22600, 22620, 22580, 22610, 1000)
+    rest_call = Candle('CE-ID', stamp, 190, 200, 180, 195, 100)
+    rest_put = Candle('PE-ID', stamp, 180, 190, 170, 185, 100)
+    live_call = Candle('CE-ID', stamp, 190, 244.2, 180, 240, 400)
+    rest = SimpleNamespace(
+        intraday=lambda instrument, start, end: {
+            '13': [spot], 'CE-ID': [rest_call], 'PE-ID': [rest_put]
+        }[instrument.security_id],
+        expiries=lambda *args: [date(2026, 10, 27)],
+        option_security_ids=lambda *args: ('CE-ID', 'PE-ID'),
+        instrument_metadata=lambda ids, segment: {
+            'CE-ID': dict(symbol='CALL', lot_size=65, tick_size=.05),
+            'PE-ID': dict(symbol='PUT', lot_size=65, tick_size=.05)},
+    )
+    worker.prepare(stamp.replace(minute=16, second=1), rest, stamp,
+                   {'CE-ID': live_call})
+    assert worker.strategy.legs['CALL'].opening_high == 244.2
+    assert worker.strategy.legs['CALL'].vwap.value == pytest.approx(live_call.typical_price)
+
+
+def test_quick_scalp_ticks_are_not_blocked_by_slower_strategy_preparation():
+    calls = []
+    ready = SimpleNamespace(prepared=True, on_tick=lambda *args, **kwargs: calls.append(kwargs))
+    waiting = SimpleNamespace(prepared=False, on_tick=lambda *args, **kwargs: pytest.fail('not ready'))
+    bot = object.__new__(TradingBot)
+    bot.latest_prices, bot.tick_directions = {}, {}
+    bot.builder = SimpleNamespace(ingest=lambda tick: [], running=lambda security_id: 'RUNNING')
+    bot.prepared = False
+    bot.existing_worker, bot.sensex_existing_worker = ready, waiting
+    bot.check_can_enter = lambda strategy_id, side: (True, 'OK')
+    tick = SimpleNamespace(security_id='CE-ID', price=100.0)
+    bot._handle_tick(tick)
+    assert len(calls) == 1
+    assert calls[0]['running_candle'] == 'RUNNING'
+    assert calls[0]['feed_safe'] is True
+    assert calls[0]['needs_backfill'] is False
+
+
 def test_sensex_workers_have_separate_ids_and_bse_underlying(tmp_path):
     settings = make_test_settings(
         tmp_path, index_name="SENSEX", nifty_security_id="51",
@@ -132,7 +196,7 @@ def test_sensex_workers_have_separate_ids_and_bse_underlying(tmp_path):
     assert workers[1]._correlation("E").startswith("SPVWM")
 
 
-def test_existing_worker_allows_unlimited_reentries_when_flat(tmp_path):
+def test_existing_worker_enforces_one_entry_despite_legacy_unlimited_setting(tmp_path):
     settings = make_test_settings(tmp_path, max_trades_per_strike=1)
     store = StateStore(settings.state_database)
     store.save_runtime_settings("paper", {"max_trades_per_strike": 0}, strategy_id="EXISTING")
@@ -140,8 +204,8 @@ def test_existing_worker_allows_unlimited_reentries_when_flat(tmp_path):
     worker = ExistingStrategyWorker(settings, store, PaperBroker(),
                                     TelegramBot("", "", lambda: {}, lambda a, p: {}))
 
-    assert worker.runtime_max_trades_per_strike == 0
-    assert worker.strategy.max_trades_per_strike is None
+    assert worker.runtime_max_trades_per_strike == 1
+    assert worker.strategy.max_trades_per_strike == 1
 
 
 def test_cross_strategy_policy_opposite_blocked(tmp_path):
@@ -152,7 +216,7 @@ def test_cross_strategy_policy_opposite_blocked(tmp_path):
     bot.broker = PaperBroker()
     bot.telegram = TelegramBot("", "", lambda: {}, lambda a, p: {})
     bot.existing_worker = ExistingStrategyWorker(settings, bot.store, bot.broker, bot.telegram)
-    bot.vwma_worker = VwmaStrategyWorker(settings, bot.store, bot.broker, bot.telegram)
+    bot.ma_worker = VwmaStrategyWorker(settings, bot.store, bot.broker, bot.telegram)
 
     # Simulate existing worker holding a CALL position
     call_pos = Position(
@@ -182,20 +246,20 @@ def test_global_max_daily_loss_enforcement(tmp_path):
     bot.broker = PaperBroker()
     bot.telegram = TelegramBot("", "", lambda: {}, lambda a, p: {})
     bot.existing_worker = ExistingStrategyWorker(settings, bot.store, bot.broker, bot.telegram)
-    bot.vwma_worker = VwmaStrategyWorker(settings, bot.store, bot.broker, bot.telegram)
+    bot.ma_worker = VwmaStrategyWorker(settings, bot.store, bot.broker, bot.telegram)
     bot.existing_worker.mode = "live"
-    bot.vwma_worker.mode = "live"
+    bot.ma_worker.mode = "live"
 
     # Set existing worker realized loss to -2000
     bot.existing_worker.risk.realized_pnl = -2000.0
-    # Set vwma worker realized loss to -1500 (total = -3500 <= -3000)
-    bot.vwma_worker.strategy.realized_pnl = -1500.0
+    # Set the second active worker loss to -1500 (total = -3500 <= -3000)
+    bot.ma_worker.strategy.realized_pnl = -1500.0
 
     allowed, reason = bot.check_can_enter("EXISTING", "CALL")
     assert allowed is False
     assert reason == "GLOBAL_DAILY_LOSS_LIMIT_REACHED"
     assert bot.existing_worker.day_locked is False
-    assert bot.vwma_worker.day_locked is False
+    assert bot.ma_worker.day_locked is False
 
 
 def test_global_max_daily_loss_does_not_stop_paper_entries(tmp_path):
@@ -236,6 +300,28 @@ def test_global_loss_and_position_policy_do_not_mix_live_and_paper(tmp_path):
     assert bot.existing_worker.day_locked is False
 
 
+def test_zerodha_entry_uses_selected_broker_snapshot_not_dhan(tmp_path):
+    settings = make_test_settings(tmp_path, global_max_daily_loss_rupees=None)
+    bot = object.__new__(TradingBot)
+    bot.settings = settings
+    bot.store = StateStore(settings.state_database)
+    bot.telegram = TelegramBot("", "", lambda: {}, lambda a, p: {})
+    bot.existing_worker = ExistingStrategyWorker(settings, bot.store, PaperBroker(), bot.telegram)
+    bot.existing_worker.mode = "live"
+    bot.existing_worker.execution_broker = "zerodha"
+    bot.existing_worker.broker = SimpleNamespace(entry_snapshot=lambda: {
+        "funds": {"availabelBalance": 50000}, "positions": []})
+    bot.live_broker = SimpleNamespace(entry_snapshot=lambda: (_ for _ in ()).throw(
+        AssertionError("Dhan snapshot must not be read for Zerodha entry")))
+    bot.operational_halted = False
+    bot.feed_safe = True
+    bot.needs_backfill = False
+    bot._restart_paused_strategy_ids = set()
+    bot.settings.allow_parallel_strategy_positions = True
+    bot.settings.allow_opposite_strategy_positions = False
+    assert bot.check_can_enter("EXISTING", "CALL") == (True, "OK")
+
+
 def test_strategy_correlation_id_formats(tmp_path):
     settings = make_test_settings(tmp_path)
     store = StateStore(settings.state_database)
@@ -260,7 +346,8 @@ def test_strategy_correlation_id_formats(tmp_path):
     assert len(corr_vwm_e) <= 30
     assert len(corr_vwm_p) <= 30
     assert len(corr_vwm_x) <= 30
-    assert "PVWM-20260907-01-E" == corr_vwm_e
+    assert corr_vwm_e.startswith("PVWM-20260907-") and corr_vwm_e.endswith("-E")
+    assert len({corr_vwm_e, corr_vwm_p, corr_vwm_x}) == 3
 
 
 def test_vwma_auto_strike_resolution_and_dynamic_switch(tmp_path):
@@ -313,6 +400,11 @@ def test_vwma_auto_strike_resolution_and_dynamic_switch(tmp_path):
 
     # 2. After 09:30, spot crosses to 24060 -> CALL 24050, PUT 24100
     now_935 = datetime(2026, 9, 7, 9, 35, tzinfo=IST)
+    # Dynamic selection is confirmed by the completed 09:34 index candle,
+    # not by the currently moving spot tick.
+    vwm_worker.strategy.on_candle_1m_completed(Candle(
+        vwm_worker.nifty.security_id, now_935.replace(minute=34),
+        24055, 24065, 24050, 24060, 100))
     res_switch = vwm_worker.check_dynamic_strike_switch(24060.0, now_935, mock_rest, on_new_inst)
     assert res_switch is True
     assert vwm_worker.call.strike == 24050.0
@@ -556,13 +648,15 @@ def test_existing_worker_entry_correlation_and_recovery(tmp_path):
     worker.trading_date = date(2026, 9, 18)
     worker.mode = "live"
 
-    # First attempt: count=1, attempt=1 -> QS260918CE
+    # Stable routing prefix plus a reset-safe unique suffix.
     corr1 = worker._entry_correlation("CALL", count=1, attempt=1)
-    assert corr1 == "QS260918CE"
+    assert corr1.startswith("QS260918CE")
+    assert len(corr1) <= 30
 
-    # Second attempt (after failure): count=1, attempt=2 -> QS260918CEA2
+    # A retry also receives a distinct broker correlation ID.
     corr2 = worker._entry_correlation("CALL", count=1, attempt=2)
-    assert corr2 == "QS260918CEA2"
+    assert corr2.startswith("QS260918CEA2")
+    assert len(corr2) <= 30
     assert corr1 != corr2
 
     # Verify ENTRY_FAILED phase recovery on completed candle
@@ -573,8 +667,8 @@ def test_existing_worker_entry_correlation_and_recovery(tmp_path):
     assert worker.phase == "READY"
 
 
-@pytest.mark.parametrize("sl_points,expected_stop", [(8.0, 0.0), (20.0, 0.0)])
-def test_existing_worker_enters_without_standard_stop(tmp_path, sl_points, expected_stop):
+@pytest.mark.parametrize("sl_points,expected_stop", [(8.0, 118.5), (20.0, 106.5)])
+def test_existing_worker_uses_optional_fixed_stop(tmp_path, sl_points, expected_stop):
     settings = make_test_settings(tmp_path)
     store = StateStore(settings.state_database)
     telegram = TelegramBot(settings.telegram_bot_token, settings.telegram_chat_id, lambda: {}, lambda a, p: {})
@@ -590,11 +684,12 @@ def test_existing_worker_enters_without_standard_stop(tmp_path, sl_points, expec
     )
 
     worker.update_runtime_settings({"target_points": 17.0, "sl_points": sl_points})
+    assert worker.strategy.reentry_vwap_gap == sl_points
     worker.enter(EntrySignal("PUT", datetime(2026, 9, 22, 9, 17, tzinfo=IST),
                              126.5, 113.4063))
 
     assert worker.strategy.position is not None
-    # S1 uses only completed-candle VWAP exits, regardless of old saved SL points.
+    # S1 retains its VWAP exit and adds a hard option stop only when configured.
     assert worker.strategy.position.hard_stop_price == expected_stop
     assert worker.strategy.position.protective_order_id is None
     assert worker.strategy.position.target_price == 143.5
@@ -613,7 +708,8 @@ def test_s1_target_sl_settings_persist_and_reset(tmp_path):
     assert restored.risk.trailing_sl_points == 7
     restored.reset_day(date(2026, 9, 22))
     assert restored.risk.trailing_sl_points == 7
-    for invalid in (0, -1, float("nan"), float("inf")):
+    # Zero intentionally means no fixed option stop; VWAP remains the default exit.
+    for invalid in (-1, float("nan"), float("inf")):
         with pytest.raises(ValueError):
             restored.update_runtime_settings({"target_points": 30, "sl_points": invalid})
         assert restored.runtime_target_points == 25
@@ -653,5 +749,5 @@ def test_ma_target_sl_settings_persist_and_execute(tmp_path, kind):
         restored.candles_1m[inst.security_id] = bars
     restored.enter("CALL", now)
     assert restored.position is not None
-    assert restored.position.target_price == 122
+    assert restored.position.target_price == 109
     assert restored.position.hard_stop_price == 94

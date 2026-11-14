@@ -1,0 +1,323 @@
+from datetime import timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from quick_scalp_live.models import Candle, Tick
+from quick_scalp_live.marketdata import aggregate_1m_to_5m
+from quick_scalp_live.nifty_st_worker import NiftyStWorker
+from test_trade_controls import make_worker, NOW
+
+
+def setup_worker(tmp_path, monkeypatch, direction='UP'):
+    w = make_worker(NiftyStWorker, tmp_path, monkeypatch)
+    # Exit-unit tests below exercise deterministic in-memory candles. Tests
+    # that need REST explicitly attach their own finalized-candle client.
+    w._rest = None
+    w.manual_paused = False
+    for inst in (w.nifty, w.call, w.put):
+        w.candles[inst.security_id] = [Candle(inst.security_id, NOW-timedelta(minutes=i),
+                                            100, 101, 99, 100, 1) for i in range(10, 0, -1)]
+        w._quotes[inst.security_id] = Tick(inst.security_id, NOW, 100)
+    def st(bars, period, multiplier):
+        assert (period, multiplier) == (21, 1)
+        sid = bars[-1].security_id
+        trend = direction if sid == w.nifty.security_id else (
+            'UP' if (sid == w.call.security_id) == (direction == 'UP') else 'DOWN')
+        # Keep the mocked line consistent with its trend: UP is below price,
+        # DOWN is above price.
+        return SimpleNamespace(trend=trend, supertrend=99 if trend == 'UP' else 101)
+    monkeypatch.setattr('quick_scalp_live.index_consensus_worker.calculate_supertrend', st)
+    return w
+
+
+def test_five_minute_aggregation_requires_all_minutes_and_aligns_open():
+    start = NOW.replace(hour=9, minute=15)
+    bars = [Candle('13', start+timedelta(minutes=i), 100+i, 102+i, 99+i, 101+i, 10)
+            for i in range(10)]
+    result = aggregate_1m_to_5m(bars)
+    assert [c.timestamp for c in result] == [start, start+timedelta(minutes=5)]
+    assert (result[0].open, result[0].close, result[0].high, result[0].low, result[0].volume) == (100,105,106,99,50)
+    assert len(aggregate_1m_to_5m(bars[:4])) == 0
+    assert [c.timestamp for c in aggregate_1m_to_5m(bars[:2]+bars[3:])] == [start+timedelta(minutes=5)]
+
+
+def test_n2_replenishment_uses_3m_even_when_5m_disagrees(tmp_path, monkeypatch):
+    w = setup_worker(tmp_path, monkeypatch)
+    w.enter('CALL', NOW, 100)
+    def signal(*args, timeframe_minutes=None, **kwargs):
+        trend = 'UP' if timeframe_minutes == 3 else 'DOWN'
+        return SimpleNamespace(valid=True, values={'NIFTY': {'trend': trend}})
+    monkeypatch.setattr(w, '_signal', signal)
+    monkeypatch.setattr(w, '_option_entry_trend', lambda *args: 'UP')
+    assert w._partial_reentry_conditions(w.position, NOW)[0]
+
+
+def test_n2_retrace_remains_active_after_1515(tmp_path, monkeypatch):
+    w = setup_worker(tmp_path, monkeypatch)
+    w.update_trade_controls({'retrace_points': 10})
+    w.enter('CALL', NOW, 100)
+    w.position.highest_price = 130
+    monkeypatch.setattr(w, '_check_signal_exit', lambda *args: None)
+    monkeypatch.setattr(w, 'late_session_exit', lambda *args: pytest.fail('Retrace already triggered'))
+    w.on_tick(Tick(w.position.security_id, NOW.replace(hour=15, minute=16), 120))
+    assert w.position is None
+    assert w.store.status()['trades'][0]['exit_reason'] == 'Retrace Exit'
+
+
+@pytest.mark.parametrize('direction,side', [('UP','CALL'), ('DOWN','PUT')])
+def test_n2_five_minute_arm_has_no_other_index_dependency(tmp_path, monkeypatch, direction, side):
+    w = setup_worker(tmp_path, monkeypatch, direction)
+    assert tuple(w.indices) == ('NIFTY',)
+    signal = w._signal(NOW)
+    assert signal.valid and signal.entry_side == side
+    assert signal.required_count == 2
+    assert set(signal.checks[side]) == {'NIFTY_5M', 'NIFTY_3M'}
+    assert w._signal(NOW-timedelta(seconds=1)).valid
+    assert w._signal(NOW+timedelta(minutes=5)).valid
+    w.evaluate_entry(NOW, lambda *args: (True, 'OK'))
+    assert w.position and w.position.side == side
+    assert w.strategy_name == 'Nifty ST'
+    assert w.strategy_id == 'NIFTY_INDEX_CONSENSUS'
+
+
+def test_n2_still_requires_opposite_one_minute_confirmation(tmp_path, monkeypatch):
+    w = setup_worker(tmp_path, monkeypatch)
+    monkeypatch.setattr(w, '_option_entry_trend', lambda sid: 'UP')
+    w.evaluate_entry(NOW, lambda *args: (True, 'OK'))
+    assert not w.position
+    assert w.entry_gate_reason == 'WAITING_FOR_OPPOSITE_OPTION_RED'
+
+
+def test_n2_refreshes_stale_index_quote_from_recent_finalized_rest_candle(
+        tmp_path, monkeypatch):
+    w = setup_worker(tmp_path, monkeypatch)
+    stale = Tick(w.nifty.security_id, NOW - timedelta(minutes=5), 25000)
+    w._quotes[w.nifty.security_id] = stale
+    latest = Candle(w.nifty.security_id, NOW.replace(second=0, microsecond=0)
+                    - timedelta(minutes=1), 23680, 23690, 23670, 23682, 1)
+    w._rest = SimpleNamespace(intraday=lambda *_args: [latest])
+    switched = []
+    monkeypatch.setattr(
+        w, 'check_dynamic_strike_switch',
+        lambda spot, now, rest, subscribe: switched.append(spot) or False)
+
+    refreshed = w._refresh_stale_index_quote(NOW, stale)
+
+    assert refreshed.price == 23682
+    assert refreshed.timestamp == NOW
+    assert w._quotes[w.nifty.security_id] == refreshed
+    assert switched == [23682]
+
+
+def test_n2_rejects_rest_index_candle_older_than_two_minutes(tmp_path, monkeypatch):
+    w = setup_worker(tmp_path, monkeypatch)
+    stale = Tick(w.nifty.security_id, NOW - timedelta(minutes=5), 25000)
+    old = Candle(w.nifty.security_id, NOW.replace(second=0, microsecond=0)
+                 - timedelta(minutes=4), 23680, 23690, 23670, 23682, 1)
+    w._rest = SimpleNamespace(intraday=lambda *_args: [old])
+
+    assert w._refresh_stale_index_quote(NOW, stale) is stale
+
+
+def test_n2_has_no_clock_entry_window(tmp_path, monkeypatch):
+    w = setup_worker(tmp_path, monkeypatch)
+    assert w._entry_time_allowed(NOW.replace(hour=9, minute=0))
+    assert w._entry_time_allowed(NOW.replace(hour=9, minute=15))
+    assert w._entry_time_allowed(NOW.replace(hour=15, minute=30))
+
+
+def test_n2_reentry_restores_exact_partial_quantity_from_current_alignment(
+        tmp_path, monkeypatch):
+    w = setup_worker(tmp_path, monkeypatch)
+    w.update_trade_controls({'entry_lots': 5})
+    w.enter('CALL', NOW, 100)
+    original = w.position.remaining_quantity
+    # Opposite strike is deliberately invalid; N2/S2 partial re-entry only
+    # needs retained 5m/3m direction plus the selected strike entry ST.
+    monkeypatch.setattr(
+        w, '_option_entry_trend',
+        lambda security_id: 'UP')
+
+    result = w.partial_close(2, 'Partial Target Hit', 105)
+
+    assert result['ok']
+    assert w.position.remaining_quantity == original
+    assert 'pending_partial_reentry' not in w.position.exit_plan
+    assert w.position.exit_plan['partial_reentry']['quantity'] == 2 * w.call.lot_size
+    assert 'Reentered 2 lot(s)' in result['reentry']
+
+
+def test_n2_open_position_is_not_resized_when_next_entry_lots_change(
+        tmp_path, monkeypatch):
+    w = setup_worker(tmp_path, monkeypatch)
+    w.update_trade_controls({'entry_lots': 3})
+    w.enter('CALL', NOW, 100)
+
+    original = w.position.remaining_quantity
+    w.update_trade_controls({'entry_lots': 5})
+    assert w.position.remaining_quantity == original
+
+    w.update_trade_controls({'entry_lots': 2})
+    assert w.position.remaining_quantity == original
+
+
+def test_n2_partial_reentry_is_not_blocked_by_clock_at_1500(tmp_path, monkeypatch):
+    w = setup_worker(tmp_path, monkeypatch)
+    w.enter('CALL', NOW, 100)
+    allowed, reason = w._partial_reentry_conditions(
+        w.position, NOW.replace(hour=15, minute=0))
+    assert 'outside' not in reason.lower()
+
+
+def test_n2_entry_supertrends_use_previous_day_warmup_with_fresh_current_candle(
+        tmp_path, monkeypatch):
+    w = setup_worker(tmp_path, monkeypatch)
+    today = NOW.replace(hour=9, minute=20, second=0, microsecond=0)
+    previous = today - timedelta(days=1)
+    for inst in (w.nifty, w.call, w.put):
+        w.candles[inst.security_id] = [
+            *[Candle(inst.security_id, previous.replace(hour=15, minute=i),
+                     100, 101, 99, 100, 1) for i in range(5)],
+            *[Candle(inst.security_id, today.replace(hour=9, minute=15) + timedelta(minutes=i),
+                     100, 101, 99, 100, 1) for i in range(5)],
+        ]
+    seen = []
+    def st(bars, *_args):
+        seen.append(list(bars))
+        assert bars and bars[0].timestamp.date() == previous.date()
+        assert bars[-1].timestamp.date() == today.date()
+        return SimpleNamespace(
+            trend='DOWN' if bars[-1].security_id == w.put.security_id else 'UP',
+            supertrend=99)
+    monkeypatch.setattr('quick_scalp_live.index_consensus_worker.calculate_supertrend', st)
+
+    assert w._signal(today).entry_side == 'CALL'
+    assert w._option_entry_trend(w.call.security_id) == 'UP'
+    assert w._option_entry_trend(w.put.security_id) == 'DOWN'
+    assert seen
+
+
+@pytest.mark.parametrize('legacy', ['TWO_INDICES','ANY_INDEX','PRIMARY_INDEX_3M',
+                                    'PRIMARY_INDEX_5M','NIFTY_TWO_OF_THREE_1M','HELD_OPTION'])
+def test_n2_migrates_removed_exit_rules_to_index_three_minute(tmp_path, monkeypatch, legacy):
+    w = setup_worker(tmp_path, monkeypatch)
+    w.store.save_runtime_settings(w.mode, {'exit_rule': legacy, 'exit_rule_version': 3},
+                                  w.strategy_id+'_CONTROLS')
+    assert w.trade_controls()['exit_rule'] == 'INDEX_ST_3M'
+    assert len(w.EXIT_RULES) == 9
+
+
+def test_n2_five_minute_exit_uses_nifty_only(tmp_path, monkeypatch):
+    w = setup_worker(tmp_path, monkeypatch, 'DOWN')
+    w.update_trade_controls({'exit_rule':'INDEX_ST_5M'})
+    w.enter('CALL', NOW-timedelta(minutes=1), 100)
+    w._check_signal_exit(NOW)
+    assert w.position is None
+
+
+@pytest.mark.parametrize('five,three,side', [('UP','UP','CALL'), ('DOWN','DOWN','PUT'),
+                                             ('UP','DOWN',None), ('DOWN','UP',None),
+                                             ('UP','NEUTRAL',None)])
+def test_n2_uses_aligned_five_and_three_minute_arm_then_option_entry(
+        tmp_path, monkeypatch, five, three, side):
+    w = setup_worker(tmp_path, monkeypatch)
+    def st(bars, period, multiplier):
+        sid = bars[-1].security_id
+        if sid == w.nifty.security_id:
+            gap = (bars[-1].timestamp-bars[-2].timestamp).total_seconds()
+            trend = five if gap == 300 else three
+        else:
+            trend = 'UP' if (sid == w.call.security_id) == (five == 'UP') else 'DOWN'
+        return SimpleNamespace(trend=trend, supertrend=99)
+    monkeypatch.setattr('quick_scalp_live.index_consensus_worker.calculate_supertrend', st)
+    assert w._signal(NOW).entry_side == side
+    w.evaluate_entry(NOW, lambda *args: (True, 'OK'))
+    assert (w.position.side if w.position else None) == side
+
+
+def test_five_minute_exit_does_not_wait_for_three_minute_agreement(tmp_path, monkeypatch):
+    w = setup_worker(tmp_path, monkeypatch)
+    w.update_trade_controls({'exit_rule':'INDEX_ST_5M'})
+    w.enter('CALL', NOW-timedelta(minutes=1), 100)
+    monkeypatch.setattr('quick_scalp_live.index_consensus_worker.calculate_supertrend',
+        lambda bars, *args: SimpleNamespace(trend='DOWN' if len(bars) == 2 else 'UP', supertrend=99))
+    assert w._signal(NOW).entry_side is None
+    w._check_signal_exit(NOW)
+    assert w.position is None
+
+
+def test_n2_does_not_require_a_new_index_bar_when_latest_five_and_three_align(
+        tmp_path, monkeypatch):
+    w = setup_worker(tmp_path, monkeypatch)
+    # Make only the 3m reading stale to verify that a fresh 5m signal is insufficient.
+    from quick_scalp_live.index_consensus_worker import IndexConsensusWorker
+    original = IndexConsensusWorker._signal
+    def signal(self, now=None, **kwargs):
+        result = original(self, now, **kwargs)
+        if kwargs.get('timeframe_minutes') == 3:
+            result.valid = False
+        return result
+    monkeypatch.setattr(IndexConsensusWorker, '_signal', signal)
+    signal = w._signal(NOW)
+    assert signal.valid and signal.entry_side == 'CALL'
+    assert signal.checks['CALL'] == {'NIFTY_5M': True, 'NIFTY_3M': True}
+
+
+@pytest.mark.parametrize('side,against', [('CALL','DOWN'), ('PUT','UP')])
+def test_default_three_minute_exit_ignores_five_minute_direction(tmp_path, monkeypatch, side, against):
+    w = setup_worker(tmp_path, monkeypatch)
+    assert w.trade_controls()['exit_rule'] == 'INDEX_ST_3M'
+    w.enter(side, NOW-timedelta(minutes=1), 100)
+    assert w.position.exit_plan['exit_rule'] == 'INDEX_ST_3M'
+    w.configure_trailing('INDEX_ST_5M')
+    w.configure_trailing('INDEX_ST_3M')
+    monkeypatch.setattr('quick_scalp_live.index_consensus_worker.calculate_supertrend',
+        lambda bars, *args: SimpleNamespace(trend=against if len(bars) == 3 else ('UP' if against=='DOWN' else 'DOWN'), supertrend=100))
+    assert w._signal(NOW).entry_side is None
+    w._check_signal_exit(NOW)
+    assert w.position is None
+
+
+def test_removed_rule_migrates_but_new_explicit_alternative_is_preserved(tmp_path, monkeypatch):
+    w=setup_worker(tmp_path,monkeypatch)
+    w.store.save_runtime_settings(w.mode, {'exit_rule':'NIFTY_TWO_OF_THREE_1M','exit_rule_version':3},w.strategy_id+'_CONTROLS')
+    assert w.trade_controls()['exit_rule']=='INDEX_ST_3M'
+    w.update_trade_controls({'exit_rule':'HELD_ST_5M'})
+    assert w.trade_controls()['exit_rule']=='HELD_ST_5M'
+
+
+@pytest.mark.parametrize('source', ['INDEX','HELD','OPPOSITE'])
+@pytest.mark.parametrize('minutes', [1,3,5])
+@pytest.mark.parametrize('side', ['CALL','PUT'])
+def test_all_nine_supertrend_exit_choices_use_correct_source_timeframe_and_direction(
+        tmp_path, monkeypatch, source, minutes, side):
+    w = setup_worker(tmp_path, monkeypatch)
+    rule=f'{source}_ST_{minutes}M'
+    w.update_trade_controls({'exit_rule':rule})
+    w.enter(side, NOW-timedelta(minutes=6), 100)
+    held=w.call if side=='CALL' else w.put
+    opposite=w.put if side=='CALL' else w.call
+    expected=w.nifty.security_id if source=='INDEX' else held.security_id if source=='HELD' else opposite.security_id
+    captured=[]
+    against=('DOWN' if side=='CALL' else 'UP') if source=='INDEX' else 'DOWN' if source=='HELD' else 'UP'
+    def st(bars,period,multiplier):
+        captured.append((bars[-1].security_id,period,multiplier,len(bars)))
+        return SimpleNamespace(trend=against,supertrend=100)
+    monkeypatch.setattr('quick_scalp_live.index_consensus_worker.calculate_supertrend',st)
+    w._check_signal_exit(NOW)
+    assert w.position is None
+    assert captured[-1][:3] == (expected,21,1.0)
+    assert captured[-1][3] == {1:10,3:3,5:2}[minutes]
+
+
+def test_supertrend_exit_rejects_removed_rule_and_ignores_pre_entry_bar(tmp_path, monkeypatch):
+    w = setup_worker(tmp_path, monkeypatch)
+    with pytest.raises(ValueError):
+        w.update_trade_controls({'exit_rule':'NIFTY_TWO_OF_THREE_1M'})
+    w.update_trade_controls({'exit_rule':'HELD_ST_5M'})
+    w.enter('CALL', NOW, 100)
+    monkeypatch.setattr('quick_scalp_live.index_consensus_worker.calculate_supertrend',
+                        lambda *args:SimpleNamespace(trend='DOWN',supertrend=100))
+    w._check_signal_exit(NOW)
+    assert w.position is not None

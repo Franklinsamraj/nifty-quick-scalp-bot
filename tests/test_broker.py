@@ -1,21 +1,105 @@
 from datetime import datetime
+import time
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from quick_scalp_live.broker import DhanLiveBroker, PositionSyncPending, _protective_limit_price
-from quick_scalp_live.models import EntrySignal, Instrument
+from quick_scalp_live.models import EntrySignal, Instrument, Position
 from quick_scalp_live.strategy import RiskManager
 
 
 IST = ZoneInfo("Asia/Kolkata")
 
 
+def test_protective_stop_reason_distinguishes_fixed_and_ratcheted_stop():
+    now = datetime.now(IST)
+    fixed = Position("F", "CALL", "1", "CALL", 25000, 65, 1,
+                     100, 110, 90, .05, now,
+                     exit_plan={"original_stop_price": 90})
+    assert DhanLiveBroker._stop_exit_reason(fixed) == "Fixed SL Hit"
+    fixed.hard_stop_price = 96
+    assert DhanLiveBroker._stop_exit_reason(fixed) == "Trailing SL Hit"
+    fixed.exit_plan["fixed_sl_overrides_vwap"] = True
+    assert DhanLiveBroker._stop_exit_reason(fixed) == "Fixed SL Hit"
+
+
+@pytest.mark.parametrize('balance', [0, 100, None, float('nan')])
+def test_insufficient_or_unknown_funds_never_submit_buy(balance):
+    rest = FakeRest()
+    rest.fund_limits = lambda: {'availabelBalance': balance}
+    broker = DhanLiveBroker(rest)
+    instrument = Instrument('123', 'NSE_FNO', 'OPTIDX', 'CALL',
+                            23950, 'CALL', datetime.now(IST).date(), 65, 0.05)
+    signal = EntrySignal('CALL', datetime.now(IST), 118.5, 115)
+    with pytest.raises(RuntimeError, match='[Ff]unds'):
+        broker.enter(instrument, signal, lots=1, correlation_id='FUNDS-TEST')
+    assert rest.posts == []
+
+
+def test_entry_snapshot_is_fresh_and_fails_closed_when_stale():
+    broker = DhanLiveBroker(FakeRest())
+    broker._entry_snapshot = {
+        "funds": {"availabelBalance": 100000}, "positions": [],
+        "captured_at": time.monotonic(),
+    }
+    assert broker.entry_snapshot()["positions"] == []
+    broker._entry_snapshot["captured_at"] = time.monotonic() - 2
+    with pytest.raises(RuntimeError, match="stale"):
+        broker.entry_snapshot()
+
+
+def test_cached_reconcile_uses_confirmed_stop_fill_without_http(monkeypatch):
+    broker = DhanLiveBroker(FakeRest())
+    broker._entry_snapshot_thread = object()
+    position = Position('T', 'CALL', '123', 'CALL', 25000, 65, 1, 100, 0, 90, .05,
+                        datetime.now(IST), protective_order_id='STOP')
+    broker.account_snapshot = lambda: dict(positions=[], orders=[dict(
+        orderId='STOP', orderStatus='TRADED', filledQty=65, averageTradedPrice=95)])
+    monkeypatch.setattr(broker, 'order_by_id', lambda *args: pytest.fail('Reconcile must not wait for HTTP'))
+    result = broker.reconcile(position)
+    assert result.exit_fill.quantity == 65
+    assert result.pnl == -325
+
+
+def test_zero_broker_quantity_without_attributable_fill_stays_blocked():
+    broker = DhanLiveBroker(FakeRest())
+    broker._entry_snapshot_thread = object()
+    position = Position('T', 'CALL', '123', 'CALL', 25000, 65, 1, 100, 0, 0, .05, datetime.now(IST))
+    broker.account_snapshot = lambda: dict(positions=[], orders=[])
+    with pytest.raises(PositionSyncPending, match='awaiting confirmed'):
+        broker.reconcile(position)
+    assert position.remaining_quantity == 65
+
+
+def test_late_pending_order_update_cannot_overwrite_a_confirmed_fill():
+    broker = DhanLiveBroker(FakeRest())
+    broker.observe_order_update(dict(orderId='O', orderStatus='TRADED', filledQty=65, averageTradedPrice=100))
+    broker.observe_order_update(dict(orderId='O', orderStatus='PENDING', filledQty=0))
+    assert broker._order_updates['O']['orderStatus'] == 'TRADED'
+
+
+def test_order_feed_update_normalizes_fill_for_immediate_wait():
+    broker = DhanLiveBroker(FakeRest())
+    broker.observe_order_update({"Data": {
+        "OrderNo": "O-FEED", "Status": "TRADED", "TradedQty": 65,
+        "AvgTradedPrice": 121.25,
+    }})
+    order = broker._wait_order("O-FEED")
+    assert order["orderStatus"] == "TRADED"
+    assert order["filledQty"] == 65
+    assert order["averageTradedPrice"] == 121.25
+
+
 class FakeRest:
     client_id = "1100000000"
 
+    def fund_limits(self):
+        return {'availabelBalance': 1000000}
+
     def __init__(self):
         self.posts = []
+        self.puts = []
         self.by_correlation = {}
         self.by_id = {}
         self.net_qty = 0
@@ -28,6 +112,9 @@ class FakeRest:
         return [{"securityId": "123", "productType": "INTRADAY",
                  "netQty": self.net_qty, "buyAvg": self.buy_avg,
                  "sellAvg": self.sell_avg}]
+
+    def orders(self):
+        return [dict(row, correlationId=correlation) for correlation, row in self.by_correlation.items()]
 
     def request(self, method, path, *, payload=None, retry_safe=True, allow_404=False):
         del retry_safe
@@ -60,6 +147,7 @@ class FakeRest:
             self.by_id[order_id]["orderStatus"] = "CANCELLED"
             return {"orderId": order_id, "orderStatus": "CANCELLED"}
         if method == "PUT" and path.startswith("/orders/"):
+            self.puts.append(payload.copy())
             order_id = path.rsplit("/", 1)[1]
             self.by_id[order_id].update(
                 quantity=payload["quantity"], price=payload["price"],
@@ -76,6 +164,20 @@ class SharedContractRest(FakeRest):
         if method == "POST" and path == "/orders" and payload["transactionType"] == "BUY":
             self.net_qty = before + payload["quantity"]
         return result
+
+
+def test_n4_bid_limit_uses_explicit_price_and_fill_relative_stop():
+    rest = FakeRest()
+    broker = DhanLiveBroker(rest)
+    instrument = Instrument('123', 'NSE_FNO', 'OPTIDX', 'CALL', 23950,
+                            'CALL', datetime.now(IST).date(), 65, .05)
+    signal = EntrySignal('CALL', datetime.now(IST), 121, 121, limit_price=121)
+    pos = broker.enter(instrument, signal, lots=1, correlation_id='N4-BID',
+                       strategy_id='NIFTY_ST_ARM', stop_price=111)
+    assert rest.posts[0]['orderType'] == 'LIMIT'
+    assert rest.posts[0]['price'] == 121
+    assert pos.entry_price == 120
+    assert pos.hard_stop_price == 110
 
 
 def test_shared_contract_exits_only_own_quantity_and_reconciles_own_stop():
@@ -244,6 +346,26 @@ def test_modified_protective_stop_uses_ten_paise_gap(strategy_id):
     order = rest.by_id[position.protective_order_id]
     assert order["triggerPrice"] == pytest.approx(140.75)
     assert order["price"] == pytest.approx(140.65)
+    assert "legName" not in rest.puts[-1]
+
+
+def test_first_manual_stop_creates_protection_without_redundant_modify():
+    rest = FakeRest()
+    broker = DhanLiveBroker(rest)
+    instrument = Instrument("123", "NSE_FNO", "OPTIDX", "NIFTY CALL",
+                            23950, "CALL", datetime.now(IST).date(), 65, 0.05)
+    position = broker.enter(
+        instrument, EntrySignal("CALL", datetime.now(IST), 118.5, 115),
+        lots=1, target_points=10, risk=None, stop_price=0,
+        with_protective_stop=False, correlation_id="TEST-MANUAL-SL",
+        strategy_id="EXISTING")
+    position.hard_stop_price = 110
+
+    broker.update_protective_stop(position)
+
+    assert position.protective_order_id == "O2"
+    assert rest.posts[-1]["triggerPrice"] == pytest.approx(110)
+    assert rest.puts == []
 
 
 def test_place_once_rejects_terminal_failed_existing_order():
@@ -301,3 +423,244 @@ def test_sensex_fixed_stop_and_partial_exit_use_bse():
                          reference_price=130, correlation_id="SENSEX-PARTIAL")
     broker.close(position, "Exit", 130, "SENSEX-EXIT")
     assert all(order["exchangeSegment"] == "BSE_FNO" for order in rest.posts)
+
+
+def live_position(rest, strategy_id="NIFTY_VWMA"):
+    broker = DhanLiveBroker(rest, fill_timeout=0.05)
+    instrument = Instrument("123", "BSE_FNO" if strategy_id.startswith("SENSEX") else "NSE_FNO",
+                            "OPTIDX", "INDEX CALL", 25000, "CALL", lot_size=65)
+    position = broker.enter(instrument, EntrySignal("CALL", datetime.now(IST), 118.5, 115),
+                            lots=2, correlation_id="REGRESSION", strategy_id=strategy_id)
+    return broker, position
+
+
+def test_partial_resizes_existing_sl_before_sell(monkeypatch):
+    rest = FakeRest()
+    broker, position = live_position(rest)
+    original = rest.request
+    def request(method, path, **kwargs):
+        if method == "POST" and kwargs["payload"]["orderType"] == "MARKET":
+            assert rest.by_id[position.protective_order_id]["quantity"] == 65
+        assert method != "DELETE"
+        return original(method, path, **kwargs)
+    monkeypatch.setattr(rest, "request", request)
+    result = broker.partial_close(position, 65, "Partial", 130, "PARTIAL")
+    assert result.exit_fill.quantity == 65
+    assert position.remaining_quantity == rest.net_qty == 65
+    assert position.execution_pending is None
+
+
+def reject_market_sells(rest, monkeypatch):
+    original = rest.request
+    def request(method, path, **kwargs):
+        payload = kwargs.get("payload") or {}
+        if method == "POST" and payload.get("orderType") == "MARKET":
+            row = {"orderId": "REJECT", "orderStatus": "REJECTED", "filledQty": 0,
+                   "omsErrorDescription": "RMS insufficient funds"}
+            rest.by_id["REJECT"] = row
+            rest.by_correlation[payload["correlationId"]] = row
+            return row
+        return original(method, path, **kwargs)
+    monkeypatch.setattr(rest, "request", request)
+
+
+def test_rejected_partial_restores_original_sl_quantity(monkeypatch):
+    rest = FakeRest()
+    broker, position = live_position(rest)
+    reject_market_sells(rest, monkeypatch)
+    with pytest.raises(Exception, match="RMS insufficient funds"):
+        broker.partial_close(position, 65, "Partial", 130, "PARTIAL")
+    assert rest.by_id[position.protective_order_id]["quantity"] == 130
+    assert position.remaining_quantity == 130
+    assert position.execution_pending is None
+
+
+def test_unconfirmed_sl_resize_blocks_sell_and_survives_position_restore(monkeypatch):
+    from quick_scalp_live.models import Position
+    rest = FakeRest()
+    broker, position = live_position(rest)
+    original = rest.request
+    def request(method, path, **kwargs):
+        if method == "PUT":
+            return {"orderStatus": "TRANSIT"}
+        return original(method, path, **kwargs)
+    monkeypatch.setattr(rest, "request", request)
+    with pytest.raises(PositionSyncPending):
+        broker.partial_close(position, 65, "Partial", 130, "PARTIAL")
+    restored = Position.from_dict(position.to_dict())
+    with pytest.raises(PositionSyncPending):
+        broker.close(restored, "Exit", 130, "EXIT")
+    assert len(rest.posts) == 2
+
+
+def test_failed_sensex_exit_rearms_stop_on_bse(monkeypatch):
+    rest = FakeRest()
+    broker, position = live_position(rest, "SENSEX_VWMA")
+    reject_market_sells(rest, monkeypatch)
+    with pytest.raises(Exception, match="RMS insufficient funds"):
+        broker.close(position, "Exit", 130, "EXIT")
+    assert rest.posts[-1]["orderType"] == "STOP_LOSS"
+    assert rest.posts[-1]["exchangeSegment"] == "BSE_FNO"
+    assert rest.posts[-1]["quantity"] == 130
+
+
+def test_immediate_protective_fill_does_not_send_another_sell(monkeypatch):
+    rest = FakeRest()
+    original = rest.request
+    def request(method, path, **kwargs):
+        response = original(method, path, **kwargs)
+        if method == "POST" and kwargs["payload"]["orderType"] == "STOP_LOSS":
+            rest.by_id[response["orderId"]].update(
+                orderStatus="TRADED", filledQty=130, averageTradedPrice=110)
+        return response
+    monkeypatch.setattr(rest, "request", request)
+    broker, position = live_position(rest)
+    assert len(rest.posts) == 2
+    assert broker.reconcile(position).exit_fill.average_price == 110
+
+
+def test_close_zero_broker_quantity_requires_exact_exit_fill():
+    rest = FakeRest()
+    broker, position = live_position(rest)
+    rest.net_qty = 0
+    rest.sell_avg = 150
+    with pytest.raises(PositionSyncPending):
+        broker.close(position, "Exit", 150, "EXIT")
+    assert position.remaining_quantity == 130
+
+
+def test_partial_unknown_outcome_blocks_subsequent_exit(monkeypatch):
+    rest = FakeRest()
+    broker, position = live_position(rest)
+    def timeout(payload):
+        raise TimeoutError("unknown broker outcome")
+    monkeypatch.setattr(broker, "_place_and_wait", timeout)
+    with pytest.raises(PositionSyncPending):
+        broker.partial_close(position, 65, "Partial", 130, "PARTIAL")
+    with pytest.raises(PositionSyncPending):
+        broker.close(position, "Exit", 130, "EXIT")
+    assert position.remaining_quantity == 130
+    assert len(rest.posts) == 2
+
+
+def test_stop_filling_during_resize_prevents_partial_sell(monkeypatch):
+    rest = FakeRest()
+    broker, position = live_position(rest)
+    original = rest.request
+    def request(method, path, **kwargs):
+        result = original(method, path, **kwargs)
+        if method == "PUT":
+            rest.by_id[position.protective_order_id].update(
+                orderStatus="TRADED", filledQty=65, averageTradedPrice=110)
+        return result
+    monkeypatch.setattr(rest, "request", request)
+    with pytest.raises(PositionSyncPending):
+        broker.partial_close(position, 65, "Partial", 130, "PARTIAL")
+    assert len(rest.posts) == 2
+    assert position.execution_pending
+
+
+def test_smaller_stop_fill_cannot_close_entire_position():
+    rest = FakeRest()
+    broker, position = live_position(rest)
+    rest.by_id[position.protective_order_id].update(
+        orderStatus="TRADED", filledQty=65, averageTradedPrice=110)
+    with pytest.raises(PositionSyncPending):
+        broker.reconcile(position)
+    assert position.remaining_quantity == 130
+
+
+def test_failed_exit_with_partial_fill_does_not_rearm_full_stop(monkeypatch):
+    from quick_scalp_live.broker import BrokerError
+    rest = FakeRest()
+    broker, position = live_position(rest)
+    def partial_fill(payload):
+        rest.by_correlation[payload["correlationId"]] = {
+            "orderId": "PART", "orderStatus": "CANCELLED", "filledQty": 65,
+            "averageTradedPrice": 130}
+        raise BrokerError("partial fill")
+    monkeypatch.setattr(broker, "_place_and_wait", partial_fill)
+    with pytest.raises(PositionSyncPending):
+        broker.close(position, "Exit", 130, "EXIT")
+    assert len(rest.posts) == 2
+    assert position.execution_pending
+
+
+def test_manual_reset_resolves_unbooked_partial_fill_and_exits_only_balance():
+    rest = FakeRest()
+    broker, position = live_position(rest)
+    position.execution_pending = "unconfirmed partial"
+    rest.net_qty = 65
+    order = {"orderId": "PART", "orderStatus": "CANCELLED", "filledQty": 65, "averageTradedPrice": 125}
+    rest.by_id["PART"] = rest.by_correlation["PARTIAL"] = order
+    result = broker.reset_close(position, "RESET-1", [{"correlation_id": "PARTIAL", "status": "SUBMITTED"}])
+    assert rest.posts[-1]["quantity"] == 65
+    assert rest.net_qty == 0
+    assert rest.by_id[position.protective_order_id]["orderStatus"] == "CANCELLED"
+    assert result.exit_fill.quantity == 130
+    assert result.pnl == pytest.approx(65 * 5 + 65 * 10)
+    assert position.execution_pending is None
+
+
+def test_manual_reset_missing_exit_outcome_does_not_sell():
+    rest = FakeRest()
+    broker, position = live_position(rest)
+    with pytest.raises(PositionSyncPending, match="no confirmed broker outcome"):
+        broker.reset_close(position, "RESET-1", [{"correlation_id": "MISSING", "status": "SUBMITTED"}])
+    assert len(rest.posts) == 2
+
+
+def test_manual_reset_preserves_other_strategy_quantity():
+    rest = FakeRest()
+    broker, position = live_position(rest)
+    rest.net_qty += 65
+    result = broker.reset_close(position, "RESET-1", [])
+    assert result.exit_fill.quantity == 130
+    assert rest.net_qty == 65
+
+
+def test_manual_reset_ignores_already_booked_partial_fill():
+    rest = FakeRest()
+    broker, position = live_position(rest)
+    partial = broker.partial_close(position, 65, "Partial", 130, "PARTIAL")
+    result = broker.reset_close(position, "RESET-1", [{"correlation_id": "PARTIAL", "status": "FILLED", "broker_order_id": partial.exit_fill.order_id}])
+    assert result.exit_fill.quantity == 65
+    assert rest.net_qty == 0
+
+
+def test_manual_reset_handles_legacy_submitted_but_booked_partial():
+    rest = FakeRest()
+    broker, position = live_position(rest)
+    broker.partial_close(position, 65, "Partial", 130, "PARTIAL")
+    result = broker.reset_close(position, "RESET-1",
+                               [{"correlation_id": "PARTIAL", "status": "SUBMITTED"}], booked_pnl=650)
+    assert result.exit_fill.quantity == 65
+    assert result.pnl == 650
+    assert rest.net_qty == 0
+
+
+@pytest.mark.parametrize('strategy_id', [
+    'NIFTY_INDEX_CONSENSUS', 'SENSEX_INDEX_CONSENSUS',
+    'NIFTY_MA_CROSSOVER', 'SENSEX_MA_CROSSOVER'])
+@pytest.mark.parametrize('reference', [118.5, 123.5])
+@pytest.mark.parametrize('enabled', [True, False])
+def test_fixed_premium_stop_uses_fill_not_signal(strategy_id, reference, enabled):
+    rest = FakeRest()
+    broker = DhanLiveBroker(rest)
+    segment = 'BSE_FNO' if strategy_id.startswith('SENSEX') else 'NSE_FNO'
+    instrument = Instrument('123', segment, 'OPTIDX', 'INDEX CALL', 25000,
+                            'CALL', datetime.now(IST).date(), 65, .05)
+    position = broker.enter(
+        instrument, EntrySignal('CALL', datetime.now(IST), reference, reference),
+        lots=1, stop_price=reference - 30, target_points=40,
+        strategy_id=strategy_id, correlation_id='FILL-STOP',
+        with_protective_stop=enabled)
+    assert position.entry_price == 120
+    assert position.target_price == 160
+    assert position.hard_stop_price == (90 if enabled else 0)
+    stops = [order for order in rest.posts if order['orderType'] == 'STOP_LOSS']
+    if enabled:
+        assert len(stops) == 1
+        assert stops[0]['triggerPrice'] == 90
+    else:
+        assert not stops

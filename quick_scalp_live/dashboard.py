@@ -8,7 +8,7 @@ import threading
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Body, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 import uvicorn
 
@@ -22,7 +22,10 @@ class DashboardServer:
     def __init__(self, host: str, port: int, username: str, password: str,
                  status_provider: Callable[[], dict[str, Any]], control: Control,
                  conditions_provider: Callable[[datetime], Any] | None = None,
-                 store: Any | None = None):
+                 store: Any | None = None,
+                 simulation_settings_provider: Callable | None = None,
+                 candles_provider: Callable[[str, int], dict[str, Any]] | None = None):
+        self.candles_provider = candles_provider
         self.host = host
         self.port = port
         self.username = username
@@ -31,6 +34,8 @@ class DashboardServer:
         self.control = control
         self.conditions_provider = conditions_provider
         self.store = store
+        from .simulation import SimulationService
+        self.simulation = SimulationService(simulation_settings_provider)
         self.app = FastAPI(
             title="NIFTY Quick Scalp Control", docs_url=None,
             redoc_url=None, openapi_url=None)
@@ -66,10 +71,76 @@ class DashboardServer:
     def _routes(self) -> None:
         auth = Depends(self._authorize)
 
+        @self.app.get('/simulation', response_class=HTMLResponse, dependencies=[auth])
+        def simulation_page():
+            return HTMLResponse(Path(__file__).with_name('simulation.html').read_text(encoding='utf-8'))
+
+        @self.app.get('/api/simulation/{item}', dependencies=[auth])
+        def simulation_read(item: str):
+            if item == 'status':
+                return self.simulation.snapshot()
+            if item not in {'data', 'result'}:
+                raise HTTPException(404, 'Unknown simulation resource')
+            if self.simulation.snapshot()['status'] == 'running':
+                raise HTTPException(409, 'Simulation job is still running')
+            value = self.simulation.bundle if item == 'data' else self.simulation.result
+            if value is None:
+                raise HTTPException(404, 'No simulation data available')
+            return JSONResponse(value)
+
+        @self.app.post('/api/simulation/{action}', dependencies=[auth])
+        async def simulation_action(action: str, request: Request):
+            self._require_control_header(request)
+            if action not in {'load', 'upload', 'run'}:
+                raise HTTPException(404, 'Unknown simulation action')
+            body = bytearray()
+            async for chunk in request.stream():
+                body.extend(chunk)
+                if len(body) > 32 * 1024 * 1024:
+                    raise HTTPException(413, 'Simulation file exceeds 32 MB')
+            try:
+                import json
+                payload = json.loads(body)
+                if not isinstance(payload, dict):
+                    raise ValueError('JSON object required')
+                return self.simulation.start(action, payload)
+            except (ValueError, TypeError) as exc:
+                raise HTTPException(400, str(exc)) from exc
+
+        @self.app.put("/strategies/execution-broker", dependencies=[auth])
+        async def select_execution_broker(request: Request) -> JSONResponse:
+            self._require_control_header(request)
+            value = await request.json()
+            if not isinstance(value, dict):
+                raise HTTPException(status_code=400, detail="JSON object required")
+            return JSONResponse(self._command("select_execution_broker", value))
+
+        @self.app.api_route('/strategies/index-consensus/{action}', methods=['POST', 'PUT'], dependencies=[auth])
+        async def index_consensus_control(action: str, request: Request) -> JSONResponse:
+            self._require_control_header(request)
+            if action not in {'mode', 'start', 'stop', 'settings', 'trade-controls', 'modify-position', 'position-trailing', 'exit'}:
+                raise HTTPException(status_code=404, detail='Unknown IB control')
+            value = await request.json()
+            if not isinstance(value, dict):
+                raise HTTPException(status_code=400, detail='JSON object required')
+            return JSONResponse(self._command('index_consensus_control', {**value, 'action': action}))
+
+        @self.app.api_route('/strategies/nifty-st-arm/{action}', methods=['POST', 'PUT'], dependencies=[auth])
+        async def nifty_st_arm_control(action: str, request: Request) -> JSONResponse:
+            self._require_control_header(request)
+            if action not in {'mode', 'start', 'stop', 'enter', 'settings', 'trade-controls',
+                              'modify-position', 'position-trailing', 'exit'}:
+                raise HTTPException(status_code=404, detail='Unknown Nifty ST Arm control')
+            value = await request.json()
+            if not isinstance(value, dict):
+                raise HTTPException(status_code=400, detail='JSON object required')
+            return JSONResponse(self._command(
+                'nifty_st_arm_control', {**value, 'action': action}))
+
         @self.app.post("/strategies/sensex/{strategy}/{action}", dependencies=[auth])
         async def sensex_control(strategy: str, action: str, request: Request) -> JSONResponse:
             self._require_control_header(request)
-            if strategy not in {"s1", "s2", "s3"} or action not in {
+            if strategy not in {"s1", "s3", "s7"} or action not in {
                 "mode", "pause", "resume", "exit", "settings", "trade_controls",
                 "trail_supertrend", "trail", "partial_exit", "modify_position",
                 "unlock", "defaults", "reset",
@@ -84,6 +155,24 @@ class DashboardServer:
             return JSONResponse(self._command("sensex_control", {
                 **value, "strategy": strategy, "action": action,
             }))
+
+        @self.app.get("/strategies/supertrend/status", dependencies=[auth])
+        def supertrend_status() -> JSONResponse:
+            return JSONResponse(self.status_provider().get("supertrend_strategy", {}))
+
+        @self.app.api_route("/strategies/supertrend/{action}", methods=["POST", "PUT"], dependencies=[auth])
+        async def supertrend_control(action: str, request: Request) -> JSONResponse:
+            self._require_control_header(request)
+            if action not in {"mode", "start", "stop", "exit", "settings", "trade-controls",
+                              "position-trailing", "modify-position"}:
+                raise HTTPException(status_code=404, detail="Unknown Supertrend control")
+            try:
+                value = await request.json()
+            except Exception:
+                raise HTTPException(status_code=400, detail="Invalid JSON body")
+            if not isinstance(value, dict):
+                raise HTTPException(status_code=400, detail="JSON object required")
+            return JSONResponse(self._command("supertrend_control", {**value, "action": action}))
 
         @self.app.middleware("http")
         async def security_headers(request: Request, call_next):
@@ -109,10 +198,139 @@ class DashboardServer:
         def index() -> HTMLResponse:
             return HTMLResponse(DASHBOARD_HTML)
 
+        # ---- Updated Dashboard, Strategy deployments and chart data (all additive)
+        def page(name: str) -> HTMLResponse:
+            from pathlib import Path
+            return HTMLResponse(Path(__file__).with_name(name).read_text(encoding='utf-8'))
+
+        @self.app.get('/updated', response_class=HTMLResponse, dependencies=[auth])
+        def updated_page():
+            return page('updated_dashboard.html')
+
+        @self.app.get('/strategy', response_class=HTMLResponse, dependencies=[auth])
+        def strategy_page():
+            return page('strategy.html')
+
+        @self.app.get('/assets/lightweight-charts.js', dependencies=[auth])
+        def chart_library():
+            from pathlib import Path
+            source = Path(__file__).with_name('static') / 'lightweight-charts.standalone.production.js'
+            return Response(source.read_bytes(), media_type='application/javascript')
+
+        @self.app.get('/api/deployments', dependencies=[auth])
+        def deployments_list():
+            from .deployments import MAX_ACTIVE, TYPES, param_specs
+            status = self.status_provider() or {}
+            return {'ok': True, 'deployments': status.get('deployments', []),
+                    'types': {key: dict(value) for key, value in TYPES.items()},
+                    'params': param_specs(), 'max_active': MAX_ACTIVE}
+
+        @self.app.post('/api/deployments', dependencies=[auth])
+        def deployments_create(request: Request, value: dict[str, Any] = Body(...)):
+            self._require_control_header(request)
+            return JSONResponse(self._command('deployment_control', {**value, 'command': 'create'}))
+
+        @self.app.put('/api/deployments/{deployment_id}', dependencies=[auth])
+        def deployments_update(deployment_id: str, request: Request,
+                               value: dict[str, Any] = Body(...)):
+            self._require_control_header(request)
+            return JSONResponse(self._command(
+                'deployment_control', {**value, 'command': 'update', 'id': deployment_id}))
+
+        @self.app.post('/api/deployments/{deployment_id}/{command}', dependencies=[auth])
+        def deployments_command(deployment_id: str, command: str, request: Request):
+            self._require_control_header(request)
+            if command not in {'start', 'pause', 'exit', 'retire'}:
+                raise HTTPException(status_code=404, detail='Unknown deployment command')
+            return JSONResponse(self._command(
+                'deployment_control', {'command': command, 'id': deployment_id}))
+
+        @self.app.get('/api/candles', dependencies=[auth])
+        def candles(security_id: str, tf: int = 1):
+            if self.candles_provider is None:
+                raise HTTPException(status_code=503, detail='Candles are unavailable')
+            result = self.candles_provider(security_id, tf)
+            if result.get('ok'):
+                return JSONResponse(result)
+            if result.get('pending'):
+                return JSONResponse(result, status_code=202)
+            raise HTTPException(status_code=int(result.get('status_code', 404)),
+                                detail=str(result.get('error', 'no candles')))
+
+        @self.app.get('/admin', response_class=HTMLResponse, dependencies=[auth])
+        def admin_page():
+            from pathlib import Path
+            return HTMLResponse(Path(__file__).with_name('admin.html').read_text(encoding='utf-8'))
+
+        @self.app.get('/api/admin/status', dependencies=[auth])
+        def admin_status():
+            snapshot = self.status_provider()
+            return JSONResponse({key: snapshot.get(key) for key in (
+                'timestamp', 'governance', 'operational_halted', 'feed_safe_for_entries',
+                'market_feed_connected', 'pending_market_events', 'consumer_lag_seconds',
+                'history_service', 'subscription_count', 'data_health')})
+
+        @self.app.get('/api/admin/files/{name}', dependencies=[auth])
+        def admin_download(name: str):
+            from pathlib import Path
+            from fastapi.responses import FileResponse
+            if self.store is None or Path(name).name != name or not name.endswith(('.sqlite3', '.jsonl.gz', '.manifest.json')):
+                raise HTTPException(404, 'Unknown maintenance file')
+            directory = (self.store.path.parent / 'archives').resolve()
+            target = (directory / name).resolve()
+            if target.parent != directory or not target.is_file():
+                raise HTTPException(404, 'Maintenance file not found')
+            return FileResponse(target, filename=name, media_type='application/octet-stream')
+
+        @self.app.put('/api/admin/settings', dependencies=[auth])
+        async def admin_settings(request: Request):
+            self._require_control_header(request)
+            try:
+                value = await request.json()
+            except Exception:
+                raise HTTPException(400, 'Invalid JSON body')
+            if not isinstance(value, dict):
+                raise HTTPException(400, 'JSON object required')
+            result = self._command('governance_settings', value)
+            return JSONResponse(result, status_code=result.get('status_code', 200))
+
+        @self.app.post('/api/admin/actions/{action}', dependencies=[auth])
+        def admin_action(action: str, request: Request):
+            self._require_control_header(request)
+            if action not in {'backup', 'archive_preview', 'archive_apply', 'validate_credentials',
+                              'refresh_candles', 'reconnect_feed', 'check_positions'}:
+                raise HTTPException(404, 'Unknown administrative action')
+            result = self._command('governance_action', {'action': action})
+            return JSONResponse(result, status_code=result.get('status_code', 200))
+
         # Legacy API Endpoints (Preserved for backwards compatibility)
         @self.app.get("/api/status", dependencies=[auth])
         def status() -> JSONResponse:
             return JSONResponse(self.status_provider())
+
+        @self.app.get("/api/performance", dependencies=[auth])
+        def performance(start: str | None = None, end: str | None = None,
+                        strategy_id: str | None = None,
+                        execution_mode: str | None = None,
+                        symbol: str | None = None) -> JSONResponse:
+            if self.store is None:
+                return JSONResponse({"ok": False, "error": "Trade store unavailable"},
+                                    status_code=503)
+            try:
+                return JSONResponse({"ok": True, **self.store.performance_analytics(
+                    start=start, end=end, strategy_id=strategy_id,
+                    execution_mode=execution_mode, symbol=symbol)})
+            except ValueError as exc:
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=422)
+
+        @self.app.post('/api/manual-positions/control', dependencies=[auth])
+        async def manual_position_control(request: Request) -> JSONResponse:
+            self._require_control_header(request)
+            value = await request.json()
+            if not isinstance(value, dict):
+                raise HTTPException(status_code=400, detail='JSON object required')
+            result = self._command('manual_position', value)
+            return JSONResponse(result, status_code=result.get('status_code', 200))
 
         @self.app.put("/api/credentials/access-token", dependencies=[auth])
         async def update_access_token(request: Request) -> JSONResponse:
@@ -135,6 +353,29 @@ class DashboardServer:
         def restart_service(request: Request) -> JSONResponse:
             self._require_control_header(request)
             return JSONResponse(self._command("restart_service", {}))
+
+        @self.app.post("/api/operations/emergency-halt", dependencies=[auth])
+        def emergency_halt(request: Request) -> JSONResponse:
+            self._require_control_header(request)
+            return JSONResponse(self._command("emergency_halt", {}))
+
+        @self.app.post("/api/operations/resume-monitoring", dependencies=[auth])
+        def resume_monitoring(request: Request) -> JSONResponse:
+            self._require_control_header(request)
+            return JSONResponse(self._command("resume_monitoring", {}))
+
+        @self.app.post("/api/operations/clear-bot-state", dependencies=[auth])
+        async def clear_bot_state(request: Request) -> JSONResponse:
+            self._require_control_header(request)
+            try:
+                value = await request.json()
+            except Exception:
+                raise HTTPException(status_code=400, detail="Invalid JSON body")
+            if not isinstance(value, dict):
+                raise HTTPException(status_code=400, detail="JSON object required")
+            result = self._command("clear_bot_state", {
+                "confirmation": value.get("confirmation", "")})
+            return JSONResponse(result, status_code=result.get("status_code", 200))
 
         @self.app.put("/api/settings", dependencies=[auth])
         async def settings(request: Request) -> JSONResponse:
@@ -168,11 +409,16 @@ class DashboardServer:
         @self.app.get("/strategies", dependencies=[auth])
         def list_strategies() -> JSONResponse:
             data = self.status_provider()
-            keys = ("existing_strategy", "vwma_strategy", "ma_crossover_strategy",
-                    "sensex_existing_strategy", "sensex_vwma_strategy", "sensex_ma_crossover_strategy")
-            strategies = [{"strategy_id": {"existing_strategy": "EXISTING", "vwma_strategy": "NIFTY_VWMA",
+            keys = ("existing_strategy", "ma_crossover_strategy",
+                    "sensex_existing_strategy", "sensex_ma_crossover_strategy",
+                    "index_consensus_strategy", "nifty_st_arm_strategy",
+                    "sensex_index_consensus_strategy")
+            strategies = [{"strategy_id": {"existing_strategy": "EXISTING",
                            "ma_crossover_strategy": "NIFTY_MA_CROSSOVER", "sensex_existing_strategy": "SENSEX_EXISTING",
-                           "sensex_vwma_strategy": "SENSEX_VWMA", "sensex_ma_crossover_strategy": "SENSEX_MA_CROSSOVER"}[key],
+                           "sensex_ma_crossover_strategy": "SENSEX_MA_CROSSOVER",
+                           "index_consensus_strategy": "NIFTY_INDEX_CONSENSUS",
+                           "nifty_st_arm_strategy": "NIFTY_ST_ARM",
+                           "sensex_index_consensus_strategy": "SENSEX_INDEX_CONSENSUS"}[key],
                            **data.get(key, {})} for key in keys]
             return JSONResponse({"ok": True, "strategies": strategies, "global_risk": data.get("global_risk")})
 
@@ -468,6 +714,15 @@ class DashboardServer:
             return JSONResponse(self._command("vwma_defaults", value))
 
         # Risk Controls
+        @self.app.post("/risk/exit-and-reset", dependencies=[auth])
+        async def exit_and_reset(request: Request) -> JSONResponse:
+            self._require_control_header(request)
+            value = await request.json()
+            if not isinstance(value, dict) or not isinstance(value.get("strategy_id"), str):
+                raise HTTPException(status_code=400, detail="strategy_id is required; use ALL for all strategies")
+            result = self._command("exit_and_reset", value)
+            return JSONResponse(result, status_code=result.get("status_code", 200))
+
         @self.app.put("/risk/entry-policy", dependencies=[auth])
         async def cross_strategy_settings(request: Request) -> JSONResponse:
             self._require_control_header(request)
@@ -480,6 +735,81 @@ class DashboardServer:
         def emergency_exit_all(request: Request) -> JSONResponse:
             self._require_control_header(request)
             return JSONResponse(self._command("emergency_exit_all", {}))
+
+        @self.app.post("/risk/exit-paper-positions", dependencies=[auth])
+        async def exit_paper_positions(request: Request) -> JSONResponse:
+            self._require_control_header(request)
+            try:
+                value = await request.json()
+            except Exception:
+                value = {}
+            if not isinstance(value, dict):
+                raise HTTPException(status_code=400, detail="JSON object required")
+            return JSONResponse(self._command("exit_paper_positions", value))
+
+        @self.app.post("/positions/exit", dependencies=[auth])
+        async def exit_live_position(request: Request) -> JSONResponse:
+            """Close one exact live position and reject stale dashboard clicks."""
+            self._require_control_header(request)
+            try:
+                value = await request.json()
+            except Exception:
+                raise HTTPException(status_code=400, detail="Invalid JSON body")
+            if not isinstance(value, dict):
+                raise HTTPException(status_code=400, detail="JSON object required")
+            strategy_id = value.get("strategy_id")
+            trade_id = value.get("trade_id")
+            if not isinstance(strategy_id, str) or not strategy_id.strip():
+                raise HTTPException(status_code=422, detail="strategy_id is required")
+            if not isinstance(trade_id, str) or not trade_id.strip():
+                raise HTTPException(status_code=422, detail="trade_id is required")
+            return JSONResponse(self._command("exit_live_position", {
+                "strategy_id": strategy_id.strip(), "trade_id": trade_id.strip()}))
+
+        @self.app.post("/positions/clear-stale", dependencies=[auth])
+        async def clear_stale_position(request: Request) -> JSONResponse:
+            """Clear local position state only after the broker proves it is flat."""
+            self._require_control_header(request)
+            try:
+                value = await request.json()
+            except Exception:
+                raise HTTPException(status_code=400, detail="Invalid JSON body")
+            if not isinstance(value, dict):
+                raise HTTPException(status_code=400, detail="JSON object required")
+            strategy_id = str(value.get("strategy_id", "")).strip()
+            trade_id = str(value.get("trade_id", "")).strip()
+            if not strategy_id or not trade_id:
+                raise HTTPException(status_code=422, detail="strategy_id and trade_id are required")
+            result = self._command("clear_stale_position", {
+                "strategy_id": strategy_id, "trade_id": trade_id,
+                "confirmation": str(value.get("confirmation", ""))})
+            return JSONResponse(result, status_code=result.get("status_code", 200))
+
+        @self.app.post("/positions/add", dependencies=[auth])
+        async def add_algo_position(request: Request) -> JSONResponse:
+            """Add lots only through the owning strategy's validated entry path."""
+            self._require_control_header(request)
+            try:
+                value = await request.json()
+            except Exception:
+                raise HTTPException(status_code=400, detail="Invalid JSON body")
+            if not isinstance(value, dict):
+                raise HTTPException(status_code=400, detail="JSON object required")
+            result = self._command("add_algo_position", value)
+            return JSONResponse(result, status_code=result.get("status_code", 200))
+
+        @self.app.post("/positions/ownership", dependencies=[auth])
+        async def transfer_position_ownership(request: Request) -> JSONResponse:
+            """Transfer exit-management ownership without placing a broker order."""
+            self._require_control_header(request)
+            try:
+                value = await request.json()
+            except Exception:
+                raise HTTPException(status_code=400, detail="Invalid JSON body")
+            if not isinstance(value, dict):
+                raise HTTPException(status_code=400, detail="JSON object required")
+            result = self._command("transfer_position_ownership", value)
+            return JSONResponse(result, status_code=result.get("status_code", 200))
 
         @self.app.post("/risk/global-lock", dependencies=[auth])
         def global_lock(request: Request) -> JSONResponse:
@@ -501,6 +831,14 @@ class DashboardServer:
             if not isinstance(value, dict):
                 raise HTTPException(status_code=400, detail="JSON object required")
             return JSONResponse(self._command("position_pnl_lock", value))
+
+        @self.app.put("/positions/pnl-target", dependencies=[auth])
+        async def position_pnl_target(request: Request) -> JSONResponse:
+            self._require_control_header(request)
+            value = await request.json()
+            if not isinstance(value, dict):
+                raise HTTPException(status_code=400, detail="JSON object required")
+            return JSONResponse(self._command("position_pnl_target", value))
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():

@@ -50,6 +50,8 @@ class DhanRestClient:
         self.timeout = timeout
         self.session = session or requests.Session()
         self._last_data_call = 0.0
+        self._data_lock = threading.RLock()
+        self._history_service = None
         self._last_option_call = 0.0
         self._expiry_cache: dict[tuple[str, str, date], list[date]] = {}
         self._option_chain_cache: dict[tuple[str, str, date, date], dict[str, Any]] = {}
@@ -100,20 +102,25 @@ class DhanRestClient:
         raise DhanApiError(f"Dhan {method} {path} remained rate limited")
 
     def data_post(self, path: str, payload: dict[str, Any]) -> Any:
+        with self._data_lock:
+            return self._paced_data_post(path, payload)
+
+    def _paced_data_post(self, path: str, payload: dict[str, Any]) -> Any:
+        owner = getattr(self, '_pacing_owner', self)
         # Option/data APIs have tighter limits; keep a margin below five calls/second.
-        elapsed = time_module.monotonic() - self._last_data_call
+        elapsed = time_module.monotonic() - owner._last_data_call
         if elapsed < 0.25:
             time_module.sleep(0.25 - elapsed)
         if path.startswith("/optionchain"):
-            option_elapsed = time_module.monotonic() - self._last_option_call
+            option_elapsed = time_module.monotonic() - owner._last_option_call
             if option_elapsed < 3.05:
                 time_module.sleep(3.05 - option_elapsed)
         try:
             return self.request("POST", path, payload=payload, retry_safe=True)
         finally:
-            self._last_data_call = time_module.monotonic()
+            owner._last_data_call = time_module.monotonic()
             if path.startswith("/optionchain"):
-                self._last_option_call = self._last_data_call
+                owner._last_option_call = owner._last_data_call
 
     def profile(self) -> dict[str, Any]:
         body = self.request("GET", "/profile")
@@ -194,6 +201,28 @@ class DhanRestClient:
             chain = load_chain()
             return node(call_strike, "ce"), node(put_strike, "pe")
 
+    def best_bid(self, instrument: Instrument) -> float:
+        """Fresh REST depth snapshot for an explicitly requested dashboard buy."""
+        import math
+        started = time_module.monotonic()
+        body = self.data_post('/marketfeed/quote', {
+            instrument.exchange_segment: [int(instrument.security_id)]})
+        if time_module.monotonic() - started > 5:
+            raise DhanApiError('Depth request took too long; click again for a fresh bid')
+        row = body.get('data', {}).get(instrument.exchange_segment, {}).get(instrument.security_id, {})
+        try:
+            stamp = datetime.strptime(row['last_trade_time'], '%d/%m/%Y %H:%M:%S').replace(tzinfo=IST)
+            if not 0 <= (datetime.now(IST)-stamp).total_seconds() <= 10:
+                raise ValueError('stale quote')
+            bids = [float(level['price']) for level in row['depth']['buy']
+                    if float(level.get('quantity', 0)) > 0
+                    and math.isfinite(float(level['price'])) and float(level['price']) > 0]
+            if not bids:
+                raise ValueError('empty bid book')
+            return max(bids)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise DhanApiError('Fresh best bid unavailable; no order submitted') from exc
+
     def intraday(self, instrument: Instrument, start: datetime,
                  end: datetime) -> list[Candle]:
         if start.tzinfo is None or end.tzinfo is None:
@@ -227,7 +256,29 @@ class DhanRestClient:
                     float(raw["open"][index]), float(raw["high"][index]),
                     float(raw["low"][index]), float(raw["close"][index]),
                     float(raw["volume"][index])))
-        return sorted({c.timestamp: c for c in candles}.values(), key=lambda c: c.timestamp)
+        result = sorted({c.timestamp: c for c in candles}.values(), key=lambda c: c.timestamp)
+        if self._history_service is not None:
+            self._history_service.seed(instrument, result, start, end)
+        return result
+
+    def start_history_service(self):
+        from .history_service import CandleHistoryService
+        if self._history_service is None:
+            client = DhanRestClient(self.client_id, self.access_token, self.base_url,
+                                   min(self.timeout, 5))
+            client._pacing_owner = self
+            client._data_lock = self._data_lock
+            def fetch(instrument, start, end):
+                client.access_token = self.access_token
+                return client.intraday(instrument, start, end)
+            self._history_service = CandleHistoryService(fetch)
+        self._history_service.start()
+
+    def cached_intraday(self, instrument, start, end, *, require_current=False):
+        if self._history_service is None:
+            return self.intraday(instrument, start, end)
+        return self._history_service.read(instrument, start, end,
+                                          require_current=require_current)
 
     def instrument_metadata(self, security_ids: set[str],
                             exchange_segment: str = "NSE_FNO") -> dict[str, dict[str, Any]]:
@@ -276,6 +327,23 @@ class DhanRestClient:
             raise DhanApiError("Dhan trade response is invalid")
         return [row for row in body if isinstance(row, dict)]
 
+    def trade_book(self) -> list[dict[str, Any]]:
+        """Trades executed today; unlike trade history, this is available intraday."""
+        body = self.request("GET", "/trades")
+        if not isinstance(body, list):
+            raise DhanApiError("Dhan trade-book response is invalid")
+        return [row for row in body if isinstance(row, dict)]
+
+    def trade_history(self, from_date: date, to_date: date, page: int = 0) -> list[dict[str, Any]]:
+        """Detailed Dhan trade statement, including statutory and brokerage charges."""
+        if page < 0 or to_date < from_date:
+            raise ValueError("Invalid trade-history range or page")
+        body = self.request(
+            "GET", f"/trades/{from_date.isoformat()}/{to_date.isoformat()}/{page}")
+        if not isinstance(body, list):
+            raise DhanApiError("Dhan trade-history response is invalid")
+        return [row for row in body if isinstance(row, dict)]
+
 
 def math_isclose(left: float, right: float) -> bool:
     return abs(left - right) <= 1e-6
@@ -314,6 +382,12 @@ def parse_instrument_csv(text: str, wanted_ids: set[str]) -> dict[str, dict[str,
             "symbol": _first(row, ("DISPLAY_NAME", "SEM_CUSTOM_SYMBOL", "SYMBOL_NAME",
                                     "SM_SYMBOL_NAME", "SEM_TRADING_SYMBOL"), security_id),
         }
+        instrument_type = _first(row, ("INSTRUMENT", "INSTRUMENT_TYPE", "SEM_INSTRUMENT_NAME"))
+        if instrument_type:
+            result[security_id]['instrument_type'] = instrument_type
+        expiry = _first(row, ('EXPIRY_DATE', 'SEM_EXPIRY_DATE', 'SM_EXPIRY_DATE'))
+        if expiry:
+            result[security_id]['expiry'] = expiry[:10]
     missing = wanted_ids - set(result)
     if missing:
         raise DhanApiError("instrument master is missing security IDs: " + ", ".join(sorted(missing)))
@@ -369,6 +443,8 @@ class DhanMarketFeed:
         self._thread: threading.Thread | None = None
         self.connected = False
         self.last_message_at = 0.0
+        self.last_tick_at: dict[str, float] = {}
+        self.last_tick_timestamp: dict[str, datetime] = {}
         self.last_error: str | None = None
 
     def _url(self, client_id: str, access_token: str) -> str:
@@ -384,6 +460,7 @@ class DhanMarketFeed:
             socket.close()
 
     def set_instruments(self, instruments: Iterable[Instrument]) -> None:
+        instruments = list(instruments)
         with self._lock:
             additions = [item for item in instruments
                          if item.security_id not in self._instruments]
@@ -392,6 +469,37 @@ class DhanMarketFeed:
             socket = self._socket
         if additions and socket is not None and self.connected:
             socket.send(self._subscription(additions))
+
+    def replace_instruments(self, instruments: Iterable[Instrument]) -> None:
+        wanted = {item.security_id: item for item in instruments}
+        with self._lock:
+            removed = [item for key, item in self._instruments.items() if key not in wanted]
+            additions = [item for key, item in wanted.items() if key not in self._instruments]
+            self._instruments = wanted
+            socket, connected = self._socket, self.connected
+        if socket is not None and connected:
+            if additions:
+                socket.send(self._subscription(additions))
+            if removed:
+                payload = json.loads(self._subscription(removed))
+                payload['RequestCode'] = 18
+                socket.send(json.dumps(payload))
+        for item in removed:
+            self.last_tick_at.pop(item.security_id, None)
+            self.last_tick_timestamp.pop(item.security_id, None)
+
+    def resubscribe(self, instruments: Iterable[Instrument]) -> bool:
+        """Request ticks again for already-registered instruments."""
+        unique = {item.security_id: item for item in instruments}
+        if not unique:
+            return False
+        with self._lock:
+            socket = self._socket
+            connected = self.connected
+        if socket is None or not connected:
+            return False
+        socket.send(self._subscription(unique.values()))
+        return True
 
     @staticmethod
     def _subscription(instruments: Iterable[Instrument]) -> str:
@@ -440,7 +548,8 @@ class DhanMarketFeed:
                     self.connected = True
                     self._socket = ws
                     instruments = list(self._instruments.values())
-                delay = 1.0
+                # A handshake is not proof of a healthy session. Reset backoff
+                # only after actual wanted market data arrives.
                 self.last_error = None
                 self.on_status("CONNECTED", None)
                 if instruments:
@@ -453,6 +562,10 @@ class DhanMarketFeed:
                         with self._lock:
                             wanted = tick.security_id in self._instruments
                         if wanted:
+                            nonlocal delay
+                            delay = 1.0
+                            self.last_tick_at[tick.security_id] = time_module.monotonic()
+                            self.last_tick_timestamp[tick.security_id] = tick.timestamp
                             self.on_tick(tick)
 
             def failed(_ws: websocket.WebSocketApp, error: object) -> None:
@@ -465,6 +578,8 @@ class DhanMarketFeed:
                     rate_limited_until = max(rate_limited_until,
                                              time_module.monotonic() + delay)
                     LOG.warning("Dhan market WebSocket rate limited; pausing reconnects for %.0fs", delay)
+                elif '401' in detail or '403' in detail or 'invalid token' in detail.lower():
+                    rate_limited_until = max(rate_limited_until, time_module.monotonic() + 300)
 
             def closed(_ws: websocket.WebSocketApp, _code: object, reason: object) -> None:
                 self.connected = False
@@ -562,13 +677,20 @@ class _MutableCandle:
                       self.low, self.close, self.volume)
 
 
-class MinuteCandleBuilder:
-    def __init__(self):
+class IntervalCandleBuilder:
+    """Build closed OHLC candles on an exchange-aligned interval."""
+
+    def __init__(self, seconds: int = 60):
+        if seconds <= 0 or 60 % seconds:
+            raise ValueError("interval must be a positive divisor of 60 seconds")
+        self.seconds = seconds
         self._buckets: dict[str, _MutableCandle] = {}
         self._last_cumulative_volume: dict[str, float] = {}
 
     def ingest(self, tick: Tick) -> list[Candle]:
-        minute = tick.timestamp.astimezone(IST).replace(second=0, microsecond=0)
+        stamp = tick.timestamp.astimezone(IST)
+        minute = stamp.replace(second=(stamp.second // self.seconds) * self.seconds,
+                               microsecond=0)
         active = self._buckets.get(tick.security_id)
         if active is not None and minute < active.timestamp:
             return []
@@ -598,7 +720,9 @@ class MinuteCandleBuilder:
         return completed
 
     def flush(self, now: datetime) -> list[Candle]:
-        cutoff = now.astimezone(IST).replace(second=0, microsecond=0)
+        stamp = now.astimezone(IST)
+        cutoff = stamp.replace(second=(stamp.second // self.seconds) * self.seconds,
+                               microsecond=0)
         completed: list[Candle] = []
         for security_id, bucket in list(self._buckets.items()):
             if bucket.timestamp < cutoff:
@@ -609,6 +733,11 @@ class MinuteCandleBuilder:
     def running(self, security_id: str) -> Candle | None:
         value = self._buckets.get(security_id)
         return None if value is None else value.frozen()
+
+
+class MinuteCandleBuilder(IntervalCandleBuilder):
+    def __init__(self):
+        super().__init__(60)
 
 
 class ThreeMinuteCandleAggregator:
@@ -651,6 +780,28 @@ class ThreeMinuteCandleAggregator:
                 volume=sum(c.volume for c in bars),
             )
         return None
+
+
+def aggregate_1m_to_5m(candles: list[Candle]) -> list[Candle]:
+    """Complete consecutive 5m groups aligned to the 09:15 exchange open."""
+    groups = {}
+    for candle in candles:
+        ts = candle.timestamp.astimezone(IST)
+        offset = ts.hour * 60 + ts.minute - 555
+        if offset < 0:
+            continue
+        start = ts.replace(second=0, microsecond=0) - timedelta(minutes=offset % 5)
+        groups.setdefault((candle.security_id, start), {})[ts] = candle
+    result = []
+    for (sid, start), group in groups.items():
+        stamps = [start + timedelta(minutes=i) for i in range(5)]
+        if not all(ts in group for ts in stamps):
+            continue
+        bars = [group[ts] for ts in stamps]
+        result.append(Candle(sid, start, bars[0].open, max(c.high for c in bars),
+                            min(c.low for c in bars), bars[-1].close,
+                            sum(c.volume for c in bars)))
+    return sorted(result, key=lambda c: c.timestamp)
 
 
 def aggregate_1m_to_3m(candles: list[Candle]) -> list[Candle]:

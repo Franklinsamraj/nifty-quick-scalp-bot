@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta
 from dataclasses import is_dataclass, replace
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 import logging
 import math
 import os
@@ -11,24 +13,33 @@ import signal
 import threading
 from types import SimpleNamespace
 import time as time_module
+from uuid import uuid4
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from .broker import BrokerError, DhanLiveBroker, ExecutionBroker, PaperBroker
+from .broker import (BrokerError, DhanLiveBroker, ExecutionBroker, PaperBroker,
+                     OPEN_ORDER_STATUSES)
 from .config import Settings
 from .dashboard import DashboardServer
 from .marketdata import (DhanApiError, DhanMarketFeed, DhanOrderFeed,
                          DhanRestClient, MinuteCandleBuilder,
-                         ThreeMinuteCandleAggregator)
+                         ThreeMinuteCandleAggregator, aggregate_1m_to_3m,
+                         aggregate_1m_to_5m)
 from .models import Candle, Instrument, Side, Tick
 from .store import StateStore
 from .telegram import TelegramBot
 from .workers import ExistingStrategyWorker, VwmaStrategyWorker
 from .ma_worker import MaCrossoverWorker
+from .supertrend_worker import SupertrendWorker
+from .index_consensus_worker import IndexConsensusWorker
+from .nifty_st_worker import NiftyStWorker
+from .sensex_st_worker import SensexStWorker
+from .nifty_st_arm_worker import NiftyStArmWorker
 
 IST = ZoneInfo("Asia/Kolkata")
 LOG = logging.getLogger(__name__)
 MARKET_OPEN = time(9, 15)
+QUICK_SCALP_PREWARM_AT = time(9, 15, 5)
 PREPARE_AT = time(9, 16)
 MARKET_CLOSED = time(15, 31)
 
@@ -60,6 +71,7 @@ class TradingBot:
             self.global_pnl_lock = float(saved_pnl_lock)
         self.global_pnl_lock_triggered = bool(
             saved_policy.get("global_pnl_lock_triggered", False))
+        self.operational_halted = bool(saved_policy.get("operational_halted", False))
         for name in (
                 "allow_parallel_strategy_positions",
                 "allow_opposite_strategy_positions"):
@@ -78,6 +90,14 @@ class TradingBot:
         self.live_broker = DhanLiveBroker(
             AuditedOrderClient(self.rest, self.store),
             option_stop_limit_buffer_ticks=getattr(settings, "option_stop_limit_buffer_ticks", 2))
+        # Entry safety reads use their own HTTP client so slow account endpoints
+        # never hold the market-tick event loop or the order-submission client.
+        self.entry_guard_rest = DhanRestClient(
+            settings.client_id, settings.access_token, settings.api_base_url,
+            settings.request_timeout)
+        from .execution_budget import ExecutionBudget
+        self.live_broker.execution_budget = ExecutionBudget(DhanRestClient(
+            settings.client_id, settings.access_token, settings.api_base_url, 5))
         # Every strategy starts in paper mode. Live trading remains an explicit,
         # per-card dashboard choice and is never inferred from the process mode.
         paper_values = {"mode": "paper"}
@@ -85,6 +105,9 @@ class TradingBot:
                           else SimpleNamespace(**{**vars(settings), **paper_values}))
         self.broker: ExecutionBroker = self.paper_broker
         self.events: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=20000)
+        self._history_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix='contract-history')
+        self._published_status = None
+        self._last_status_publish = 0.0
         self.control_events: queue.Queue[tuple[str, dict[str, Any],
                                                queue.Queue[dict[str, Any]]]] = queue.Queue(
                                                    maxsize=100)
@@ -98,6 +121,7 @@ class TradingBot:
         self.telegram = TelegramBot(
             settings.telegram_bot_token, settings.telegram_chat_id,
             self.status, self.control)
+        self.telegram.set_muted(self.operational_halted, discard_pending=True)
 
         # Initialize Workers
         self.existing_worker = ExistingStrategyWorker(
@@ -109,6 +133,10 @@ class TradingBot:
         self.ma_worker = MaCrossoverWorker(
             paper_settings, self.store, self.broker, self.telegram,
             live_broker=self.live_broker, paper_broker=self.paper_broker)
+        self.supertrend_worker = SupertrendWorker(
+            paper_settings, self.store, self.broker, self.telegram,
+            live_broker=self.live_broker, paper_broker=self.paper_broker)
+        self.ma_worker.strategy_name = "Nifty MA + Supertrend"
         sensex_enabled = getattr(settings, "sensex_enabled", False)
         sensex_id = getattr(settings, "sensex_security_id", "51")
         sensex_values = dict(
@@ -123,11 +151,16 @@ class TradingBot:
             option_exchange_segment="BSE_FNO",
             strike_step=getattr(settings, "sensex_strike_step", 100),
             existing_strategy_enabled=sensex_enabled and settings.existing_strategy_enabled,
-            vwma_enabled=sensex_enabled and settings.vwma_enabled,
+            # Sensex uses one merged option-only MA + Supertrend strategy.
+            # The former Sensex VWMA and separate Supertrend workers remain
+            # constructible only for state compatibility and are not active.
+            vwma_enabled=False,
             ma_crossover_enabled=sensex_enabled and getattr(settings, "ma_crossover_enabled", False),
+            supertrend_enabled=False,
         )
         sensex_settings = (replace(paper_settings, **sensex_values) if is_dataclass(paper_settings)
                            else SimpleNamespace(**{**vars(settings), **sensex_values}))
+        self._paper_settings, self._sensex_settings = paper_settings, sensex_settings
         self.sensex_existing_worker = ExistingStrategyWorker(
             sensex_settings, self.store, self.paper_broker, self.telegram,
             live_broker=self.live_broker, paper_broker=self.paper_broker)
@@ -137,26 +170,60 @@ class TradingBot:
         self.sensex_ma_worker = MaCrossoverWorker(
             sensex_settings, self.store, self.paper_broker, self.telegram,
             live_broker=self.live_broker, paper_broker=self.paper_broker)
+        self.sensex_supertrend_worker = SupertrendWorker(
+            sensex_settings, self.store, self.paper_broker, self.telegram,
+            live_broker=self.live_broker, paper_broker=self.paper_broker)
+        self.sensex_ma_worker.strategy_name = "Sensex MA + Supertrend"
+        self.index_consensus_worker = NiftyStWorker(
+            paper_settings, self.store, self.paper_broker, self.telegram,
+            live_broker=self.live_broker, paper_broker=self.paper_broker)
+        self.nifty_st_arm_worker = NiftyStArmWorker(
+            paper_settings, self.store, self.paper_broker, self.telegram,
+            live_broker=self.live_broker, paper_broker=self.paper_broker)
+        self.sensex_index_consensus_worker = SensexStWorker(
+            sensex_settings, self.store, self.paper_broker, self.telegram,
+            live_broker=self.live_broker, paper_broker=self.paper_broker)
+        for worker in (self.index_consensus_worker, self.nifty_st_arm_worker,
+                       self.sensex_index_consensus_worker):
+            worker.history_executor = self._history_executor
+            worker.subscribe = self._on_new_instruments
+            worker._can_enter_callback = self.check_can_enter
         self.sensex_workers = (
-            self.sensex_existing_worker, self.sensex_vwma_worker,
-            self.sensex_ma_worker)
-        for worker in (self.vwma_worker, self.ma_worker, self.sensex_vwma_worker, self.sensex_ma_worker):
+            self.sensex_existing_worker, self.sensex_ma_worker, self.sensex_index_consensus_worker)
+        # A live position must recover under its originating worker before the
+        # manual-position scanner runs. Some strategy workers intentionally
+        # start in paper mode, so their selected mode alone cannot safely
+        # identify ownership after a service restart.
+        self._backfill_generation = 0
+        self.deployments.restore()
+        self._restore_selected_modes()
+        self._restore_live_modes_for_open_positions(datetime.now(IST).date())
+        self._restart_paused_strategy_ids = {
+            worker.strategy_id for worker in self._all_workers()}
+        self._startup_pause_pending = True
+        self._pause_all_after_restart(record_event=False)
+        for worker in (self.ma_worker, self.sensex_ma_worker, self.index_consensus_worker,
+                       self.nifty_st_arm_worker, self.sensex_index_consensus_worker):
             worker._can_enter_callback = self.check_can_enter
         if self.live_broker is not None:
+            for worker in (self.ma_worker, self.sensex_ma_worker):
+                worker.history_executor = self._history_executor
             self.live_broker.tracked_positions = lambda: [
-                worker.position for worker in (self.existing_worker, self.vwma_worker, self.ma_worker, *self.sensex_workers)
-                if worker.mode == "live" and worker.position is not None]
+                worker.position for worker in self._all_workers()
+                if worker.mode == "live" and worker.position is not None
+                and getattr(worker.position, "execution_broker", "dhan") == "dhan"]
+        from .broker_selection import BrokerSelection
+        self.broker_selection = BrokerSelection(self.live_broker, self.store, settings, self._all_workers())
 
         has_live = (
             settings.mode == "live"
             or getattr(self.existing_worker, "mode", settings.mode) == "live"
-            or getattr(self.vwma_worker, "mode", settings.mode) == "live"
             or getattr(self.ma_worker, "mode", settings.mode) == "live"
             or any(worker.mode == "live" for worker in self.sensex_workers)
         )
         self.order_feed = (DhanOrderFeed(
             settings.client_id, settings.access_token, settings.order_feed_url,
-            lambda update: self._enqueue("order", update))
+            self._on_order_update)
             if (has_live and settings.client_id and settings.access_token) else None)
 
         # Backwards compatibility handles for legacy tests / references
@@ -167,27 +234,58 @@ class TradingBot:
             settings.dashboard_host, settings.dashboard_port,
             settings.dashboard_username, settings.dashboard_password,
             self.status, self.control,
-            conditions_provider=self.vwma_worker.conditions_snapshot,
-            store=self.store)
+            conditions_provider=None,
+            store=self.store,
+            simulation_settings_provider=lambda: self.settings,
+            candles_provider=self.candles)
 
         self.stop_requested = threading.Event()
         self.trading_date: date | None = None
         self.latest_prices: dict[str, float] = {}
+        self._completed_candle_cache: dict[str, Candle] = {}
         self.tick_directions: dict[str, int] = {}
         self.prepared = False
         self.feed_safe = False
         self.needs_backfill = False
         self.entry_resume_at: datetime | None = None
         self.last_prepare_attempt = 0.0
+        self.last_quick_scalp_prewarm_attempt = 0.0
+        self.quick_scalp_prewarmed_date: date | None = None
         self.last_stale_reconnect = 0.0
+        self.data_degraded = False
+        self._data_health: dict[str, Any] = {'state': 'INITIALIZING', 'instruments': {}}
+        self._last_data_health_check = 0.0
+        self._data_health_started_at = time_module.monotonic()
+        self._last_instrument_resubscribe: dict[str, float] = {}
+        self._data_health_counters = {'stale_incidents': 0, 'resubscriptions': 0,
+                                      'reconnects': 0, 'recoveries': 0}
         self.credentials_ready = False
         self._status_lock = threading.RLock()
         self.started_at: datetime = datetime.now(IST)
         self._account_snapshot: dict[str, Any] = {
             "available": None, "utilized": None, "withdrawable": None,
-            "overall_pnl": None, "error": None,
+            "overall_pnl": None, "estimated_charges": None,
+            "approx_pnl_after_charges": None, "charges_captured_at": None,
+            "error": None,
         }
         self._account_snapshot_at = 0.0
+        saved_charges = self.store.load_runtime_settings(
+            "global", strategy_id="GLOBAL_CHARGES") or {}
+        today = datetime.now(IST).date().isoformat()
+        saved_amount = saved_charges.get("estimated_charges")
+        self._estimated_charges = (
+            float(saved_amount)
+            if (saved_charges.get("trading_date") == today
+                and isinstance(saved_amount, (int, float))
+                and not isinstance(saved_amount, bool)
+                and math.isfinite(float(saved_amount)))
+            else None)
+        self._charges_trading_date = today
+        self._charges_captured_at = (
+            saved_charges.get("captured_at")
+            if self._estimated_charges is not None else None)
+        self._charges_source = str(saved_charges.get("source") or "NOT_CHECKED")
+        self._charges_checked_at = 0.0
 
         spot = Instrument(
             settings.nifty_security_id, settings.nifty_exchange_segment,
@@ -200,6 +298,18 @@ class TradingBot:
         self._subscribed_instruments = {
             instrument.security_id: instrument for instrument in initial_indices}
         self.market_feed.set_instruments(list(initial_indices))
+        from .manual_positions import ManualPositions
+        self.manual_positions = ManualPositions(
+            self.rest, self.live_broker, self.store,
+            lambda: [w.position for w in self._all_workers()
+                     if w.mode == 'live' and w.position is not None
+                     and getattr(w.position, 'execution_broker', 'dhan') == 'dhan'],
+            self._on_new_instruments, initial_indices)
+        self.manual_positions.account_snapshot_provider = self.live_broker.account_snapshot
+        from .governance import Governance
+        self.governance = Governance(self)
+        self.governance.apply()
+
 
     # Compatibility properties
     @property
@@ -226,35 +336,87 @@ class TradingBot:
     def expiry(self) -> date | None:
         return self.existing_worker.expiry
 
+    def _restore_selected_modes(self) -> None:
+        saved = self.store.load_runtime_settings('system', 'SELECTED_STRATEGY_MODES') or {}
+        for worker in self._all_workers():
+            mode = saved.get(worker.strategy_id)
+            if mode in {'live', 'paper'} and worker.mode != mode:
+                worker.set_mode(mode)
+
+    def _restore_live_modes_for_open_positions(self, trading_date: date) -> None:
+        """Select live mode when today's saved live state owns an open trade."""
+        for worker in self._all_workers():
+            saved = self.store.load_day(trading_date, "live", worker.strategy_id)
+            if saved.get("position") is None or worker.mode == "live":
+                continue
+            worker.set_mode("live")
+            LOG.warning("[%s] Restoring live mode for saved open position",
+                        worker.strategy_id)
+
     def check_can_enter(self, requesting_strategy_id: str, side: Side) -> tuple[bool, str]:
         """Cross-strategy validation: global risk and directional conflicts."""
+        if getattr(self, "operational_halted", False):
+            return False, "OPERATIONAL_HALT_ACTIVE"
+        expiry = self._token_expiry_iso()
+        if expiry and datetime.fromisoformat(expiry) <= datetime.now(IST):
+            return False, 'DHAN_TOKEN_EXPIRED'
+        if requesting_strategy_id in getattr(self, "_restart_paused_strategy_ids", set()):
+            return False, "PAUSED_AFTER_RESTART"
         if not getattr(self, "feed_safe", True) or getattr(self, "needs_backfill", False):
             return False, "FEED_RECOVERY_OR_STALE_DATA"
-        workers = (self.existing_worker, self.vwma_worker)
-        ma_worker = getattr(self, "ma_worker", None)
-        if ma_worker is not None:
-            workers = workers + (ma_worker,)
-        workers = workers + tuple(getattr(self, "sensex_workers", ()))
+        if getattr(self, '_consumer_lag_seconds', 0) > getattr(getattr(self, 'governance', None), 'policy', {}).get('consumer_lag_limit_seconds', 10):
+            return False, 'MARKET_EVENT_CONSUMER_BEHIND'
+        if self._strategy_data_degraded(requesting_strategy_id):
+            return False, 'DATA_DEGRADED_REQUIRED_INSTRUMENT_STALE'
+        workers = self._all_workers()
         requesting_worker = next(
             (worker for worker in workers if worker.strategy_id == requesting_strategy_id), None)
         requesting_mode = getattr(requesting_worker, "mode", self.settings.mode)
+        if requesting_mode == 'live' and self.store.has_unknown_execution(requesting_strategy_id):
+            return False, 'PREVIOUS_ORDER_OUTCOME_UNCONFIRMED'
+        if (requesting_worker is not None
+                and hasattr(requesting_worker, 'pause_after_alternating_losses')
+                and requesting_worker.pause_after_alternating_losses()):
+            return False, 'ALTERNATING_LOSS_PAUSED'
         same_mode_workers = tuple(
             worker for worker in workers if getattr(worker, "mode", self.settings.mode) == requesting_mode)
 
-        # A protective stop may fill just before another strategy enters.
-        # Book confirmed exits before comparing the shared account quantity.
-        live_broker = getattr(self, "live_broker", None)
-        if requesting_mode == "live" and live_broker is not None:
+        live_broker = (getattr(requesting_worker, "broker", None)
+                       if requesting_worker is not None else None)
+        if (requesting_mode == "live" and live_broker is not None
+                and hasattr(live_broker, "entry_snapshot")):
+            try:
+                snapshot = live_broker.entry_snapshot()
+            except BrokerError as exc:
+                LOG.warning("Entry deferred: %s", exc)
+                return False, "ENTRY_SAFETY_SNAPSHOT_STALE"
+            broker_quantities: dict[tuple[str, str], int] = {}
+            for row in snapshot["positions"]:
+                key = (str(row.get("securityId")), str(row.get("productType", "")).upper())
+                broker_quantities[key] = int(float(row.get("netQty") or 0))
             for worker in same_mode_workers:
-                if worker.position is None:
+                position = worker.position
+                if (position is None
+                        or getattr(position, "execution_broker", "dhan")
+                        != getattr(requesting_worker, "execution_broker", "dhan")):
                     continue
-                try:
-                    result = live_broker.reconcile(worker.position)
-                except Exception as exc:
-                    LOG.warning("Entry deferred during position reconciliation: %s", exc)
+                local = position.remaining_quantity if position.remaining_quantity is not None else position.quantity
+                if broker_quantities.get((position.security_id, position.product_type.upper()), 0) < local:
+                    worker.last_reconcile = 0.0
                     return False, "POSITION_RECONCILIATION_PENDING"
-                if result is not None:
-                    worker.finish_close(result)
+            # The same flat-account profit rule now uses the sub-second entry
+            # snapshot instead of making a blocking account request here.
+            if (getattr(requesting_worker, "execution_broker", "dhan") == "dhan"
+                    and not any(int(float(row.get("netQty") or 0)) != 0
+                                for row in snapshot["positions"])):
+                charges = getattr(self, "_estimated_charges", None)
+                if charges is not None:
+                    overall = sum(self._number(row, "realizedProfit", "realizedPnl")
+                                  + self._number(row, "unrealizedProfit", "unrealizedPnl")
+                                  for row in snapshot["positions"])
+                    if overall - charges > 20000:
+                        self._emergency_halt()
+                        return False, "AFTER_CHARGES_PROFIT_HALT"
 
         # The overall daily loss gate applies only to real-money entries.
         if (requesting_mode == "live"
@@ -272,8 +434,14 @@ class TradingBot:
                 return False, "GLOBAL_DAILY_LOSS_LIMIT_REACHED"
 
         # 2. Opposite direction policy
+        from .deployments import is_deployment_id
+        requesting_is_deployment = is_deployment_id(requesting_strategy_id)
         for other_worker in same_mode_workers:
             if other_worker.strategy_id == requesting_strategy_id:
+                continue
+            # Paper deployments are independent experiments: they neither block
+            # nor are blocked by the cross-strategy direction policy.
+            if requesting_is_deployment or is_deployment_id(other_worker.strategy_id):
                 continue
             other_pos = other_worker.position
             if other_pos is None:
@@ -298,9 +466,87 @@ class TradingBot:
         except queue.Empty:
             return {"ok": False, "status_code": 504, "error": "trading engine did not answer in time"}
 
+    def candles(self, security_id: str, tf: int = 1) -> dict[str, Any]:
+        """Today's candles for the dashboard charts.
+
+        Runs on a web-server thread and never touches the trading queue. It reads
+        the history service (no HTTP in the caller; refreshes happen on its own
+        paced thread) and appends the forming 1m bar from the live builder.
+        Times are shifted +5:30 so Lightweight Charts, which labels in UTC, shows IST.
+        """
+        sid = str(security_id)
+        if tf not in (1, 3, 5):
+            return {"ok": False, "status_code": 422, "error": "tf must be 1, 3 or 5"}
+        instrument = getattr(self, "_subscribed_instruments", {}).get(sid)
+        if instrument is None:
+            return {"ok": False, "status_code": 404, "error": "Instrument is not subscribed yet"}
+        rest = getattr(self, "rest", None)
+        if rest is None or getattr(rest, "_history_service", None) is None:
+            return {"ok": False, "status_code": 503, "error": "Candle history is unavailable"}
+        lock = self.__dict__.setdefault("_candle_lock", threading.Lock())
+        cache = self.__dict__.setdefault("_candle_cache", {})
+        mono = time_module.monotonic()
+        with lock:
+            hit = cache.get((sid, tf))
+            if hit and mono - hit[0] < 2.0:
+                return hit[1]
+        now = datetime.now(IST)
+        try:
+            bars = list(rest.cached_intraday(
+                instrument, datetime.combine(now.date(), MARKET_OPEN, IST), now))
+        except DhanApiError as exc:
+            return {"ok": False, "status_code": 202, "pending": True, "error": str(exc)}
+        running = self.builder.running(sid)
+        if running is not None and (not bars or running.timestamp > bars[-1].timestamp):
+            bars.append(running)
+        if tf == 3:
+            bars = aggregate_1m_to_3m(bars)
+        elif tf == 5:
+            bars = aggregate_1m_to_5m(bars)
+        payload = {"ok": True, "security_id": sid, "symbol": instrument.symbol, "tf": tf,
+                   "candles": [{"time": int(bar.timestamp.timestamp()) + 19800,
+                                "open": bar.open, "high": bar.high, "low": bar.low,
+                                "close": bar.close, "volume": bar.volume} for bar in bars]}
+        with lock:
+            cache[(sid, tf)] = (mono, payload)
+            if len(cache) > 64:
+                cache.clear()
+        return payload
+
+    @property
+    def deployments(self):
+        """Runtime paper deployments (created lazily so bare test bots work)."""
+        manager = self.__dict__.get('_deployments')
+        if manager is None:
+            from .deployments import DeploymentManager
+            manager = self._deployments = DeploymentManager(self)
+        return manager
+
+    @property
+    def _st_arm_active(self) -> bool:
+        """N4 runs unless disabled; a restored open position keeps it managed."""
+        worker = getattr(self, 'nifty_st_arm_worker', None)
+        return (bool(getattr(getattr(self, 'settings', None), 'nifty_st_arm_enabled', True))
+                or getattr(worker, 'position', None) is not None)
+
+    @property
+    def _sensex_st_active(self) -> bool:
+        """S2 runs unless disabled; a restored open position keeps it managed."""
+        worker = getattr(self, 'sensex_index_consensus_worker', None)
+        return (bool(getattr(getattr(self, 'settings', None), 'sensex_st_enabled', True))
+                or getattr(worker, 'position', None) is not None)
+
     def _all_workers(self) -> tuple[Any, ...]:
-        return (self.existing_worker, self.vwma_worker, self.ma_worker,
-                *self.sensex_workers)
+        workers = [
+            getattr(self, "existing_worker", None),
+            getattr(self, "ma_worker", None),
+            getattr(self, "index_consensus_worker", None),
+            getattr(self, "nifty_st_arm_worker", None),
+            *getattr(self, "sensex_workers", ()),
+            *(getattr(self, "deployments", None).workers()
+              if getattr(self, "deployments", None) is not None else ()),
+        ]
+        return tuple(worker for worker in workers if worker is not None)
 
     @staticmethod
     def _threshold_reached(value: float, threshold: float) -> bool:
@@ -309,27 +555,66 @@ class TradingBot:
         return value <= threshold
 
     def _save_worker_state(self, worker: Any) -> None:
-        if worker in (self.existing_worker, self.vwma_worker,
-                      self.sensex_existing_worker, self.sensex_vwma_worker):
+        if (worker in (self.existing_worker, self.sensex_existing_worker)
+                or isinstance(worker, ExistingStrategyWorker)):
             worker.persist_runtime()
         if getattr(worker, "trading_date", None) is not None:
             worker.save_day()
+
+    def _pause_all_after_restart(self, *, record_event: bool = True) -> None:
+        """Require an explicit mode choice before entries resume after boot."""
+        for worker in self._all_workers():
+            worker.manual_paused = True
+            strategy = getattr(worker, "strategy", None)
+            if strategy is not None and hasattr(strategy, "manual_paused"):
+                strategy.manual_paused = True
+            self._save_worker_state(worker)
+        if record_event:
+            self.store.event("WARNING", "STARTUP_ENTRIES_PAUSED", strategy_id="GLOBAL")
+
+    def _enforce_restart_pause_flags(self) -> None:
+        """Keep restored/prepared state from bypassing the startup entry gate."""
+        paused_ids = getattr(self, "_restart_paused_strategy_ids", set())
+        for worker in self._all_workers():
+            if worker.strategy_id not in paused_ids:
+                continue
+            worker.manual_paused = True
+            strategy = getattr(worker, "strategy", None)
+            if strategy is not None and hasattr(strategy, "manual_paused"):
+                strategy.manual_paused = True
+
+    def _clear_restart_pause(self, worker: Any) -> None:
+        getattr(self, "_restart_paused_strategy_ids", set()).discard(worker.strategy_id)
+
+    def _set_worker_mode_preserving_pause(self, worker: Any, mode: str) -> None:
+        paused = worker.manual_paused
+        worker.set_mode(mode)
+        if paused:
+            worker.manual_paused = True
+            strategy = getattr(worker, "strategy", None)
+            if strategy is not None and hasattr(strategy, "manual_paused"):
+                strategy.manual_paused = True
+            self._save_worker_state(worker)
 
     def _close_worker(self, worker: Any, reason: str) -> bool:
         position = worker.position
         if position is None:
             return True
         price = position.last_price or position.entry_price
-        if worker in (self.existing_worker, self.sensex_existing_worker):
+        if (worker in (self.existing_worker, self.sensex_existing_worker)
+                or isinstance(worker, ExistingStrategyWorker)):
             worker.close(reason, price, datetime.now(IST))
         else:
             worker.close(reason, price)
         return worker.position is None
 
     def _algo_running_pnl(self) -> float:
+        from .deployments import is_deployment_id
+        # Paper deployments must never feed the live global P/L lock.
         return sum(float(worker.realized_pnl)
                    + (worker.position.unrealized_pnl if worker.position else 0.0)
-                   for worker in self._all_workers())
+                   for worker in self._all_workers()
+                   if not is_deployment_id(worker.strategy_id))
 
     def _persist_global_policy(self) -> None:
         values = {
@@ -339,6 +624,7 @@ class TradingBot:
             "global_pnl_lock": getattr(self, "global_pnl_lock", None),
             "global_pnl_lock_triggered": getattr(
                 self, "global_pnl_lock_triggered", False),
+            "operational_halted": getattr(self, "operational_halted", False),
         }
         self.store.save_runtime_settings("global", values, strategy_id="GLOBAL")
 
@@ -347,6 +633,23 @@ class TradingBot:
             position = worker.position
             if position is None:
                 continue
+            plan = position.exit_plan or {}
+            target = plan.get("pnl_target_rupees")
+            if (isinstance(target, (int, float)) and not isinstance(target, bool)
+                    and not plan.get("pnl_target_triggered")
+                    and position.unrealized_pnl >= float(target)):
+                # Consume before submitting so a rejected/uncertain broker exit
+                # is not resubmitted on every timer cycle.
+                plan["pnl_target_triggered"] = True
+                self._save_worker_state(worker)
+                self.store.event("INFO", "POSITION_PNL_TARGET_TRIGGERED",
+                                 strategy_id=worker.strategy_id,
+                                 trade_id=position.trade_id,
+                                 pnl=position.unrealized_pnl,
+                                 threshold=float(target))
+                self._close_worker(worker, "Position Profit P/L Target")
+                if worker.position is None:
+                    continue
             raw = (position.exit_plan or {}).get("pnl_lock_rupees")
             if not isinstance(raw, (int, float)) or isinstance(raw, bool):
                 continue
@@ -386,35 +689,243 @@ class TradingBot:
                     pass
         return 0.0
 
-    def _dhan_account_snapshot(self) -> dict[str, Any]:
+    def _dhan_account_snapshot(self, *, force_refresh: bool = False, client=None) -> dict[str, Any]:
+        if getattr(self, '_snapshot_only', False) and client is None:
+            snapshot = dict(self._account_snapshot)
+            if time_module.monotonic() - self._account_snapshot_at > 30:
+                snapshot['error'] = 'Account snapshot is refreshing'
+            return snapshot
+        rest = client or self.rest
         now = time_module.monotonic()
-        if now - self._account_snapshot_at < 10:
+        if not force_refresh and now - self._account_snapshot_at < 10:
             return dict(self._account_snapshot)
         self._account_snapshot_at = now
         try:
-            funds = self.rest.fund_limits()
-            positions = self.rest.positions()
+            funds = rest.fund_limits()
+            positions = rest.positions()
             overall = sum(self._number(row, "realizedProfit", "realizedPnl")
                           + self._number(row, "unrealizedProfit", "unrealizedPnl")
                           for row in positions)
+            utilized = self._number(funds, "utilizedAmount")
+            has_open_positions = any(abs(self._number(
+                row, "netQty", "netQuantity", "netPositionQuantity")) > 0
+                for row in positions)
+            timestamp = datetime.now(IST)
+            today = timestamp.date().isoformat()
+            if self._charges_trading_date != today:
+                self._charges_trading_date = today
+                self._estimated_charges = None
+                self._charges_captured_at = None
+                self._charges_source = "NOT_CHECKED"
+                self._charges_checked_at = 0.0
+            # utilizedAmount is margin/fund utilization, never trading charges.
+            # Dhan's trade-history statement exposes the exact charge components.
+            # Statements can lag intraday and are comparatively expensive.
+            # Refresh them at most once every five minutes; a statement/rate-limit
+            # failure must never suppress otherwise valid funds and position P/L.
+            if now - self._charges_checked_at >= 300:
+                self._charges_checked_at = now
+                try:
+                    rows = []
+                    for page in range(100):
+                        batch = rest.trade_history(
+                            timestamp.date(), timestamp.date(), page)
+                        rows.extend(batch)
+                        if not batch:
+                            break
+                    charge_fields = ('sebiTax', 'stt', 'brokerageCharges', 'serviceTax',
+                                     'exchangeTransactionCharges', 'stampDuty')
+                    if rows:
+                        captured = sum(max(0.0, self._number(row, field))
+                                       for row in rows for field in charge_fields)
+                        self._charges_source = 'DHAN_TRADE_HISTORY'
+                    else:
+                        orders = rest.orders()
+                        traded_today = any(
+                            str(row.get('orderStatus', '')).upper() == 'TRADED'
+                            and str(row.get('exchangeTime') or row.get('createTime') or '').startswith(today)
+                            for row in orders)
+                        if traded_today:
+                            captured = self._estimate_intraday_option_charges(
+                                rest.trade_book())
+                            self._charges_source = ('ESTIMATED_DHAN_TRADE_BOOK'
+                                                    if captured is not None
+                                                    else 'PENDING_DHAN_TRADE_HISTORY')
+                        else:
+                            captured = 0.0
+                            self._charges_source = 'NO_TRADES'
+                    if (captured is None or self._estimated_charges is None
+                            or abs(captured - self._estimated_charges) >= 0.01):
+                        self._estimated_charges = captured
+                        self._charges_captured_at = timestamp.isoformat()
+                        self.store.save_runtime_settings("global", {
+                            "trading_date": today,
+                            "estimated_charges": captured,
+                            "captured_at": self._charges_captured_at,
+                            "source": self._charges_source,
+                        }, strategy_id="GLOBAL_CHARGES")
+                except DhanApiError as exc:
+                    self._charges_source = 'DHAN_TRADE_HISTORY_ERROR'
+                    LOG.warning("Dhan charge statement refresh deferred: %s", exc)
+            charges = self._estimated_charges
             self._account_snapshot = {
                 "available": self._number(
                     funds, "availabelBalance", "availableBalance"),
-                "utilized": self._number(funds, "utilizedAmount"),
+                "utilized": utilized,
                 "withdrawable": self._number(funds, "withdrawableBalance"),
+                "sod_limit": self._number(funds, "sodLimit"),
+                "receivable": self._number(
+                    funds, "receiveableAmount", "receivableAmount"),
+                "collateral": self._number(funds, "collateralAmount"),
+                "blocked_payout": self._number(funds, "blockedPayoutAmount"),
                 "overall_pnl": overall,
+                "estimated_charges": charges,
+                "approx_pnl_after_charges": (
+                    overall - charges if charges is not None else None),
+                "charges_captured_at": self._charges_captured_at,
+                "charges_source": self._charges_source,
+                "has_open_positions": has_open_positions,
                 "error": None,
             }
         except DhanApiError as exc:
             self._account_snapshot["error"] = str(exc)
         return dict(self._account_snapshot)
 
+    @classmethod
+    def _estimate_intraday_option_charges(cls, trades: list[dict[str, Any]]) -> float | None:
+        """Estimate option charges until Dhan's exact statement is populated."""
+        def is_option(row):
+            option_type = str(row.get('drvOptionType') or '').upper()
+            symbol = str(row.get('tradingSymbol') or row.get('customSymbol') or '').upper()
+            segment = str(row.get('exchangeSegment') or '').upper()
+            return (option_type in {'CALL', 'PUT'}
+                    or (segment in {'NSE_FNO', 'BSE_FNO'}
+                        and (symbol.endswith('-CE') or symbol.endswith('-PE'))))
+
+        option_rows = [row for row in trades if is_option(row)]
+        if not option_rows or len(option_rows) != len(trades):
+            return None
+        buy_turnover = sell_turnover = exchange = sebi = 0.0
+        order_ids: set[str] = set()
+        trade_ids: set[tuple] = set()
+        for row in option_rows:
+            trade_id = (str(row.get('exchangeTradeId') or ''),)
+            if not trade_id[0]:
+                trade_id = tuple(str(row.get(name) or '') for name in (
+                    'orderId', 'transactionType', 'tradedQuantity', 'tradedPrice', 'exchangeTime'))
+            if trade_id in trade_ids:
+                continue
+            trade_ids.add(trade_id)
+            quantity = cls._number(row, 'tradedQuantity', 'filledQty', 'quantity')
+            price = cls._number(row, 'tradedPrice', 'averageTradedPrice', 'price')
+            if quantity <= 0 or price <= 0:
+                return None
+            value = quantity * price
+            side = str(row.get('transactionType') or '').upper()
+            if side == 'BUY':
+                buy_turnover += value
+            elif side == 'SELL':
+                sell_turnover += value
+            else:
+                return None
+            segment = str(row.get('exchangeSegment') or '').upper()
+            # Published exchange option rates vary by venue. Exact statement
+            # charges supersede this estimate as soon as Dhan returns them.
+            exchange += value * (0.0003503 if segment == 'NSE_FNO' else 0.000325)
+            sebi += value * 0.000001
+            order_ids.add(str(row.get('orderId') or row.get('exchangeOrderId') or id(row)))
+        brokerage = 20.0 * len(order_ids)
+        stt = sell_turnover * 0.001
+        stamp = buy_turnover * 0.00003
+        gst = 0.18 * (brokerage + exchange + sebi)
+        return round(brokerage + stt + stamp + exchange + sebi + gst, 2)
+
+    @staticmethod
+    def _dashboard_dhan_account(account: dict[str, Any], algo_pnl: float,
+                                manual_pnl: float) -> dict[str, Any]:
+        """Use the dashboard's complete tracked live ledger for displayed Dhan P/L."""
+        result = dict(account)
+        result["broker_reported_pnl"] = result.get("overall_pnl")
+        combined = float(algo_pnl) + float(manual_pnl)
+        result["overall_pnl"] = combined
+        charges = result.get("estimated_charges")
+        result["approx_pnl_after_charges"] = (
+            combined - float(charges) if charges is not None else None)
+        return result
+
+    def _enforce_closed_profit_halt(self, *, before_entry: bool = False) -> bool:
+        """Halt at > Rs20,000 net account profit, only after live exposure is flat."""
+        if getattr(self, 'operational_halted', False):
+            return True
+        if not hasattr(self, '_account_snapshot_at'):
+            return False
+        if any(worker.position is not None and worker.mode == 'live'
+               for worker in self._all_workers()):
+            return False
+        account = self._dhan_account_snapshot(force_refresh=before_entry)
+        net = account.get('approx_pnl_after_charges')
+        if (account.get('error') or account.get('has_open_positions') is not False
+                or not isinstance(net, (int, float)) or isinstance(net, bool)
+                or not math.isfinite(net) or net <= 20000):
+            return False
+        self.store.event('CRITICAL', 'CLOSED_PROFIT_KILL_SWITCH',
+                         strategy_id='GLOBAL', threshold=20000,
+                         approx_pnl_after_charges=net,
+                         estimated_charges=account.get('estimated_charges'))
+        self._emergency_halt()
+        return True
+
     def _enqueue(self, kind: str, value: Any) -> None:
+        if getattr(self, "operational_halted", False):
+            return
         try:
-            self.events.put_nowait((kind, value))
+            self.events.put_nowait((kind, value, time_module.monotonic()))
         except queue.Full:
             self.feed_safe = False
-            self.store.event("ERROR", "EVENT_QUEUE_FULL", kind=kind, strategy_id="GLOBAL")
+            self.needs_backfill = self.prepared
+            now = time_module.monotonic()
+            if now - getattr(self, '_last_queue_full_log', float('-inf')) >= 5:
+                self._last_queue_full_log = now
+                self.store.event("ERROR", "EVENT_QUEUE_FULL", kind=kind, strategy_id="GLOBAL")
+
+    def _on_order_update(self, update: dict[str, Any]) -> None:
+        # Wake the live broker directly on the feed thread. The event-loop copy
+        # still performs persistence/reconciliation bookkeeping.
+        self.live_broker.observe_order_update(update)
+        self._enqueue("order", update)
+
+    def _start_entry_snapshot_refresh(self) -> None:
+        if (getattr(self, "credentials_ready", False) and not self.operational_halted
+                and hasattr(self.live_broker, "start_entry_snapshot_refresh")):
+            self.live_broker.start_entry_snapshot_refresh(self.entry_guard_rest)
+            self._start_account_refresh()
+
+    def _start_account_refresh(self):
+        thread = getattr(self, '_account_refresh_thread', None)
+        if thread is not None and thread.is_alive() and not self._account_refresh_stop.is_set():
+            return
+        stop = threading.Event()
+        self._account_refresh_stop = stop
+        def refresh():
+            client = DhanRestClient(self.settings.client_id, self.settings.access_token,
+                                    self.settings.api_base_url, min(self.settings.request_timeout, 5))
+            while not stop.is_set():
+                client.access_token = self.rest.access_token
+                try:
+                    self._dhan_account_snapshot(force_refresh=True, client=client)
+                except Exception as exc:
+                    LOG.warning('Account refresh deferred: %s', exc)
+                stop.wait(10)
+        self._account_refresh_thread = threading.Thread(target=refresh, name='account-reporting', daemon=True)
+        self._account_refresh_thread.start()
+
+    def _stop_entry_snapshot_refresh(self) -> None:
+        signal = getattr(self, '_account_refresh_stop', None)
+        if signal is not None:
+            signal.set()
+        stop = getattr(self.live_broker, "stop_entry_snapshot_refresh", None)
+        if stop is not None:
+            stop()
 
     def _ensure_order_feed_started(self) -> None:
         client_id = getattr(self.settings, "client_id", None)
@@ -423,8 +934,8 @@ class TradingBot:
         if self.order_feed is None and client_id and access_token and order_feed_url:
             self.order_feed = DhanOrderFeed(
                 client_id, access_token, order_feed_url,
-                lambda update: self._enqueue("order", update))
-            if not self.stop_requested.is_set():
+                self._on_order_update)
+            if not self.stop_requested.is_set() and not self.operational_halted:
                 self.order_feed.start()
 
     def _token_path(self) -> Path:
@@ -460,15 +971,25 @@ class TradingBot:
                     "error": "The access token belongs to a different Dhan Client ID"}
 
         self._persist_access_token(token)
+        self._token_validity = profile.get("tokenValidity")
         self.rest.access_token = token
+        if self.live_broker.execution_budget is not None:
+            self.live_broker.execution_budget.client.access_token = token
+        self._stop_entry_snapshot_refresh()
+        self.entry_guard_rest = DhanRestClient(
+            self.settings.client_id, token, self.settings.api_base_url,
+            self.settings.request_timeout)
         object.__setattr__(self.settings, "access_token", token)
         self.market_feed.update_credentials(self.settings.client_id, token)
         self.credentials_ready = True
-        if not self.stop_requested.is_set():
+        self._start_entry_snapshot_refresh()
+        if not self.operational_halted:
+            self.rest.start_history_service()
+        if not self.stop_requested.is_set() and not self.operational_halted:
             self.market_feed.start()
         if self.order_feed is not None:
             self.order_feed.update_credentials(self.settings.client_id, token)
-            if not self.stop_requested.is_set():
+            if not self.stop_requested.is_set() and not self.operational_halted:
                 self.order_feed.start()
         self.feed_safe = False
         self.needs_backfill = self.prepared
@@ -480,6 +1001,9 @@ class TradingBot:
 
     def _reset_dhan_connections(self) -> dict[str, Any]:
         """Revalidate the configured token, then reconnect both Dhan feeds."""
+        if self.operational_halted:
+            return {"ok": False, "status_code": 409,
+                    "error": "Operational halt is active; resume monitoring first"}
         if not self.settings.access_token:
             return {"ok": False, "status_code": 409,
                     "error": "No Dhan access token is configured"}
@@ -502,6 +1026,10 @@ class TradingBot:
             self.order_feed.update_credentials(self.settings.client_id, self.settings.access_token)
             self.order_feed.start()
         self.credentials_ready = True
+        invalidate = getattr(self.live_broker, "invalidate_entry_snapshot", None)
+        if invalidate is not None:
+            invalidate()
+        self._start_entry_snapshot_refresh()
         self.feed_safe = False
         self.needs_backfill = self.prepared
         self.last_prepare_attempt = 0.0
@@ -511,15 +1039,123 @@ class TradingBot:
                 "message": "Dhan credentials verified; market and order feeds are reconnecting",
                 "token_validity": profile.get("tokenValidity")}
 
+    def _emergency_halt(self) -> dict[str, Any]:
+        """Stop engine inputs and alerts while leaving the dashboard available."""
+        self.operational_halted = True
+        self._stop_entry_snapshot_refresh()
+        manual = getattr(self, 'manual_positions', None)
+        if manual is not None:
+            manual.pause('Emergency Halt')
+        self.feed_safe = False
+        self.needs_backfill = True
+        for worker in self._all_workers():
+            worker.manual_paused = True
+            strategy = getattr(worker, "strategy", None)
+            if strategy is not None and hasattr(strategy, "manual_paused"):
+                strategy.manual_paused = True
+            worker.set_phase("HALTED", "Operational halt; manual recovery required")
+            self._save_worker_state(worker)
+        self._restart_paused_strategy_ids.update(w.strategy_id for w in self._all_workers())
+        self._persist_global_policy()
+        self.telegram.set_muted(True, discard_pending=True)
+        if self.order_feed is not None:
+            self.order_feed.stop()
+        self.market_feed.stop()
+        service = getattr(self.rest, '_history_service', None)
+        if service is not None:
+            service.stop()
+        self.store.event("CRITICAL", "OPERATIONAL_HALT", source="dashboard",
+                         strategy_id="GLOBAL")
+        return {"ok": True,
+                "message": "Bot halted: entries, feeds and Telegram alerts stopped; dashboard remains available"}
+
+    def _resume_monitoring(self) -> dict[str, Any]:
+        governance = getattr(self, 'governance', None)
+        if governance is not None and governance.maintenance_running():
+            return dict(ok=False, status_code=409, error='Wait for database maintenance to finish before resuming monitoring')
+        try:
+            self.rest.profile()
+        except (DhanApiError, BrokerError) as exc:
+            return {"ok": False, "status_code": 401,
+                    "error": f"Dhan credential validation failed: {exc}"}
+        self.operational_halted = False
+        start_history = getattr(self.rest, 'start_history_service', None)
+        if start_history is not None:
+            start_history()
+        self.store.start_diagnostics()
+        if hasattr(self, 'governance'):
+            self.governance.apply()
+        self.telegram.set_muted(False)
+        self._persist_global_policy()
+        self.market_feed.start()
+        self._start_entry_snapshot_refresh()
+        self._ensure_order_feed_started()
+        if self.order_feed is not None:
+            self.order_feed.start()
+        self.feed_safe = False
+        self.needs_backfill = True
+        self.last_prepare_attempt = 0.0
+        self.store.event("WARNING", "OPERATIONAL_MONITORING_RESUMED",
+                         source="dashboard", strategy_id="GLOBAL")
+        return {"ok": True,
+                "message": "Monitoring and Telegram resumed; all strategies remain paused"}
+
+    def _clear_bot_state(self, confirmation: str) -> dict[str, Any]:
+        if confirmation != "CLEAR BOT STATE":
+            return {"ok": False, "status_code": 422,
+                    "error": "Type CLEAR BOT STATE exactly"}
+        if not self.operational_halted:
+            return {"ok": False, "status_code": 409,
+                    "error": "Use Emergency Halt before clearing bot state"}
+        try:
+            positions = self.rest.positions()
+            orders = self.rest.orders()
+        except (DhanApiError, BrokerError) as exc:
+            return {"ok": False, "status_code": 502,
+                    "error": f"Cannot verify Dhan is flat: {exc}"}
+        holdings = [row for row in positions if int(float(row.get("netQty") or 0)) != 0]
+        nonterminal = [row for row in orders if str(row.get("orderStatus", "")).upper()
+                       not in {"TRADED", "CANCELLED", "REJECTED", "EXPIRED"}]
+        if holdings or nonterminal:
+            return {"ok": False, "status_code": 409,
+                    "error": (f"Dhan is not clear: {len(holdings)} open position(s), "
+                              f"{len(nonterminal)} active order(s). Clear them manually first.")}
+        result = self.store.backup_and_clear_transient_state()
+        today = self.trading_date or datetime.now(IST).date()
+        self.builder = MinuteCandleBuilder()
+        self.three_minute_aggregator = ThreeMinuteCandleAggregator()
+        self.prepared = False
+        self.needs_backfill = True
+        self.latest_prices.clear()
+        self.tick_directions.clear()
+        self.global_pnl_lock_triggered = False
+        for worker in self._all_workers():
+            with worker.lock:
+                worker.reset_day(today)
+                if isinstance(worker, (ExistingStrategyWorker, VwmaStrategyWorker)):
+                    worker.strategy.position = None
+                else:
+                    worker.position = None
+                worker.closing = False
+                worker.manual_paused = True
+                worker._target_reentry = False
+                worker.set_phase("HALTED", "State cleared; monitoring remains halted")
+                self._save_worker_state(worker)
+        self._restart_paused_strategy_ids.update(w.strategy_id for w in self._all_workers())
+        self._persist_global_policy()
+        self.store.event("WARNING", "MANUAL_RECOVERY_STATE_CLEAR_COMPLETE",
+                         backup=result["backup"], strategy_id="GLOBAL")
+        return {"ok": True, **result,
+                "message": "Transient bot state cleared and backed up; monitoring remains halted"}
+
     def _restart_service_from_dashboard(self) -> dict[str, Any]:
         """Request the systemd-managed service restart itself after responding."""
         enabled = os.getenv("DASHBOARD_ALLOW_SERVICE_RESTART", "").strip().lower()
         if enabled not in {"1", "true", "yes", "on"}:
             return {"ok": False, "status_code": 403,
                     "error": "Dashboard service restart is disabled on this host"}
-        open_positions = [worker.strategy_id for worker in (
-            self.existing_worker, self.vwma_worker, self.ma_worker,
-            *self.sensex_workers) if worker.position is not None]
+        open_positions = [worker.strategy_id for worker in self._all_workers()
+                          if worker.position is not None]
         if open_positions:
             return {"ok": False, "status_code": 409,
                     "error": "Service restart is blocked while positions are open: "
@@ -536,6 +1172,7 @@ class TradingBot:
 
     def preflight(self) -> dict[str, Any]:
         profile = self.rest.profile()
+        self._token_validity = profile.get("tokenValidity")
         if str(profile.get("dhanClientId", self.settings.client_id)) != self.settings.client_id:
             raise BrokerError("configured Dhan Client ID does not match the access token")
         result: dict[str, Any] = {
@@ -548,11 +1185,21 @@ class TradingBot:
             "vwma_enabled": self.settings.vwma_enabled,
             "vwma_product_type": self.settings.vwma_product_type,
         }
-        if self.settings.mode == "live":
+        dhan_live_required = any(
+            worker.mode == "live" and getattr(worker, "execution_broker", "dhan") == "dhan"
+            for worker in self._all_workers())
+        if (self.settings.mode == "live" and dhan_live_required
+                and not self.broker_selection.enabled):
             result.update(DhanLiveBroker(self.rest).preflight())
         return result
 
     def run(self) -> None:
+        self._snapshot_only = True
+        self.rest.start_history_service()
+        self.store.start_diagnostics()
+        self.governance.apply()
+        if self.operational_halted:
+            self.rest._history_service.stop()
         self.dashboard.start()
         self.telegram.start()
         self.credentials_ready = False
@@ -562,37 +1209,64 @@ class TradingBot:
             self.credentials_ready = True
         except (DhanApiError, BrokerError) as exc:
             LOG.error("[GLOBAL] preflight failed; dashboard remains available: %s", exc)
-            for worker in (self.existing_worker, self.vwma_worker, self.ma_worker, *self.sensex_workers):
+            for worker in self._all_workers():
                 worker.set_phase("CREDENTIALS_REQUIRED", str(exc))
             self.store.event("ERROR", "PREFLIGHT_FAILED", error=str(exc),
                              strategy_id="GLOBAL")
         self.store.event("INFO", "BOT_START", mode=self.settings.mode,
                          strategy_id="GLOBAL")
-        if self.credentials_ready:
+        if self.credentials_ready and not self.operational_halted:
             self.market_feed.start()
+            self._start_entry_snapshot_refresh()
+        elif self.operational_halted:
+            LOG.warning("[GLOBAL] operational halt active; feeds and alerts remain stopped")
         else:
             LOG.warning("[GLOBAL] market feed not started because Dhan credentials are invalid")
-        if self.credentials_ready and self.order_feed:
+        if self.credentials_ready and self.order_feed and not self.operational_halted:
             self.order_feed.start()
         try:
             while not self.stop_requested.is_set():
                 self._drain_controls()
-                try:
-                    kind, value = self.events.get(timeout=0.2)
-                    self._dispatch(kind, value)
-                except queue.Empty:
-                    pass
-                except Exception as exc:
-                    self.feed_safe = False
-                    self.needs_backfill = self.prepared
-                    self.store.event("ERROR", "EVENT_PROCESSING_FAILED", error=str(exc))
-                self._timer(datetime.now(IST))
+                self._process_market_events()
+                now_mono = time_module.monotonic()
+                if now_mono - getattr(self, '_last_timer_run', float('-inf')) >= 0.25:
+                    self._last_timer_run = now_mono
+                    self._timer(datetime.now(IST))
+                if now_mono - self._last_status_publish >= 1:
+                    self._last_status_publish = now_mono
+                    try:
+                        self._published_status = deepcopy(self._build_status())
+                    except Exception as exc:
+                        LOG.warning('Status publication deferred: %s', exc)
         finally:
             self._shutdown()
 
+    def _process_market_events(self):
+        """Drain ticks in order without running maintenance after every packet."""
+        deadline = time_module.monotonic() + 0.1
+        processed = 0
+        while processed < 256:
+            try:
+                item = self.events.get(timeout=0.05 if processed == 0 else 0)
+                kind, value = item[:2]
+                if len(item) > 2:
+                    self._consumer_lag_seconds = max(0, time_module.monotonic() - item[2])
+            except queue.Empty:
+                break
+            try:
+                self._dispatch(kind, value)
+            except Exception as exc:
+                self.feed_safe = False
+                self.needs_backfill = self.prepared
+                self.store.event("ERROR", "EVENT_PROCESSING_FAILED", error=str(exc))
+            processed += 1
+            if time_module.monotonic() >= deadline:
+                break
+        return processed
+
     def _shutdown(self) -> None:
         self.feed_safe = False
-        for worker in (self.existing_worker, self.vwma_worker, self.ma_worker, *self.sensex_workers):
+        for worker in self._all_workers():
             pos = worker.position
             if pos is not None and datetime.now(IST).time() < MARKET_CLOSED:
                 LOG.critical("[%s] service stopping with open position; broker protective SL remains active",
@@ -608,17 +1282,37 @@ class TradingBot:
 
         if self.order_feed:
             self.order_feed.stop()
+        self._stop_entry_snapshot_refresh()
+        selection = getattr(self, "broker_selection", None)
+        if selection is not None:
+            selection.stop()
         self.market_feed.stop()
+        service = getattr(self.rest, '_history_service', None)
+        if service is not None:
+            service.stop()
+        executor = getattr(self, '_history_executor', None)
+        if executor is not None:
+            executor.shutdown(wait=False, cancel_futures=True)
         self.telegram.stop()
         self.dashboard.stop()
         self.existing_worker.set_phase("STOPPED")
-        self.vwma_worker.set_phase("STOPPED")
         self.ma_worker.set_phase("STOPPED")
+        self.index_consensus_worker.set_phase("STOPPED")
+        self.nifty_st_arm_worker.set_phase("STOPPED")
         for worker in self.sensex_workers:
             worker.set_phase("STOPPED")
         self.store.event("INFO", "BOT_STOP", strategy_id="GLOBAL")
+        self.store.stop_diagnostics()
+        governance = getattr(self, 'governance', None)
+        if governance is not None:
+            governance.executor.shutdown(wait=False, cancel_futures=True)
+        budget = getattr(self.live_broker, 'execution_budget', None)
+        if budget is not None:
+            budget.executor.shutdown(wait=False, cancel_futures=True)
 
     def _dispatch(self, kind: str, value: Any) -> None:
+        if self.operational_halted:
+            return
         if kind == "tick":
             self._handle_tick(value)
         elif kind == "feed":
@@ -629,6 +1323,9 @@ class TradingBot:
                 self.entry_resume_at = next_minute(datetime.now(IST))
                 self.existing_worker.entry_resume_at = self.entry_resume_at
                 self.sensex_existing_worker.entry_resume_at = self.entry_resume_at
+                for deployed in self.deployments.workers():
+                    if isinstance(deployed, ExistingStrategyWorker):
+                        deployed.entry_resume_at = self.entry_resume_at
                 if self.prepared:
                     self.builder = MinuteCandleBuilder()
                     self.three_minute_aggregator = ThreeMinuteCandleAggregator()
@@ -647,15 +1344,92 @@ class TradingBot:
                     if order_id and status:
                         self.store.update_broker_orders(str(order_id), str(status),
                                                        order.get("omsErrorDescription"))
-            if self.existing_worker.position is not None:
-                self.existing_worker.last_reconcile = 0.0
-            if self.vwma_worker.position is not None:
-                self.vwma_worker.last_reconcile = 0.0
-            if self.ma_worker.position is not None:
-                self.ma_worker.last_reconcile = 0.0
-            for worker in self.sensex_workers:
+            for worker in self._all_workers():
                 if worker.position is not None:
                     worker.last_reconcile = 0.0
+
+    def _exit_and_reset(self, strategy_id: str) -> dict[str, Any]:
+        workers = [w for w in self._all_workers() if strategy_id == "ALL" or w.strategy_id == strategy_id]
+        if not workers:
+            return {"ok": False, "status_code": 404, "error": "Unknown strategy"}
+        # Pause every selected strategy before touching the first order.
+        for worker in workers:
+            worker.manual_paused = True
+            if hasattr(worker, "strategy") and hasattr(worker.strategy, "manual_paused"):
+                worker.strategy.manual_paused = True
+            self._save_worker_state(worker)
+        completed, failures = [], []
+        for worker in workers:
+            with worker.lock:
+                try:
+                    pos = worker.position
+                    if pos is not None:
+                        corr = "RESET-" + uuid4().hex[:24]
+                        intents = self.store.exit_intents_for_trade(pos.trade_id)
+                        def record():
+                            self.store.record_intent(corr, "RESET_EXIT", {"trade_id": pos.trade_id},
+                                                     strategy_id=worker.strategy_id, product_type=pos.product_type,
+                                                     execution_mode=worker.mode)
+                        if worker.mode == "live":
+                            result = worker.broker.reset_close(pos, corr, intents, before_submit=record,
+                                                               booked_pnl=self.store.booked_trade_pnl(pos.trade_id))
+                        else:
+                            record()
+                            result = worker.broker.close(pos, "Manual Exit & Reset", pos.last_price or pos.entry_price, corr)
+                        worker.finish_close(result)
+                        self.store.update_order_intent(corr, "FILLED", broker_order_id=result.exit_fill.order_id)
+                    if worker.position is not None:
+                        raise BrokerError("Position is still open")
+                    unresolved = self.store.open_trade_ids(worker.strategy_id)
+                    if unresolved:
+                        raise BrokerError("Persisted open trades require reconciliation: " + ", ".join(unresolved))
+                    if worker.mode == "live":
+                        worker.broker.verify_strategy_reset(self.store.strategy_order_references(worker.strategy_id))
+                        # A missing local position must not hide an unmatched broker holding.
+                        contracts = list(getattr(worker, "contracts", {}).values())
+                        contracts += [getattr(worker, name, None) for name in ("call", "put")]
+                        for instrument in contracts:
+                            if instrument is not None:
+                                worker.broker.assert_flat(instrument.security_id, worker.product_type)
+                    strategy = getattr(worker, "strategy", None)
+                    if strategy is not None:
+                        strategy.day_locked = False
+                        for leg in getattr(strategy, "legs", {}).values():
+                            leg.pending = False
+                            leg.used = False
+                        if hasattr(strategy, "state"):
+                            strategy.state = "MONITORING"
+                        for name in ("armed_side", "armed_candle_time"):
+                            if hasattr(strategy, name):
+                                setattr(strategy, name, None)
+                        if hasattr(strategy, "consecutive_losses"):
+                            strategy.consecutive_losses = 0
+                    elif hasattr(worker, "day_locked"):
+                        worker.day_locked = False
+                    worker.closing = False
+                    worker._target_reentry = False
+                    if hasattr(worker, "_consumed_setup_side"):
+                        worker._consumed_setup_side = None
+                    if hasattr(worker, "trailing_ma_mode"):
+                        worker.trailing_ma_mode = None
+                    worker.supertrend_trail = {"lots": 0, "target_exited": False, "seen_green": False}
+                    worker.set_phase("PAUSED", "Exit & Reset complete; resume when ready")
+                    self._save_worker_state(worker)
+                    completed.append(worker.strategy_id)
+                    self.store.event("WARNING", "MANUAL_EXIT_RESET", strategy_id=worker.strategy_id)
+                except Exception as exc:
+                    worker.set_phase("RESET_BLOCKED", str(exc))
+                    self._save_worker_state(worker)
+                    failures.append(f"{worker.strategy_id}: {exc}")
+                    self.store.event("ERROR", "MANUAL_EXIT_RESET_FAILED", strategy_id=worker.strategy_id, error=str(exc))
+        if failures:
+            return {"ok": False, "status_code": 409, "completed": completed,
+                    "error": "Reset incomplete; strategies remain paused. " + "; ".join(failures)}
+        if strategy_id == "ALL" and hasattr(self, "global_pnl_lock_triggered"):
+            self.global_pnl_lock_triggered = False
+            self._persist_global_policy()
+        return {"ok": True, "completed": completed,
+                "message": "Exit & Reset complete. Strategies remain paused; history, P/L and trade counts retained."}
 
     def _drain_controls(self) -> None:
         while True:
@@ -666,6 +1440,10 @@ class TradingBot:
             try:
                 try:
                     result = self._handle_control(action, payload)
+                    if result.get('ok'):
+                        self.store.save_runtime_settings('system', {
+                            worker.strategy_id: worker.mode for worker in self._all_workers()
+                        }, 'SELECTED_STRATEGY_MODES')
                 except Exception as exc:
                     LOG.exception("dashboard command failed: %s", action)
                     result = {"ok": False, "status_code": 500, "error": str(exc)}
@@ -674,24 +1452,300 @@ class TradingBot:
                 continue
 
     def _handle_control(self, action: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if action == 'deployment_control':
+            return self.deployments.handle(payload)
+        if action == 'governance_settings':
+            try:
+                return self.governance.save(payload)
+            except ValueError as exc:
+                return dict(ok=False, status_code=422, error=str(exc))
+        if action == 'governance_action':
+            try:
+                return self.governance.submit(str(payload.get('action', '')))
+            except ValueError as exc:
+                return dict(ok=False, status_code=409, error=str(exc))
+        if action == 'governance_refresh_candles':
+            now = datetime.now(IST)
+            start = now.replace(hour=9, minute=15, second=0, microsecond=0) - timedelta(days=7)
+            count = 0
+            for instrument in self._subscribed_instruments.values():
+                try:
+                    self.rest.cached_intraday(instrument, start, now, require_current=True)
+                except DhanApiError:
+                    pass
+                count += 1
+            return dict(ok=True, message=f'Refresh requested for {count} instruments')
+        if action == 'manual_position':
+            manager = getattr(self, 'manual_positions', None)
+            if manager is None or manager.broker is None:
+                return {'ok': False, 'status_code': 503, 'error': 'Dhan live execution unavailable'}
+            command = payload.get('action')
+            recovery_actions = {'reconcile', 'clear_stale'}
+            if getattr(self, 'operational_halted', False) and command not in recovery_actions:
+                return {'ok': False, 'status_code': 409, 'error': 'Resume monitoring before managing manual exits'}
+            if command not in recovery_actions and self.settings.live_confirmation != 'I_UNDERSTAND_REAL_ORDERS':
+                return {'ok': False, 'status_code': 409, 'error': 'Live trading confirmation is not configured'}
+            try:
+                key, trade_id = str(payload.get('key', '')), str(payload.get('trade_id', ''))
+                if command == 'configure':
+                    return manager.configure(key, trade_id, payload.get('settings') or {})
+                if command == 'exit':
+                    return manager.sell(key, trade_id, payload.get('lots'))
+                if command == 'add':
+                    return manager.add(key, trade_id, payload.get('lots'))
+                if command == 'reconcile':
+                    return manager.reconcile(key, trade_id)
+                if command == 'clear_stale':
+                    return manager.clear_stale(key, trade_id)
+                return {'ok': False, 'status_code': 422, 'error': 'Unknown manual position action'}
+            except (ValueError, TypeError, BrokerError, DhanApiError) as exc:
+                return {'ok': False, 'status_code': 409, 'error': str(exc)}
+
+        if action == "transfer_position_ownership":
+            strategy_id = str(payload.get("strategy_id", "")).strip()
+            trade_id = str(payload.get("trade_id", "")).strip()
+            destination = str(payload.get("destination", "")).strip().lower()
+            worker = next((candidate for candidate in self._all_workers()
+                           if candidate.strategy_id == strategy_id), None)
+            manager = getattr(self, "manual_positions", None)
+            if worker is None or manager is None:
+                return {"ok": False, "status_code": 404,
+                        "error": "Position owner is unavailable"}
+            try:
+                if destination == "manual":
+                    position = worker.position
+                    if (worker.mode != "live" or position is None
+                            or position.trade_id != trade_id):
+                        raise ValueError("The algo position changed; refresh before transfer")
+                    if position.protective_order_id:
+                        raise ValueError(
+                            "Cancel or reconcile the broker protective order before transfer")
+                    manager.adopt_algo_position(position)
+                    with worker.lock:
+                        strategy = getattr(worker, "strategy", None)
+                        if strategy is not None and hasattr(strategy, "position"):
+                            strategy.position = None
+                        else:
+                            worker.position = None
+                        worker.manual_paused = True
+                        worker.set_phase("PAUSED", "Position ownership transferred to Manual")
+                        self._save_worker_state(worker)
+                    manager.refresh(force=True)
+                    return {"ok": True,
+                            "message": "Ownership transferred to Manual; exits are display-only until saved"}
+                if destination == "algo":
+                    key = str(payload.get("key", ""))
+                    if worker.position is not None:
+                        raise ValueError("The destination strategy already owns a position")
+                    if trade_id not in self.store.open_trade_ids(strategy_id):
+                        raise ValueError("The original algo trade is no longer open")
+                    position = manager.release_to_algo(key, trade_id, strategy_id)
+                    with worker.lock:
+                        if worker.mode != "live":
+                            worker.set_mode("live")
+                        strategy = getattr(worker, "strategy", None)
+                        if strategy is not None and hasattr(strategy, "position"):
+                            strategy.position = position
+                        else:
+                            worker.position = position
+                        worker.manual_paused = True
+                        worker.set_phase("MONITORING", "Position ownership returned from Manual")
+                        self._save_worker_state(worker)
+                    return {"ok": True,
+                            "message": "Ownership returned to " + strategy_id}
+                raise ValueError("Destination must be manual or algo")
+            except (ValueError, TypeError, BrokerError, DhanApiError) as exc:
+                return {"ok": False, "status_code": 409, "error": str(exc)}
+
+        if action == "clear_stale_position":
+            strategy_id = str(payload.get("strategy_id", "")).strip()
+            trade_id = str(payload.get("trade_id", "")).strip()
+            if payload.get("confirmation") != "CLEAR STALE ORDER":
+                return {"ok": False, "status_code": 422,
+                        "error": "Type CLEAR STALE ORDER exactly"}
+            worker = next((candidate for candidate in self._all_workers()
+                           if candidate.strategy_id == strategy_id), None)
+            if worker is None:
+                return {"ok": False, "status_code": 404, "error": "Unknown strategy"}
+            position = worker.position
+            if worker.mode != "live" or position is None or position.trade_id != trade_id:
+                return {"ok": False, "status_code": 409,
+                        "error": "The displayed live trade changed; refresh before clearing"}
+            try:
+                rows = self.rest.positions()
+                matching = [row for row in rows
+                            if str(row.get("securityId")) == position.security_id
+                            and str(row.get("productType", "")).upper()
+                            == position.product_type.upper()]
+                if any(int(float(row.get("netQty") or 0)) != 0 for row in matching):
+                    raise BrokerError("Dhan still has an open quantity for this contract")
+                active = [row for row in self.rest.orders()
+                          if str(row.get("securityId")) == position.security_id
+                          and str(row.get("productType", "")).upper()
+                          == position.product_type.upper()
+                          and str(row.get("orderStatus", "")).upper() in OPEN_ORDER_STATUSES]
+                if active:
+                    ids = ", ".join(str(row.get("orderId", "?")) for row in active)
+                    raise BrokerError("Dhan still has active order(s): " + ids)
+            except (BrokerError, DhanApiError, ValueError) as exc:
+                return {"ok": False, "status_code": 409, "error": str(exc)}
+            reason = "Manual Dhan exit confirmed broker-flat; stale local order cleared"
+            with worker.lock:
+                worker.manual_paused = True
+                strategy = getattr(worker, "strategy", None)
+                if strategy is not None and hasattr(strategy, "manual_paused"):
+                    strategy.manual_paused = True
+                self.store.clear_stale_trade(trade_id, strategy_id, reason=reason)
+                if strategy is not None and hasattr(strategy, "position"):
+                    strategy.position = None
+                else:
+                    worker.position = None
+                worker.closing = False
+                worker._target_reentry = False
+                if hasattr(worker, "trailing_ma_mode"):
+                    worker.trailing_ma_mode = None
+                worker.set_phase("PAUSED", reason + "; resume when ready")
+                self._save_worker_state(worker)
+            return {"ok": True, "trade_id": trade_id,
+                    "message": "Stale local order cleared. Strategy remains paused."}
+
+        if action == "add_algo_position":
+            strategy_id = str(payload.get("strategy_id", "")).strip()
+            trade_id = str(payload.get("trade_id", "")).strip()
+            worker = next((candidate for candidate in self._all_workers()
+                           if candidate.strategy_id == strategy_id), None)
+            if worker is None or worker.position is None:
+                return {"ok": False, "status_code": 409,
+                        "error": "That strategy has no open position"}
+            if worker.position.trade_id != trade_id:
+                return {"ok": False, "status_code": 409,
+                        "error": "The displayed trade is stale; refresh before adding"}
+            if not hasattr(worker, "add_position_lots"):
+                return {"ok": False, "status_code": 422,
+                        "error": "Validated position adds are not supported by this strategy"}
+            try:
+                return worker.add_position_lots(payload.get("lots"))
+            except (ValueError, TypeError, BrokerError, DhanApiError) as exc:
+                return {"ok": False, "status_code": 409, "error": str(exc)}
+
+        if action == "select_execution_broker":
+            try:
+                return self.broker_selection.select(str(payload.get("strategy_id", "")), str(payload.get("broker", "")))
+            except (ValueError, BrokerError) as exc:
+                return {"ok": False, "status_code": 409, "error": str(exc)}
+        if action.startswith("vwma_") or action == "supertrend_control":
+            return {"ok": False, "status_code": 410,
+                    "error": "This strategy was retired into Nifty MA + Supertrend"}
+        if action == "exit_and_reset":
+            return self._exit_and_reset(str(payload.get("strategy_id", "ALL")))
+        if action == "exit_live_position":
+            strategy_id = str(payload.get("strategy_id", "")).strip()
+            trade_id = str(payload.get("trade_id", "")).strip()
+            worker = next((candidate for candidate in self._all_workers()
+                           if candidate.strategy_id == strategy_id), None)
+            if worker is None:
+                return {"ok": False, "status_code": 404,
+                        "error": "Unknown strategy"}
+            if worker.mode != "live":
+                return {"ok": False, "status_code": 409,
+                        "error": "This command can close live positions only"}
+            position = worker.position
+            if position is None:
+                return {"ok": False, "status_code": 409,
+                        "error": "The position is already closed"}
+            if position.trade_id != trade_id:
+                return {"ok": False, "status_code": 409,
+                        "error": "The displayed trade is stale; refresh before exiting"}
+            price = position.last_price or position.entry_price
+            try:
+                if worker in (self.existing_worker, self.sensex_existing_worker):
+                    worker.close("Dashboard Manual Exit", price, datetime.now(IST))
+                else:
+                    worker.close("Dashboard Manual Exit", price)
+            except Exception as exc:
+                self.store.event("ERROR", "DASHBOARD_MANUAL_EXIT_FAILED",
+                                 strategy_id=strategy_id, trade_id=trade_id,
+                                 error=str(exc))
+                return {"ok": False, "status_code": 502,
+                        "error": f"Broker exit failed: {exc}"}
+            if worker.position is not None:
+                phase = str(getattr(worker, "phase", ""))
+                detail = str(getattr(worker, "message", "")).strip()
+                error = "Broker exit was not confirmed; the position remains open"
+                if detail:
+                    error += f": {detail}"
+                return {"ok": False, "status_code": 502, "error": error,
+                        "phase": phase, "trade_id": trade_id}
+            self.store.event("INFO", "DASHBOARD_MANUAL_EXIT_CONFIRMED",
+                             strategy_id=strategy_id, trade_id=trade_id)
+            return {"ok": True, "trade_id": trade_id,
+                    "message": f"{strategy_id} position closed and confirmed"}
+        if action in {"supertrend_control", "index_consensus_control", "nifty_st_arm_control"}:
+            worker = (self.index_consensus_worker if action == 'index_consensus_control' else
+                      self.nifty_st_arm_worker if action == 'nifty_st_arm_control' else
+                      self.supertrend_worker)
+            command = str(payload.get("action", "")).replace("-", "_")
+            try:
+                if command == "mode":
+                    self._set_worker_mode_preserving_pause(worker, str(payload.get("mode", "")))
+                    if worker.mode == "live":
+                        self._ensure_order_feed_started()
+                elif command in {"start", "resume", "stop", "pause"}:
+                    if command in {"start", "resume"}:
+                        if not worker.settings.ma_crossover_enabled:
+                            raise ValueError("Supertrend strategy is disabled in configuration")
+                        self._clear_restart_pause(worker)
+                    worker.manual_paused = command in {"stop", "pause"}
+                    if command in {"start", "resume"} and worker.position is None:
+                        worker.set_phase("MONITORING", "Resumed; waiting for entry conditions")
+                    worker.save_day()
+                elif command == "enter" and action == "nifty_st_arm_control":
+                    return worker.dashboard_enter(payload.get("side"), datetime.now(IST))
+                elif command == "exit":
+                    if worker.position is None:
+                        return {"ok": False, "status_code": 409, "error": "No open position"}
+                    worker.close("Dashboard Emergency Exit", worker.position.last_price or worker.position.entry_price)
+                    return {"ok": worker.position is None, "message": "Supertrend position exit requested"}
+                elif command == "modify_position":
+                    if "partial_exit_lots" in payload and isinstance(worker, IndexConsensusWorker):
+                        return worker.configure_partial_exit(payload["partial_exit_lots"], payload.get("partial_exit_price"), payload.get("partial_exit_rule"))
+                    if payload.get("retrace_points") is not None:
+                        return worker.modify_retrace_points(payload.get("retrace_points"), payload.get("retrace_percent", 0))
+                    return worker.modify_position(payload.get("target_price"), payload.get("stop_price"))
+                elif command in {"trail", "position_trailing"}:
+                    return worker.configure_trailing(payload.get("mode"), payload.get("lots", 1))
+                elif command == "trade_controls":
+                    return worker.update_trade_controls(payload.get("settings") or {
+                        k: v for k, v in payload.items() if k not in {"strategy", "action"}})
+                elif command == "settings":
+                    return worker.update_runtime_settings(payload.get("settings") or {
+                        k: v for k, v in payload.items() if k not in {"strategy", "action"}})
+                else:
+                    return {"ok": False, "status_code": 404, "error": "Unknown Supertrend action"}
+                return {"ok": True, "message": f"{worker.strategy_name}: {command} saved"}
+            except (ValueError, TypeError, KeyError) as exc:
+                return {"ok": False, "status_code": 422, "error": str(exc)}
         if action == "sensex_control":
             key = str(payload.get("strategy", "")).lower()
             command = str(payload.get("action", "")).lower()
             workers = {
                 "s1": self.sensex_existing_worker,
-                "s2": self.sensex_vwma_worker,
                 "s3": self.sensex_ma_worker,
+                "s7": self.sensex_index_consensus_worker,
             }
             worker = workers.get(key)
             if worker is None:
                 return {"ok": False, "status_code": 404, "error": "Unknown Sensex strategy"}
             try:
                 if command == "mode":
-                    worker.set_mode(str(payload.get("mode", "")))
+                    self._set_worker_mode_preserving_pause(
+                        worker, str(payload.get("mode", "")))
                     if worker.mode == "live":
                         self._ensure_order_feed_started()
                     return {"ok": True, "message": f"Sensex {key.upper()} set to {worker.mode.upper()}"}
                 if command in {"pause", "resume"}:
+                    if command == "resume":
+                        self._clear_restart_pause(worker)
                     worker.manual_paused = command == "pause"
                     if key == "s2":
                         worker.strategy.manual_paused = worker.manual_paused
@@ -729,8 +1783,12 @@ class TradingBot:
                         raise ValueError("Unsupported trailing mode for this strategy")
                     return getattr(worker, method)()
                 if command == "partial_exit":
-                    return worker.partial_close(int(payload.get("lots", 1)))
+                    return {"ok": False, "status_code": 410, "error": "Partial exits are disabled"}
                 if command == "modify_position":
+                    if "partial_exit_lots" in payload and isinstance(worker, IndexConsensusWorker):
+                        return worker.configure_partial_exit(payload["partial_exit_lots"], payload.get("partial_exit_price"), payload.get("partial_exit_rule"))
+                    if payload.get("retrace_points") is not None:
+                        return worker.modify_retrace_points(payload.get("retrace_points"), payload.get("retrace_percent", 0))
                     return worker.modify_position(payload.get("target_price"), payload.get("stop_price"))
                 if command == "unlock":
                     if key == "s1":
@@ -750,7 +1808,8 @@ class TradingBot:
                 return {"ok": False, "status_code": 422, "error": str(exc)}
             return {"ok": False, "status_code": 404, "error": "Unknown Sensex action"}
         if action == "position_trailing":
-            workers = {"existing": self.existing_worker, "vwma": self.vwma_worker, "ma-crossover": self.ma_worker}
+            workers = {"existing": self.existing_worker, "vwma": self.vwma_worker, "ma-crossover": self.ma_worker,
+                       "supertrend": self.supertrend_worker}
             worker = workers.get(payload.get("strategy"))
             if worker is None:
                 return {"ok": False, "status_code": 404, "error": "Unknown strategy"}
@@ -760,7 +1819,8 @@ class TradingBot:
                 return {"ok": False, "status_code": 422, "error": str(exc)}
         if action == "trade_controls":
             workers = {"existing": self.existing_worker, "vwma": self.vwma_worker,
-                       "ma-crossover": self.ma_worker}
+                       "ma-crossover": self.ma_worker,
+                       "supertrend": self.supertrend_worker}
             worker = workers.get(payload.get("strategy"))
             if worker is None:
                 return {"ok": False, "status_code": 404, "error": "Unknown strategy"}
@@ -770,6 +1830,12 @@ class TradingBot:
                 return {"ok": False, "status_code": 422, "error": str(exc)}
         if action == "update_access_token":
             return self._update_access_token(str(payload.get("access_token", "")))
+        if action == "emergency_halt":
+            return self._emergency_halt()
+        if action == "resume_monitoring":
+            return self._resume_monitoring()
+        if action == "clear_bot_state":
+            return self._clear_bot_state(str(payload.get("confirmation", "")))
         if action == "reset_dhan_connections":
             return self._reset_dhan_connections()
         if action == "restart_service":
@@ -831,6 +1897,34 @@ class TradingBot:
             self._enforce_pnl_locks()
             return {"ok": True, "message": "Position P/L lock updated"}
 
+        if action == "position_pnl_target":
+            strategy_id = str(payload.get("strategy_id", ""))
+            worker = next((item for item in self._all_workers()
+                           if item.strategy_id == strategy_id), None)
+            if worker is None or worker.position is None:
+                return {"ok": False, "status_code": 409,
+                        "error": "That strategy has no open position"}
+            raw = payload.get("threshold")
+            if raw in (None, "", 0, 0.0):
+                worker.position.exit_plan.pop("pnl_target_rupees", None)
+                worker.position.exit_plan.pop("pnl_target_triggered", None)
+            else:
+                try:
+                    threshold = float(raw)
+                except (TypeError, ValueError):
+                    return {"ok": False, "status_code": 422,
+                            "error": "Profit P/L exit must be a positive number or blank"}
+                if not math.isfinite(threshold) or threshold <= 0:
+                    return {"ok": False, "status_code": 422,
+                            "error": "Profit P/L exit must be finite and positive"}
+                worker.position.exit_plan["pnl_target_rupees"] = threshold
+                worker.position.exit_plan["pnl_target_triggered"] = False
+            self._save_worker_state(worker)
+            self._enforce_pnl_locks()
+            return {"ok": True, "message": "Position profit P/L exit updated",
+                    "threshold": worker.position.exit_plan.get("pnl_target_rupees")
+                    if worker.position else threshold}
+
         # Legacy control compatibility (applies to Existing Strategy)
         if action == "pause":
             self.existing_worker.manual_paused = True
@@ -838,6 +1932,7 @@ class TradingBot:
             self.store.event("WARNING", "ENTRIES_PAUSED_FROM_DASHBOARD", strategy_id=self.existing_worker.strategy_id)
             return {"ok": True, "message": "Existing strategy entries paused"}
         if action == "resume":
+            self._clear_restart_pause(self.existing_worker)
             self.existing_worker.manual_paused = False
             self.existing_worker.persist_runtime()
             self.store.event("INFO", "ENTRIES_RESUMED_FROM_DASHBOARD", strategy_id=self.existing_worker.strategy_id)
@@ -870,7 +1965,8 @@ class TradingBot:
             if not mode:
                 return {"ok": False, "status_code": 400, "error": "mode is required"}
             try:
-                self.existing_worker.set_mode(mode)
+                self._set_worker_mode_preserving_pause(
+                    self.existing_worker, mode)
                 if str(mode).lower() == "live":
                     self._ensure_order_feed_started()
                 self.store.event("INFO", "STRATEGY_MODE_CHANGED",
@@ -881,6 +1977,7 @@ class TradingBot:
 
         # Strategy-Specific Controls
         if action == "existing_start":
+            self._clear_restart_pause(self.existing_worker)
             self.existing_worker.manual_paused = False
             self.existing_worker.persist_runtime()
             return {"ok": True, "message": "Existing strategy started"}
@@ -898,8 +1995,7 @@ class TradingBot:
                 return {"ok": False, "status_code": 502, "error": "Strategy 1 exit was not confirmed"}
             return {"ok": True, "message": "Existing strategy exited"}
         if action == "existing_partial_exit":
-            lots = int(payload.get("lots", 1))
-            return self.existing_worker.partial_close(lots)
+            return {"ok": False, "status_code": 410, "error": "Partial exits are disabled"}
         if action == "existing_trail_cost":
             return self.existing_worker.enable_cost_trailing()
         if action == "existing_trail_vwap":
@@ -907,6 +2003,8 @@ class TradingBot:
         if action == "existing_trail_supertrend":
             return self.existing_worker.enable_supertrend_trailing(payload.get("lots", 1))
         if action == "existing_modify_position":
+            if payload.get("retrace_points") is not None:
+                return self.existing_worker.modify_retrace_points(payload.get("retrace_points"), payload.get("retrace_percent", 0))
             return self.existing_worker.modify_position(payload.get("target_price"), payload.get("stop_price"))
         if action == "existing_unlock":
             self.existing_worker.unlock()
@@ -915,6 +2013,7 @@ class TradingBot:
         if action == "vwma_start":
             if not self.settings.vwma_enabled:
                 return {"ok": False, "status_code": 400, "error": "VWMA strategy is disabled in config"}
+            self._clear_restart_pause(self.vwma_worker)
             self.vwma_worker.manual_paused = False
             self.vwma_worker.strategy.manual_paused = False
             self.vwma_worker.persist_runtime()
@@ -934,8 +2033,7 @@ class TradingBot:
                 return {"ok": False, "status_code": 502, "error": "VWMA strategy exit was not confirmed"}
             return {"ok": True, "message": "VWMA strategy exited"}
         if action == "vwma_partial_exit":
-            lots = int(payload.get("lots", 1))
-            return self.vwma_worker.partial_close(lots)
+            return {"ok": False, "status_code": 410, "error": "Partial exits are disabled"}
         if action == "vwma_trail_cost":
             return self.vwma_worker.enable_cost_trailing()
         if action == "vwma_trail_1m_vwma":
@@ -945,6 +2043,8 @@ class TradingBot:
         if action == "vwma_trail_supertrend":
             return self.vwma_worker.enable_supertrend_trailing(payload.get("lots", 1))
         if action == "vwma_modify_position":
+            if payload.get("retrace_points") is not None:
+                return self.vwma_worker.modify_retrace_points(payload.get("retrace_points"), payload.get("retrace_percent", 0))
             return self.vwma_worker.modify_position(payload.get("target_price"), payload.get("stop_price"))
         if action == "vwma_unlock":
             self.vwma_worker.unlock_day()
@@ -954,7 +2054,8 @@ class TradingBot:
             if not mode:
                 return {"ok": False, "status_code": 400, "error": "mode is required"}
             try:
-                self.vwma_worker.set_mode(mode)
+                self._set_worker_mode_preserving_pause(
+                    self.vwma_worker, mode)
                 if str(mode).lower() == "live":
                     self._ensure_order_feed_started()
                 self.store.event("INFO", "STRATEGY_MODE_CHANGED",
@@ -975,6 +2076,7 @@ class TradingBot:
         if action == "ma_start":
             if not self.settings.ma_crossover_enabled:
                 return {"ok": False, "status_code": 400, "error": "Nifty MA crossover strategy is disabled in config"}
+            self._clear_restart_pause(self.ma_worker)
             self.ma_worker.manual_paused = False
             self.ma_worker.save_day()
             return {"ok": True, "message": "Nifty MA crossover strategy started"}
@@ -988,9 +2090,10 @@ class TradingBot:
             self.ma_worker.close("Dashboard Emergency Exit", pos.last_price or pos.entry_price)
             return {"ok": self.ma_worker.position is None, "message": "Nifty MA crossover strategy exited"}
         if action == "ma_partial_exit":
-            lots = int(payload.get("lots", 1))
-            return self.ma_worker.partial_close(lots)
+            return {"ok": False, "status_code": 410, "error": "Partial exits are disabled"}
         if action == "ma_modify_position":
+            if payload.get("retrace_points") is not None:
+                return self.ma_worker.modify_retrace_points(payload.get("retrace_points"), payload.get("retrace_percent", 0))
             return self.ma_worker.modify_position(payload.get("target_price"), payload.get("stop_price"))
         if action == "ma_trail_cost":
             return self.ma_worker.enable_cost_trailing()
@@ -1004,7 +2107,8 @@ class TradingBot:
             return self.ma_worker.enable_supertrend_trailing(payload.get("lots", 1))
         if action == "ma_set_mode":
             try:
-                self.ma_worker.set_mode(str(payload.get("mode", "")))
+                self._set_worker_mode_preserving_pause(
+                    self.ma_worker, str(payload.get("mode", "")))
                 if self.ma_worker.mode == "live": self._ensure_order_feed_started()
                 return {"ok": True, "message": f"Nifty MA crossover strategy set to {self.ma_worker.mode.upper()}"}
             except ValueError as exc: return {"ok": False, "status_code": 400, "error": str(exc)}
@@ -1059,47 +2163,88 @@ class TradingBot:
                     **values}
 
         if action == "emergency_exit_all":
-            for worker in self.sensex_workers:
-                worker.manual_paused = True
-                if worker is self.sensex_vwma_worker:
-                    worker.strategy.manual_paused = True
-                if worker in (self.sensex_existing_worker, self.sensex_vwma_worker):
-                    worker.persist_runtime()
-                else:
-                    worker.save_day()
-                pos = worker.position
-                if pos is not None:
-                    price = pos.last_price or pos.entry_price
-                    if worker is self.sensex_existing_worker:
-                        worker.close("Global Emergency Exit", price, datetime.now(IST))
+            # Close open positions only.  Pause/resume state is deliberately
+            # preserved; use Exit & Reset when entries must also be paused.
+            exited: list[str] = []
+            failures: list[str] = []
+            s1_workers = (self.existing_worker, self.sensex_existing_worker)
+            for worker in self._all_workers():
+                position = worker.position
+                if position is None:
+                    continue
+                try:
+                    price = position.last_price or position.entry_price
+                    if worker in s1_workers:
+                        worker.close("Exit All Positions", price, datetime.now(IST))
                     else:
-                        worker.close("Global Emergency Exit", price)
-            self.ma_worker.manual_paused = True
-            self.ma_worker.save_day()
-            self.existing_worker.manual_paused = True
-            self.vwma_worker.manual_paused = True
-            self.vwma_worker.strategy.manual_paused = True
-            self.existing_worker.persist_runtime()
-            self.vwma_worker.persist_runtime()
-            if self.existing_worker.position is not None:
-                pos = self.existing_worker.position
-                price = pos.last_price or pos.entry_price
-                self.existing_worker.close("Global Emergency Exit", price, datetime.now(IST))
-            if self.vwma_worker.position is not None:
-                pos = self.vwma_worker.position
-                price = pos.last_price or pos.entry_price
-                self.vwma_worker.close("Global Emergency Exit", price)
-            if self.ma_worker.position is not None:
-                pos = self.ma_worker.position
-                self.ma_worker.close("Global Emergency Exit", pos.last_price or pos.entry_price)
-            self.store.event("CRITICAL", "GLOBAL_EMERGENCY_EXIT_ALL", strategy_id="GLOBAL")
-            if (self.existing_worker.position is not None
-                    or self.vwma_worker.position is not None
-                    or self.ma_worker.position is not None
-                    or any(worker.position is not None for worker in self.sensex_workers)):
+                        worker.close("Exit All Positions", price)
+                    if worker.position is None:
+                        exited.append(worker.strategy_id)
+                    else:
+                        failures.append(f"{worker.strategy_id}: position remains open")
+                except Exception as exc:
+                    failures.append(f"{worker.strategy_id}: {exc}")
+            self.store.event("WARNING" if failures else "INFO", "EXIT_ALL_POSITIONS",
+                             strategy_id="GLOBAL", exited=exited, failures=failures)
+            if failures:
                 return {"ok": False, "status_code": 502,
-                        "error": "one or more exits failed; inspect the broker and protective orders"}
-            return {"ok": True, "message": "All positions exited and all strategies paused"}
+                        "error": "one or more exits failed; inspect broker/protective orders: "
+                                 + "; ".join(failures), "exited": exited}
+            return {"ok": True, "exited": exited,
+                    "message": "All open positions exited; strategy states were not changed"}
+
+        if action == "exit_paper_positions":
+            exited: list[str] = []
+            failures: list[str] = []
+            requested_strategy = str(payload.get("strategy_id", "")).strip()
+            all_workers = self._all_workers()
+            if requested_strategy:
+                paper_workers = tuple(
+                    worker for worker in all_workers
+                    if worker.strategy_id == requested_strategy)
+                if not paper_workers:
+                    return {"ok": False, "status_code": 404,
+                            "error": "Unknown strategy"}
+            else:
+                paper_workers = all_workers
+            for worker in paper_workers:
+                # This mode check is the safety boundary: a dashboard request
+                # can never close a live broker position through this command.
+                if worker.mode != "paper" or worker.position is None:
+                    continue
+                position = worker.position
+                price = position.last_price or position.entry_price
+                try:
+                    if worker in (self.existing_worker, self.sensex_existing_worker):
+                        worker.close("Dashboard Paper Exit", price, datetime.now(IST))
+                    else:
+                        worker.close("Dashboard Paper Exit", price)
+                except Exception as exc:
+                    failures.append(f"{worker.strategy_id}: {exc}")
+                    continue
+                if worker.position is None:
+                    exited.append(worker.strategy_id)
+                else:
+                    failures.append(f"{worker.strategy_id}: position remains open")
+
+            self.store.event(
+                "WARNING" if failures else "INFO",
+                "DASHBOARD_PAPER_EXIT",
+                strategy_id="GLOBAL",
+                exited=exited,
+                failures=failures,
+            )
+            if failures:
+                return {"ok": False, "status_code": 502,
+                        "error": "one or more paper exits failed; " + "; ".join(failures),
+                        "exited": exited}
+            if requested_strategy and not exited:
+                return {"ok": False, "status_code": 409,
+                        "error": "That strategy has no open paper position",
+                        "exited": []}
+            return {"ok": True,
+                    "message": f"Exited {len(exited)} paper position(s)",
+                    "exited": exited}
 
         if action == "global_lock":
             return {"ok": False, "status_code": 410,
@@ -1108,30 +2253,49 @@ class TradingBot:
         return {"ok": False, "status_code": 404, "error": f"unknown control action: {action}"}
 
     def _timer(self, now: datetime) -> None:
+        if self.operational_halted:
+            self._enforce_restart_pause_flags()
+            return
         if self.trading_date != now.date():
             self.trading_date = now.date()
             self.builder = MinuteCandleBuilder()
             self.three_minute_aggregator = ThreeMinuteCandleAggregator()
             self.existing_worker.reset_day(now.date())
-            self.vwma_worker.reset_day(now.date())
             self.ma_worker.reset_day(now.date())
+            self.index_consensus_worker.reset_day(now.date())
+            self.nifty_st_arm_worker.reset_day(now.date())
             for worker in self.sensex_workers:
                 worker.reset_day(now.date())
+            self.deployments.reset_day(now.date())
+            if getattr(self, "_startup_pause_pending", False):
+                self._pause_all_after_restart()
+                self._startup_pause_pending = False
             self.prepared = False
             self.feed_safe = False
             self.needs_backfill = False
             self.latest_prices.clear()
+            self._completed_candle_cache.clear()
             self.tick_directions.clear()
+            self.quick_scalp_prewarmed_date = None
             self.global_pnl_lock_triggered = False
             self._persist_global_policy()
 
+        manual = getattr(self, 'manual_positions', None)
+        if manual is not None and getattr(self, 'credentials_ready', False):
+            manual.refresh()
         self._enforce_pnl_locks()
+        if self._enforce_closed_profit_halt():
+            return
+        self._enforce_restart_pause_flags()
 
         # Flush 1-minute builder candles
         for candle in self.builder.flush(now):
             self._on_completed_candle(candle)
 
         trading_window = (now.weekday() < 5 and MARKET_OPEN <= now.time() <= MARKET_CLOSED)
+        if trading_window and self.prepared:
+            self._market_data_watchdog(now)
+            self._prune_subscriptions()
         if (trading_window and self.market_feed.connected
                 and self.market_feed.last_message_at > 0
                 and time_module.monotonic() - self.market_feed.last_message_at
@@ -1145,15 +2309,34 @@ class TradingBot:
 
         if now.weekday() >= 5:
             self.existing_worker.set_phase("MARKET_CLOSED", "weekend")
-            self.vwma_worker.set_phase("MARKET_CLOSED", "weekend")
+            self.ma_worker.set_phase("MARKET_CLOSED", "weekend")
+            self.index_consensus_worker.set_phase("MARKET_CLOSED", "weekend")
+            self.nifty_st_arm_worker.set_phase("MARKET_CLOSED", "weekend")
             for worker in self.sensex_workers:
                 worker.set_phase("MARKET_CLOSED", "weekend")
+            self.deployments.set_phase_all("MARKET_CLOSED", "weekend")
             return
 
         # Prepare strategies after 09:15
+        if (self.credentials_ready and QUICK_SCALP_PREWARM_AT <= now.time() < PREPARE_AT
+                and self.quick_scalp_prewarmed_date != now.date()
+                and time_module.monotonic() - self.last_quick_scalp_prewarm_attempt >= 2):
+            self.last_quick_scalp_prewarm_attempt = time_module.monotonic()
+            try:
+                for worker in (self.existing_worker, self.sensex_existing_worker):
+                    spot_price = self.latest_prices.get(worker.spot.security_id)
+                    instruments = worker.prewarm_session(
+                        now, self.rest, float(spot_price or 0))
+                    self._on_new_instruments(instruments)
+                self.quick_scalp_prewarmed_date = now.date()
+                self.store.event('INFO', 'QUICK_SCALP_PREWARMED', strategy_id='GLOBAL')
+            except (DhanApiError, ValueError) as exc:
+                self.store.event('WARNING', 'QUICK_SCALP_PREWARM_RETRY',
+                                 error=str(exc), strategy_id='GLOBAL')
+
         if not self.prepared and now.time() >= PREPARE_AT and now.time() < MARKET_CLOSED:
             if not self.credentials_ready:
-                for worker in (self.existing_worker, self.vwma_worker, self.ma_worker, *self.sensex_workers):
+                for worker in self._all_workers():
                     if worker.phase != "CREDENTIALS_REQUIRED":
                         worker.set_phase("CREDENTIALS_REQUIRED", "waiting for valid Dhan token")
                 return
@@ -1168,59 +2351,191 @@ class TradingBot:
         # Backfill candles if needed
         if (self.prepared and self.needs_backfill and self.market_feed.connected
                 and (self.entry_resume_at is None or now >= self.entry_resume_at)):
-            try:
-                self._backfill(now)
-            except (DhanApiError, BrokerError) as exc:
-                self.feed_safe = False
-                self.existing_worker.set_phase("BACKFILL_RETRY", str(exc))
+            self._try_backfill(now)
+
+        if self.prepared and self.feed_safe and not self.needs_backfill:
+            for worker in (self.index_consensus_worker, self.nifty_st_arm_worker,
+                           self.sensex_index_consensus_worker):
+                worker.scheduled_finalized_evaluation(now, self.check_can_enter)
+            self.deployments.scheduled_evaluation(now)
+            self.deployments.maintain(now)
 
         # Reconcile open positions
-        if self.prepared and any(w.mode == "live" for w in (self.existing_worker, self.vwma_worker, self.ma_worker, *self.sensex_workers)):
+        if self.prepared and any(w.mode == "live" for w in self._all_workers()):
             self._reconcile_positions()
 
-        # Check square-off / mandatory exit times
-        if self.prepared:
-            ma_pos = self.ma_worker.position
-            if ma_pos is not None and now.time() >= self.settings.ma_crossover_mandatory_exit_time:
-                self.ma_worker.close("Mandatory Session Exit", ma_pos.last_price or ma_pos.entry_price)
-            # Existing square off
-            exg_pos = self.existing_worker.position
-            if exg_pos is not None and now.time() >= self.settings.square_off:
-                price = exg_pos.last_price or exg_pos.entry_price
-                self.existing_worker.close("15:15 Universal Exit", price, now)
+        # Session times stop new entries but no longer force-close positions at
+        # 15:15. Targets, stops, retrace and configured signal exits remain live.
+        # VWMA's separate 15:10 policy remains in its strategy implementation.
 
-            # VWMA mandatory exit
-            vwm_pos = self.vwma_worker.position
-            if vwm_pos is not None and now.time() >= self.settings.vwma_mandatory_exit_time:
-                price = vwm_pos.last_price or vwm_pos.entry_price
-                self.vwma_worker.close("15:10 Mandatory Exit", price)
-            for worker in self.sensex_workers:
-                pos = worker.position
-                if pos is None:
-                    continue
-                exit_at = (worker.settings.square_off if worker is self.sensex_existing_worker
-                           else worker.settings.vwma_mandatory_exit_time if worker is self.sensex_vwma_worker
-                           else worker.settings.ma_crossover_mandatory_exit_time)
-                if now.time() >= exit_at:
-                    if worker is self.sensex_existing_worker:
-                        worker.close("Mandatory Session Exit", pos.last_price or pos.entry_price, now)
-                    else:
-                        worker.close("Mandatory Session Exit", pos.last_price or pos.entry_price)
+    def _required_market_instruments(self) -> dict[str, tuple[set[str], set[str], Instrument]]:
+        required: dict[str, tuple[set[str], set[str], Instrument]] = {}
+        for worker in self._all_workers():
+            active = (getattr(worker, 'position', None) is not None or
+                      (getattr(worker, 'mode', 'paper') == 'live'
+                       and getattr(worker, 'manual_paused', True) is False))
+            if not active:
+                continue
+            candidates = []
+            spot = getattr(worker, 'spot', None) or getattr(worker, 'nifty', None)
+            if spot:
+                candidates.append(('INDEX', spot))
+            contracts = getattr(worker, 'contracts', {}) or {}
+            for side in ('CALL', 'PUT'):
+                instrument = (contracts.get(side) if contracts else None) or getattr(
+                    worker, 'call' if side == 'CALL' else 'put', None)
+                if instrument:
+                    candidates.append((side, instrument))
+            for role, instrument in candidates:
+                strategy_ids, roles, _ = required.setdefault(
+                    instrument.security_id, (set(), set(), instrument))
+                strategy_ids.add(worker.strategy_id)
+                roles.add(role)
+        return required
+
+    def _strategy_data_degraded(self, strategy_id: str) -> bool:
+        """Block only the strategy whose own required feed is degraded."""
+        instruments = getattr(self, '_data_health', {}).get('instruments', {})
+        return any(
+            item.get('state') == 'DEGRADED'
+            and strategy_id in item.get('strategy_ids', ())
+            for item in instruments.values())
+
+    def _market_data_watchdog(self, now: datetime) -> None:
+        monotonic = time_module.monotonic()
+        if monotonic - self._last_data_health_check < 1:
+            return
+        self._last_data_health_check = monotonic
+        required = self._required_market_instruments()
+        items, stale, resubscribe = {}, [], []
+        startup_grace = monotonic - self._data_health_started_at < 30
+        for security_id, (strategy_ids, roles, instrument) in required.items():
+            last = self.market_feed.last_tick_at.get(security_id)
+            age = max(0.0, monotonic-last) if last is not None else None
+            state = (('WAITING' if startup_grace else 'DEGRADED') if age is None
+                     else 'FRESH' if age <= 5
+                     else 'LATE' if age <= 10 else 'STALE' if age <= 30 else 'DEGRADED')
+            items[security_id] = {
+                'label': ', '.join(sorted(strategy_ids)) + ':' + '/'.join(sorted(roles)),
+                'strategy_ids': sorted(strategy_ids), 'roles': sorted(roles),
+                'symbol': instrument.symbol,
+                'age_seconds': round(age, 1) if age is not None else None,
+                'last_tick': (self.market_feed.last_tick_timestamp[security_id].isoformat()
+                              if security_id in self.market_feed.last_tick_timestamp else None),
+                'state': state,
+            }
+            if (age is None and not startup_grace) or (age is not None and age > 30):
+                stale.append((instrument, age))
+            if age is not None and age > 10:
+                last_retry = self._last_instrument_resubscribe.get(security_id, 0)
+                if monotonic-last_retry >= 20:
+                    self._last_instrument_resubscribe[security_id] = monotonic
+                    resubscribe.append(instrument)
+        if resubscribe and self.market_feed.resubscribe(resubscribe):
+            self._data_health_counters['resubscriptions'] += 1
+            self.store.event('WARNING', 'MARKET_INSTRUMENTS_RESUBSCRIBED',
+                             strategy_id='GLOBAL',
+                             security_ids=[item.security_id for item in resubscribe])
+        degraded = bool(stale)
+        previous = self.data_degraded
+        self.data_degraded = degraded
+        if degraded and not previous:
+            self._data_health_counters['stale_incidents'] += 1
+            self.store.event('WARNING', 'MARKET_DATA_DEGRADED', strategy_id='GLOBAL',
+                             instruments=[item.security_id for item, _ in stale])
+        elif previous and not degraded:
+            self._data_health_counters['recoveries'] += 1
+            self.store.event('INFO', 'MARKET_DATA_RECOVERED', strategy_id='GLOBAL')
+        core_stale = any(item.instrument_type == 'INDEX' for item, _ in stale)
+        if (degraded and core_stale and monotonic-self.last_stale_reconnect > 60):
+            self.last_stale_reconnect = monotonic
+            self._data_health_counters['reconnects'] += 1
+            self.market_feed.force_reconnect()
+        self._data_health = {
+            'state': 'DEGRADED' if degraded else 'HEALTHY',
+            'checked_at': now.isoformat(), 'instruments': items,
+            'counters': dict(self._data_health_counters),
+        }
+
+    def _prune_subscriptions(self):
+        if not self.prepared:
+            return
+        now = time_module.monotonic()
+        if now - getattr(self, '_last_subscription_prune', 0) < 10:
+            return
+        self._last_subscription_prune = now
+        wanted = {}
+        def keep(instrument):
+            if instrument is not None:
+                wanted[instrument.security_id] = instrument
+        for worker in self._all_workers():
+            for name in ('spot', 'nifty', 'call', 'put'):
+                keep(getattr(worker, name, None))
+            for instrument in getattr(worker, 'contracts', {}).values():
+                keep(instrument)
+            for instrument in getattr(worker, 'indices', {}).values():
+                keep(instrument)
+            position = worker.position
+            if position:
+                keep(self._subscribed_instruments.get(position.security_id))
+        manual = getattr(self, 'manual_positions', None)
+        if manual is not None:
+            for record in list(manual.records.values()):
+                keep(manual._instrument(record))
+            for order in list(getattr(manual, 'active_orders', [])):
+                keep(self._subscribed_instruments.get(str(order.get('securityId'))))
+        for order in list(getattr(self.live_broker, '_order_updates', {}).values()):
+            if str(order.get('orderStatus', '')).upper() in OPEN_ORDER_STATUSES:
+                keep(self._subscribed_instruments.get(str(order.get('securityId'))))
+        unused = getattr(self, '_unused_subscriptions', {})
+        for key, instrument in self._subscribed_instruments.items():
+            if key in wanted:
+                unused.pop(key, None)
+            elif now - unused.setdefault(key, now) < 30:
+                keep(instrument)
+        self._unused_subscriptions = unused
+        removed = set(self._subscribed_instruments) - set(wanted)
+        if not removed:
+            return
+        self.market_feed.replace_instruments(wanted.values())
+        self._subscribed_instruments = wanted
+        for worker in self._all_workers():
+            for mapping_name in ('candles', '_quotes'):
+                mapping = getattr(worker, mapping_name, {})
+                for key in removed:
+                    mapping.pop(key, None)
+        for key in removed:
+            self.latest_prices.pop(key, None)
+            self._completed_candle_cache.pop(key, None)
+            unused.pop(key, None)
+        service = getattr(self.rest, '_history_service', None)
+        if service is not None:
+            service.retain(wanted.values())
+        self.store.event('INFO', 'UNUSED_SUBSCRIPTIONS_REMOVED', count=len(removed))
 
     def _prepare_all(self, now: datetime) -> None:
-        exg_contracts = self.existing_worker.prepare(now, self.rest, self.started_at)
-        vwm_contracts = self.vwma_worker.prepare(now, self.rest, self.started_at)
+        exg_contracts = self.existing_worker.prepare(
+            now, self.rest, self.started_at, self._completed_candle_cache)
+        self._on_new_instruments(exg_contracts)
+        sensex_existing_contracts = self.sensex_existing_worker.prepare(
+            now, self.rest, self.started_at, self._completed_candle_cache)
+        self._on_new_instruments(sensex_existing_contracts)
         ma_contracts = self.ma_worker.prepare(now, self.rest, self.started_at)
+        consensus_contracts = self.index_consensus_worker.prepare(now, self.rest, self.started_at)
+        st_arm_contracts = (self.nifty_st_arm_worker.prepare(now, self.rest, self.started_at)
+                            if self._st_arm_active else [])
         sensex_contracts = [
             worker.prepare(now, self.rest, self.started_at)
             for worker in self.sensex_workers
+            if worker is not self.sensex_existing_worker
+            and (worker is not self.sensex_index_consensus_worker or self._sensex_st_active)
         ]
 
         # The candle builder keys by security ID; reject cross-exchange ID collisions.
         all_instruments: dict[str, Instrument] = {}
         for inst in (self.spot, self.bank_nifty,
-                     self.sensex_existing_worker.spot,
-                     *exg_contracts, *vwm_contracts, *ma_contracts,
+                     self.sensex_existing_worker.spot, *sensex_existing_contracts,
+                     *exg_contracts, *ma_contracts, *consensus_contracts, *st_arm_contracts,
                      *(inst for contracts in sensex_contracts for inst in contracts)):
             previous = all_instruments.get(inst.security_id)
             if previous is not None and previous.exchange_segment != inst.exchange_segment:
@@ -1230,17 +2545,40 @@ class TradingBot:
         self.market_feed.set_instruments(list(all_instruments.values()))
         self._subscribed_instruments = all_instruments
         self.prepared = True
+        self._data_health_started_at = time_module.monotonic()
         self.needs_backfill = True
         self.entry_resume_at = now
-        self.existing_worker.entry_resume_at = self.entry_resume_at
-        self.sensex_existing_worker.entry_resume_at = self.entry_resume_at
         LOG.info("[GLOBAL] All strategies prepared. Subscribed to %d instruments.", len(all_instruments))
 
+    def _try_backfill(self, now: datetime) -> None:
+        monotonic = time_module.monotonic()
+        if monotonic < getattr(self, '_backfill_retry_at', 0):
+            return
+        try:
+            self._backfill(now)
+            self._backfill_error = None
+            self._backfill_retry_at = 0
+        except Exception as exc:
+            # Keep reconciliation and exit maintenance alive while entries wait.
+            self.feed_safe = False
+            self.needs_backfill = True
+            self._backfill_error = f'{type(exc).__name__}: {exc}'
+            self._backfill_retry_at = monotonic + 5
+            self.existing_worker.set_phase('BACKFILL_RETRY', self._backfill_error)
+            self.store.event('ERROR', 'BACKFILL_RETRY', error=self._backfill_error,
+                             strategy_id='GLOBAL')
+
     def _backfill(self, now: datetime) -> None:
+        def history(instrument, start, end):
+            cached = getattr(self.rest, 'cached_intraday', None)
+            if cached is not None:
+                return cached(instrument, start, end, require_current=True)
+            return self.rest.intraday(instrument, start, end)
         current_minute = now.replace(second=0, microsecond=0)
         day_start = datetime.combine(now.date(), MARKET_OPEN, IST)
+        indicator_history_start = day_start - timedelta(days=7)
         # Backfill NIFTY spot for existing worker
-        spot_history = self.rest.intraday(self.spot, day_start, now)
+        spot_history = history(self.spot, day_start, now)
         for candle in spot_history:
             if candle.timestamp < current_minute:
                 self.existing_worker.on_completed_candle(candle, from_rest=True)
@@ -1248,31 +2586,32 @@ class TradingBot:
             last = self.existing_worker.last_completed.get(
                 instrument.security_id, day_start - timedelta(minutes=1))
             start = max(day_start, last)
-            history = self.rest.intraday(instrument, start, now)
-            for candle in history:
+            candles = history(instrument, start, now)
+            for candle in candles:
                 if candle.timestamp >= current_minute or candle.timestamp <= last:
                     continue
                 self.existing_worker.on_completed_candle(candle, from_rest=True)
         sensex_spot = self.sensex_existing_worker.spot
-        for candle in (self.rest.intraday(sensex_spot, day_start, now)
+        for candle in (history(sensex_spot, day_start, now)
                        if self.sensex_existing_worker.settings.existing_strategy_enabled else []):
             if candle.timestamp < current_minute:
                 self.sensex_existing_worker.on_completed_candle(candle, from_rest=True)
         for instrument in self.sensex_existing_worker.contracts.values():
             last = self.sensex_existing_worker.last_completed.get(
                 instrument.security_id, day_start - timedelta(minutes=1))
-            for candle in self.rest.intraday(instrument, max(day_start, last), now):
+            for candle in history(instrument, max(day_start, last), now):
                 if last < candle.timestamp < current_minute:
                     self.sensex_existing_worker.on_completed_candle(candle, from_rest=True)
-        for worker in (self.vwma_worker, self.ma_worker, self.sensex_vwma_worker, self.sensex_ma_worker):
-            if not worker.prepared or not (worker.settings.vwma_enabled if worker in (self.vwma_worker, self.sensex_vwma_worker) else worker.settings.ma_crossover_enabled):
+        for worker in (self.ma_worker, self.sensex_ma_worker, self.index_consensus_worker,
+                       self.nifty_st_arm_worker, self.sensex_index_consensus_worker):
+            if not worker.prepared or not worker.settings.ma_crossover_enabled:
                 continue
             for inst in (worker.nifty, worker.call, worker.put):
                 if inst is None:
                     continue
-                bars = [c for c in self.rest.intraday(inst, day_start, now)
+                bars = [c for c in history(inst, indicator_history_start, now)
                         if c.timestamp < current_minute]
-                if worker in (self.ma_worker, self.sensex_ma_worker):
+                if isinstance(worker, MaCrossoverWorker):
                     worker.candles[inst.security_id] = bars
                     if inst.security_id == worker.nifty.security_id:
                         from .marketdata import aggregate_1m_to_3m
@@ -1281,14 +2620,16 @@ class TradingBot:
                     from .marketdata import aggregate_1m_to_3m
                     worker.strategy.candles_1m[inst.security_id] = bars
                     worker.strategy.candles_3m[inst.security_id] = aggregate_1m_to_3m(bars)
-        if self.vwma_worker.call is not None:
-            bars = self.vwma_worker.strategy.candles_3m.get(self.vwma_worker.call.security_id, [])
-            if bars:
-                self.vwma_worker.strategy._evaluate_3m_setup(bars[-1].timestamp)
-        if self.sensex_vwma_worker.call is not None:
-            bars = self.sensex_vwma_worker.strategy.candles_3m.get(self.sensex_vwma_worker.call.security_id, [])
-            if bars:
-                self.sensex_vwma_worker.strategy._evaluate_3m_setup(bars[-1].timestamp)
+        for worker, active in ((self.index_consensus_worker, True),
+                               (self.nifty_st_arm_worker, self._st_arm_active),
+                               (self.sensex_index_consensus_worker, self._sensex_st_active)):
+            if active:
+                worker.backfill_indices(now, self.rest)
+        manual = getattr(self, 'manual_positions', None)
+        if manual is not None:
+            manual.rewarm()
+        # Deployments re-backfill whenever this changes.
+        self._backfill_generation = getattr(self, '_backfill_generation', 0) + 1
         self.needs_backfill = False
         self.entry_resume_at = current_minute
         self.existing_worker.entry_resume_at = current_minute
@@ -1325,21 +2666,8 @@ class TradingBot:
                 self.store.event("ERROR", "RECONCILE_FAILED", error=str(exc),
                                  strategy_id=self.existing_worker.strategy_id)
 
-        vwm_pos = self.vwma_worker.position
-        if (vwm_pos is not None
-                and self.vwma_worker.mode == "live"
-                and vwm_pos.broker_order_id
-                and now_mono - self.vwma_worker.last_reconcile >= self.settings.reconcile_seconds):
-            self.vwma_worker.last_reconcile = now_mono
-            try:
-                result = self.vwma_worker.broker.reconcile(vwm_pos)
-                if result is not None:
-                    self.vwma_worker.finish_close(result)
-            except Exception as exc:
-                self.store.event("ERROR", "RECONCILE_FAILED", error=str(exc),
-                                 strategy_id=self.vwma_worker.strategy_id)
-
-        for worker in self.sensex_workers:
+        for worker in (self.index_consensus_worker, self.nifty_st_arm_worker,
+                       *self.sensex_workers):
             if (worker.position is None or worker.mode != "live"
                     or now_mono - worker.last_reconcile < self.settings.reconcile_seconds):
                 continue
@@ -1366,69 +2694,90 @@ class TradingBot:
 
     def _on_completed_candle(self, candle: Candle) -> None:
         now = datetime.now(IST)
+        self._completed_candle_cache[candle.security_id] = candle
+        manual = getattr(self, 'manual_positions', None)
+        if manual is not None and self.feed_safe and not self.needs_backfill:
+            manual.on_candle(candle, now)
         # 1. Aggregate 3-Minute Candle & Feed to VWMA first so 3M setup is updated
         three_m = self.three_minute_aggregator.add_1m_candle(candle)
         if three_m is not None:
-            self.vwma_worker.on_completed_candle_3m(three_m)
             self.ma_worker.on_completed_candle_3m(three_m)
-            self.sensex_vwma_worker.on_completed_candle_3m(three_m)
             self.sensex_ma_worker.on_completed_candle_3m(three_m)
 
         # 2. Feed to Existing Strategy
         self.existing_worker.on_completed_candle(candle)
 
-        # 3. Feed to VWMA 1-Minute Strategy
-        self.vwma_worker.on_completed_candle_1m(
-            candle, now, self.check_can_enter,
-            rest=self.rest, on_new_instruments_cb=self._on_new_instruments)
         self.ma_worker.on_completed_candle(candle, now, self.check_can_enter)
+        self.index_consensus_worker.on_completed_candle(candle, now, self.check_can_enter)
+        if self._st_arm_active:
+            self.nifty_st_arm_worker.on_completed_candle(candle, now, self.check_can_enter)
+        if self._sensex_st_active:
+            self.sensex_index_consensus_worker.on_completed_candle(candle, now, self.check_can_enter)
         self.sensex_existing_worker.on_completed_candle(candle)
-        self.sensex_vwma_worker.on_completed_candle_1m(
-            candle, now, self.check_can_enter,
-            rest=self.rest, on_new_instruments_cb=self._on_new_instruments)
         self.sensex_ma_worker.on_completed_candle(candle, now, self.check_can_enter)
+        self.deployments.on_completed_candle(candle, now)
 
     def _handle_tick(self, tick: Tick) -> None:
+        tick_received_ns = time_module.perf_counter_ns()
         previous = self.latest_prices.get(tick.security_id)
         if previous is not None:
             self.tick_directions[tick.security_id] = (
                 1 if tick.price > previous else -1 if tick.price < previous else 0)
         self.latest_prices[tick.security_id] = tick.price
-
         # Ingest tick into 1-minute candle builder
         completed = self.builder.ingest(tick)
         for candle in completed:
             self._on_completed_candle(candle)
 
         if not self.prepared:
+            # Quick Scalp is deliberately prepared and subscribed first. It can
+            # act on the first post-09:16 tick while slower strategies finish
+            # their own REST preparation in the main loop.
+            running = self.builder.running(tick.security_id)
+            for worker in (self.existing_worker, self.sensex_existing_worker):
+                if worker.prepared:
+                    worker.on_tick(
+                        tick, running_candle=running, feed_safe=True,
+                        needs_backfill=False, check_can_enter=self.check_can_enter,
+                        received_ns=tick_received_ns)
             return
 
         # Check dynamic strike switch for strategies on spot ticks
         if tick.security_id == self.spot.security_id:
-            self.vwma_worker.check_dynamic_strike_switch(
-                tick.price, tick.timestamp, self.rest, self._on_new_instruments
-            )
             self.ma_worker.check_dynamic_strike_switch(
                 tick.price, tick.timestamp, self.rest, self._on_new_instruments)
         if tick.security_id == self.sensex_existing_worker.spot.security_id:
-            for worker in (self.sensex_vwma_worker, self.sensex_ma_worker):
-                worker.check_dynamic_strike_switch(
-                    tick.price, tick.timestamp, self.rest, self._on_new_instruments)
+            self.sensex_ma_worker.check_dynamic_strike_switch(
+                tick.price, tick.timestamp, self.rest, self._on_new_instruments)
 
         # Pass tick to Existing Strategy
         running = self.builder.running(tick.security_id)
         self.existing_worker.on_tick(
             tick, running_candle=running, feed_safe=self.feed_safe,
-            needs_backfill=self.needs_backfill, check_can_enter=self.check_can_enter)
+            needs_backfill=self.needs_backfill, check_can_enter=self.check_can_enter,
+            received_ns=tick_received_ns)
         self.ma_worker.on_tick(tick)
+        self.index_consensus_worker.on_tick(tick)
+        if self._st_arm_active:
+            self.nifty_st_arm_worker.on_tick(tick)
+        if self._sensex_st_active:
+            self.sensex_index_consensus_worker.on_tick(tick)
         self.sensex_existing_worker.on_tick(
             tick, running_candle=running, feed_safe=self.feed_safe,
-            needs_backfill=self.needs_backfill, check_can_enter=self.check_can_enter)
-        self.sensex_vwma_worker.on_tick(tick)
+            needs_backfill=self.needs_backfill, check_can_enter=self.check_can_enter,
+            received_ns=tick_received_ns)
         self.sensex_ma_worker.on_tick(tick)
+        self.deployments.on_tick(tick, running, tick_received_ns)
 
-        # Pass tick to VWMA Strategy
-        self.vwma_worker.on_tick(tick)
+        # Manual-position bookkeeping may perform exit work. Keep it behind the
+        # latency-sensitive Quick Scalp evaluation for the same market tick.
+        manual = getattr(self, 'manual_positions', None)
+        if manual is not None:
+            manual.on_tick(
+                tick,
+                allow_exits=self.feed_safe and not self.needs_backfill,
+            )
+
 
     def _status_recent_with_ltp(self, today_date: date) -> dict[str, Any]:
         recent = self.store.status(trading_date=today_date)
@@ -1441,20 +2790,76 @@ class TradingBot:
                 tr["ltp"] = tr.get("exit_price") or self.latest_prices.get(sec_id)
         return recent
 
+    def _token_expiry_iso(self) -> str | None:
+        validity = getattr(self, "_token_validity", None)
+        if not validity:
+            return None
+        cached = getattr(self, "_token_expiry_cache", None)
+        if cached and cached[0] == validity:
+            return cached[1]
+        parsed = self._parse_token_expiry(validity)
+        self._token_expiry_cache = (validity, parsed)
+        return parsed
+
+    @staticmethod
+    def _parse_token_expiry(validity) -> str | None:
+        for pattern in ("%d/%m/%Y %H:%M", "%d/%m/%Y %H:%M:%S"):
+            try:
+                return datetime.strptime(str(validity), pattern).replace(tzinfo=IST).isoformat()
+            except ValueError:
+                pass
+        try:
+            expiry = datetime.fromisoformat(str(validity).replace("Z", "+00:00"))
+            return (expiry if expiry.tzinfo else expiry.replace(tzinfo=IST)).isoformat()
+        except ValueError:
+            return None
+
     def status(self) -> dict[str, Any]:
+        if getattr(self, '_snapshot_only', False):
+            snapshot = getattr(self, '_published_status', None)
+            return deepcopy(snapshot) if snapshot is not None else {
+                'ok': True, 'phase': 'INITIALIZING', 'message': 'Preparing status',
+                'timestamp': datetime.now(IST).isoformat(),
+                'operational_halted': self.operational_halted,
+                'feed_safe_for_entries': False}
+        return self._build_status()
+
+    def _build_status(self) -> dict[str, Any]:
+        self._enforce_restart_pause_flags()
         exg_status = self.existing_worker.status(self.latest_prices)
-        vwm_status = self.vwma_worker.status(self.latest_prices)
         ma_worker = getattr(self, "ma_worker", None)
         ma_status = ma_worker.status(self.latest_prices) if ma_worker is not None else {"enabled": False, "phase": "DISABLED"}
+        consensus_worker = getattr(self, "index_consensus_worker", None)
+        consensus_status = consensus_worker.status(self.latest_prices) if consensus_worker else {}
+        if consensus_worker and not consensus_worker.position and not consensus_worker.manual_paused:
+            if not self.feed_safe or self.needs_backfill:
+                consensus_status['conditions']['blocking_reason'] = 'WAITING_FOR_SAFE_FEED_AND_BACKFILL'
+        st_arm_worker = getattr(self, "nifty_st_arm_worker", None)
+        st_arm_status = st_arm_worker.status(self.latest_prices) if st_arm_worker else {}
         sensex_workers = tuple(getattr(self, "sensex_workers", ()))
         sensex_statuses = [worker.status(self.latest_prices) for worker in sensex_workers]
-        sensex_statuses.extend({"enabled": False, "phase": "DISABLED"}
-                                for _ in range(3 - len(sensex_statuses)))
-        for worker, result in ((self.existing_worker, exg_status), (self.vwma_worker, vwm_status),
-                               (ma_worker, ma_status),
+        disabled_sensex = {"enabled": False, "phase": "DISABLED"}
+        sensex_existing_status = next((status for worker, status in zip(
+            sensex_workers, sensex_statuses)
+            if getattr(worker, 'strategy_id', '') == 'SENSEX_EXISTING'), disabled_sensex)
+        sensex_merged_status = next((status for worker, status in zip(
+            sensex_workers, sensex_statuses)
+            if getattr(worker, 'strategy_id', '') == 'SENSEX_MA_CROSSOVER'), disabled_sensex)
+        for worker, result in ((self.existing_worker, exg_status),
+                               (ma_worker, ma_status), (consensus_worker, consensus_status),
+                               (st_arm_worker, st_arm_status),
                                *zip(sensex_workers, sensex_statuses)):
             if worker is not None and hasattr(worker, "trade_controls"):
+                result['restart_paused'] = worker.strategy_id in getattr(self, '_restart_paused_strategy_ids', set())
+                result["execution_broker"] = getattr(worker, "execution_broker", "dhan")
+                result["zerodha_execution_enabled"] = bool(getattr(getattr(self, "broker_selection", None), "enabled", False))
                 result["trade_controls"] = worker.trade_controls()
+                result['entry_lot_sizes'] = {}
+                for side in ('CALL', 'PUT'):
+                    instrument = (getattr(worker, 'contracts', {}).get(side)
+                                  if getattr(worker, 'is_s1', False) else
+                                  getattr(worker, 'call' if side == 'CALL' else 'put', None))
+                    result['entry_lot_sizes'][side] = getattr(instrument, 'lot_size', None)
                 result["exit_plan"] = worker.position.exit_plan if worker.position else None
         today_date = self.trading_date or datetime.now(IST).date()
         recent = self._status_recent_with_ltp(today_date)
@@ -1478,7 +2883,26 @@ class TradingBot:
                    else dict(getattr(self, "_account_snapshot", {
                        "available": None, "utilized": None,
                        "withdrawable": None, "overall_pnl": None,
+                       "estimated_charges": None,
+                       "approx_pnl_after_charges": None,
+                       "charges_captured_at": None,
                        "error": None})))
+        manual_status = (self.manual_positions.status()
+                         if getattr(self, 'manual_positions', None) else {})
+        broker_pnl = account.get("overall_pnl")
+        algo_pnl = float(pnl_by_mode["live"]["total_pnl"])
+        if (not account.get("error") and broker_pnl is not None
+                and math.isfinite(float(broker_pnl))):
+            # Dhan's position ledger is authoritative for the whole account.
+            # Manual fills can overlap in one contract, so summing reconstructed
+            # cycles can double-count them. The residual keeps all three header
+            # figures exact: Manual + Algo = Dhan.
+            manual_status["order_book_total_pnl"] = manual_status.get("total_pnl")
+            manual_status["total_pnl"] = float(broker_pnl) - algo_pnl
+            manual_status["pnl_source"] = "DHAN_ACCOUNT_RESIDUAL"
+        account = self._dashboard_dhan_account(
+            account, algo_pnl,
+            float(manual_status.get("total_pnl") or 0.0))
         bank_nifty = getattr(self, "bank_nifty", None)
         nifty_spot = getattr(self, "spot", None)
         sensex_worker = getattr(self, "sensex_existing_worker", None)
@@ -1487,25 +2911,40 @@ class TradingBot:
 
         return {
             "ok": all(value.get("phase") not in {"ENTRY_FAILED", "EXIT_FAILED_PROTECTIVE_STOP_ACTIVE"}
-                      for value in (exg_status, vwm_status, ma_status, *sensex_statuses)),
+                      for value in (exg_status, ma_status, consensus_status, st_arm_status,
+                                    *sensex_statuses)),
             "timestamp": datetime.now(IST).isoformat(),
             "mode": self.settings.mode,
             "existing_mode": exg_status.get("mode", self.settings.mode),
-            "vwma_mode": vwm_status.get("mode", self.settings.mode),
             "phase": exg_status["phase"],
             "message": exg_status["message"],
             "market_feed_connected": self.market_feed.connected,
             "feed_safe_for_entries": self.feed_safe and not self.needs_backfill,
+            "pending_market_events": self.events.qsize() if hasattr(self, 'events') else 0,
+            "operational_halted": getattr(self, 'operational_halted', False),
+            "consumer_lag_seconds": getattr(self, '_consumer_lag_seconds', None),
+            "history_service": self.rest._history_service.status() if getattr(getattr(self, 'rest', None), '_history_service', None) else {},
+            "subscription_count": len(getattr(self, '_subscribed_instruments', {})),
+            "execution_budget": self.live_broker.execution_budget.status() if getattr(self.live_broker, 'execution_budget', None) else {},
+            "governance": self.governance.status() if hasattr(self, 'governance') else {},
+            "data_health": getattr(self, '_data_health', {
+                'state': 'INITIALIZING', 'instruments': {}, 'counters': {}}),
             "trading_date": self.trading_date.isoformat() if self.trading_date else None,
             "credentials": {
+                "token_expires_at": self._token_expiry_iso(),
                 "client_id": getattr(self.settings, "client_id", ""),
                 "access_token_configured": bool(getattr(self.settings, "access_token", "")),
                 "restart_service_enabled": os.getenv(
                     "DASHBOARD_ALLOW_SERVICE_RESTART", "").strip().lower()
                     in {"1", "true", "yes", "on"},
             },
+            "recovery": {
+                "backfill_pending": getattr(self, 'needs_backfill', False),
+                "backfill_error": getattr(self, '_backfill_error', None),
+                "restart_paused_strategies": sorted(getattr(self, '_restart_paused_strategy_ids', set())),
+            },
             "expiry": self.existing_worker.expiry.isoformat() if self.existing_worker.expiry else None,
-            "nifty_spot": vwm_status.get("nifty_spot") or exg_status.get("nifty_spot"),
+            "nifty_spot": ma_status.get("nifty_spot") or exg_status.get("nifty_spot"),
             "nifty_vwap": exg_status.get("nifty_vwap"),
             "index_ticks": {
                 "NIFTY": {"ltp": self.latest_prices.get(nifty_spot.security_id) if nifty_spot else None,
@@ -1524,12 +2963,15 @@ class TradingBot:
             "recent": recent,
             "pnl_by_mode": pnl_by_mode,
             "dhan_account": account,
+            "manual_positions": manual_status,
             "existing_strategy": exg_status,
-            "vwma_strategy": vwm_status,
             "ma_crossover_strategy": ma_status,
-            "sensex_existing_strategy": sensex_statuses[0],
-            "sensex_vwma_strategy": sensex_statuses[1],
-            "sensex_ma_crossover_strategy": sensex_statuses[2],
+            "index_consensus_strategy": consensus_status,
+            "nifty_st_arm_strategy": st_arm_status,
+            "deployments": self.deployments.status(self.latest_prices),
+            "sensex_index_consensus_strategy": next((value for value in sensex_statuses if value.get("strategy_id") == "SENSEX_INDEX_CONSENSUS"), {}),
+            "sensex_existing_strategy": sensex_existing_status,
+            "sensex_ma_crossover_strategy": sensex_merged_status,
             "global_risk": {
                 "combined_realized_pnl": combined_pnl,
                 "live_realized_pnl": pnl_by_mode["live"]["realized_pnl"],
@@ -1541,6 +2983,8 @@ class TradingBot:
                 "algo_running_pnl": combined_pnl,
                 "allow_parallel_strategy_positions": getattr(self.settings, "allow_parallel_strategy_positions", True),
                 "allow_opposite_strategy_positions": getattr(self.settings, "allow_opposite_strategy_positions", False),
+                "operational_halted": getattr(self, "operational_halted", False),
+                "telegram_muted": getattr(self.telegram, "muted", False),
             },
         }
 

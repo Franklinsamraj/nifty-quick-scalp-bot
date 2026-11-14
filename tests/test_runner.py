@@ -1,11 +1,46 @@
-from datetime import time
+from datetime import date, datetime, time
+import queue
 from types import SimpleNamespace
+import time as time_module
+
+import pytest
 
 from quick_scalp_live.broker import PaperBroker
-from quick_scalp_live.runner import TradingBot
+from quick_scalp_live.runner import IST, TradingBot
 from quick_scalp_live.store import StateStore
 from quick_scalp_live.telegram import TelegramBot
 from quick_scalp_live.workers import ExistingStrategyWorker, VwmaStrategyWorker
+
+
+def test_market_event_batch_keeps_every_tick_and_order_in_order(monkeypatch):
+    bot = object.__new__(TradingBot)
+    bot.events = queue.Queue()
+    expected = [('tick', price) for price in (100, 120, 95, 110)] + [('order', 'fill')]
+    for item in expected:
+        bot.events.put(item)
+    observed = []
+    bot._dispatch = lambda kind, value: observed.append((kind, value))
+    monkeypatch.setattr('quick_scalp_live.runner.time_module.monotonic', lambda: 0)
+    assert bot._process_market_events() == len(expected)
+    assert observed == expected
+    assert bot.events.empty()
+
+
+def test_queue_overflow_requires_backfill_and_limits_error_writes(monkeypatch):
+    bot = object.__new__(TradingBot)
+    bot.events = queue.Queue(maxsize=1)
+    bot.events.put(('tick', 1))
+    bot.prepared = True
+    bot.feed_safe = True
+    bot.needs_backfill = False
+    events = []
+    bot.store = SimpleNamespace(event=lambda *args, **kwargs: events.append(args))
+    monkeypatch.setattr('quick_scalp_live.runner.time_module.monotonic', lambda: 1)
+    for _ in range(10):
+        bot._enqueue('tick', 2)
+    assert not bot.feed_safe
+    assert bot.needs_backfill
+    assert len(events) == 1
 
 
 def bare_bot(tmp_path):
@@ -60,6 +95,226 @@ def test_dashboard_settings_update_future_trade_values_and_persist(tmp_path):
     assert bot.store.load_runtime_settings("paper")["target_points"] == 12.5
 
 
+def test_zerodha_rollout_preflight_keeps_dhan_for_market_data_only():
+    bot = object.__new__(TradingBot)
+    bot.rest = SimpleNamespace(profile=lambda: {
+        "dhanClientId": "CLIENT", "tokenValidity": "valid",
+        "dataPlan": "active", "activeSegment": "D"})
+    bot.settings = SimpleNamespace(
+        client_id="CLIENT", mode="live", existing_strategy_product_type="INTRADAY",
+        vwma_enabled=True, vwma_product_type="MARGIN")
+    bot.existing_worker = SimpleNamespace(mode="live", execution_broker="dhan")
+    bot.broker_selection = SimpleNamespace(enabled=True)
+    assert bot.preflight()["client_id"] == "CLIENT"
+
+
+def test_restart_restores_live_mode_for_worker_that_owns_saved_open_position():
+    bot = object.__new__(TradingBot)
+    worker = SimpleNamespace(
+        strategy_id="NIFTY_INDEX_CONSENSUS", mode="paper", selected=[])
+    worker.set_mode = lambda mode: (
+        worker.selected.append(mode), setattr(worker, "mode", mode))[-1]
+    bot._all_workers = lambda: (worker,)
+    bot.store = SimpleNamespace(load_day=lambda trading_date, mode, strategy_id: {
+        "position": object() if (trading_date, mode, strategy_id) == (
+            date(2026, 10, 29), "live", "NIFTY_INDEX_CONSENSUS") else None})
+
+    bot._restore_live_modes_for_open_positions(date(2026, 10, 29))
+
+    assert worker.mode == "live"
+    assert worker.selected == ["live"]
+
+
+def test_account_snapshot_uses_trade_statement_charges_not_utilized_margin(tmp_path):
+    bot = object.__new__(TradingBot)
+    bot.store = StateStore(tmp_path / "charges.sqlite3")
+    bot._account_snapshot_at = 0.0
+    bot._account_snapshot = {}
+    bot._estimated_charges = None
+    bot._charges_trading_date = datetime.now(IST).date().isoformat()
+    bot._charges_captured_at = None
+    bot._charges_source = "NOT_CHECKED"
+    bot._charges_checked_at = 0.0
+    bot.rest = SimpleNamespace(
+        fund_limits=lambda: {"availableBalance": 50000, "utilizedAmount": 867},
+        positions=lambda: [{"netQty": 0, "realizedProfit": 417.75}],
+        trade_history=lambda start, end, page: ([{
+            "brokerageCharges": 20, "stt": 12, "serviceTax": 3.6,
+            "exchangeTransactionCharges": 4, "sebiTax": .1, "stampDuty": 2.8,
+        }] if page == 0 else []))
+
+    flat = bot._dhan_account_snapshot()
+    assert flat["estimated_charges"] == pytest.approx(42.5)
+    assert flat["approx_pnl_after_charges"] == pytest.approx(375.25)
+    assert not flat["has_open_positions"]
+
+    bot._account_snapshot_at = time_module.monotonic() - 11
+    bot._charges_checked_at = time_module.monotonic() - 301
+    bot.rest = SimpleNamespace(
+        fund_limits=lambda: {"availableBalance": 45000, "utilizedAmount": 5000},
+        positions=lambda: [{"netQty": 65, "realizedProfit": 417.75,
+                            "unrealizedProfit": 100}],
+        trade_history=lambda start, end, page: ([{
+            "brokerageCharges": 40, "stt": 15, "serviceTax": 7.2,
+            "exchangeTransactionCharges": 5, "sebiTax": .2, "stampDuty": 4,
+        }] if page == 0 else []))
+    opened = bot._dhan_account_snapshot()
+    assert opened["estimated_charges"] == pytest.approx(71.4)
+    assert opened["approx_pnl_after_charges"] == pytest.approx(446.35)
+    assert opened["has_open_positions"]
+    assert bot.store.load_runtime_settings(
+        "global", strategy_id="GLOBAL_CHARGES")["estimated_charges"] == pytest.approx(71.4)
+
+
+def test_account_snapshot_estimates_option_charges_while_statement_lags(tmp_path):
+    bot = object.__new__(TradingBot)
+    bot.store = StateStore(tmp_path / "estimated-charges.sqlite3")
+    bot._account_snapshot_at = bot._charges_checked_at = 0.0
+    bot._account_snapshot = {}
+    bot._estimated_charges = None
+    bot._charges_trading_date = datetime.now(IST).date().isoformat()
+    bot._charges_captured_at = None
+    bot._charges_source = "NOT_CHECKED"
+    today = datetime.now(IST).date().isoformat()
+    trades = [
+        dict(orderId='B1', drvOptionType='NA', exchangeSegment='NSE_FNO',
+             tradingSymbol='NIFTY-Nov2026-22800-CE',
+             transactionType='BUY', tradedQuantity=65, tradedPrice=100),
+        dict(orderId='S1', drvOptionType='NA', exchangeSegment='NSE_FNO',
+             tradingSymbol='NIFTY-Nov2026-22800-CE',
+             transactionType='SELL', tradedQuantity=65, tradedPrice=110),
+    ]
+    bot.rest = SimpleNamespace(
+        fund_limits=lambda: {"availableBalance": 50000, "utilizedAmount": 0},
+        positions=lambda: [{"netQty": 0, "realizedProfit": 650}],
+        trade_history=lambda *args: [],
+        orders=lambda: [{"orderStatus": "TRADED", "exchangeTime": today + " 10:00:00"}],
+        trade_book=lambda: trades)
+
+    snapshot = bot._dhan_account_snapshot()
+
+    assert snapshot['estimated_charges'] == TradingBot._estimate_intraday_option_charges(trades)
+    assert snapshot['estimated_charges'] > 0
+    assert snapshot['approx_pnl_after_charges'] == pytest.approx(
+        650 - snapshot['estimated_charges'])
+    assert snapshot['charges_source'] == 'ESTIMATED_DHAN_TRADE_BOOK'
+
+
+def test_dashboard_dhan_pnl_is_manual_plus_live_algo():
+    account = TradingBot._dashboard_dhan_account(
+        {"overall_pnl": 17174.50, "estimated_charges": 2348.00},
+        algo_pnl=6943.25, manual_pnl=5008.50)
+    assert account["broker_reported_pnl"] == 17174.50
+    assert account["overall_pnl"] == 11951.75
+    assert account["approx_pnl_after_charges"] == 9603.75
+
+
+def test_status_uses_dhan_pnl_to_reconcile_manual_residual(tmp_path):
+    bot = bare_bot(tmp_path)
+    bot.credentials_ready = False
+    bot._account_snapshot = {
+        "overall_pnl": -30587.25, "estimated_charges": 8217,
+        "available": 30881.28, "error": None,
+    }
+    bot.manual_positions = SimpleNamespace(status=lambda: {"total_pnl": -90000})
+    bot.store.pnl_by_mode = lambda day: {
+        "live": {"realized_pnl": -12000, "open_pnl": 0, "trade_count": 1, "open_count": 0},
+        "paper": {"realized_pnl": 0, "open_pnl": 0, "trade_count": 0, "open_count": 0},
+    }
+    result = bot.status()
+    assert result["manual_positions"]["order_book_total_pnl"] == -90000
+    assert result["manual_positions"]["total_pnl"] == -18587.25
+    assert result["manual_positions"]["pnl_source"] == "DHAN_ACCOUNT_RESIDUAL"
+    assert result["dhan_account"]["overall_pnl"] == -30587.25
+    assert result["dhan_account"]["approx_pnl_after_charges"] == -38804.25
+
+
+def reset_bot(tmp_path):
+    bot = bare_bot(tmp_path)
+    bot.sensex_existing_worker = bot.sensex_vwma_worker = None
+    bot._all_workers = lambda: (bot.existing_worker, bot.vwma_worker)
+    return bot
+
+
+def test_strategy_reset_preserves_counts_and_does_not_pause_other_strategy(tmp_path):
+    bot = reset_bot(tmp_path)
+    worker = bot.existing_worker
+    worker.strategy.legs["CALL"] = SimpleNamespace(trade_count=2, pending=True, used=True)
+    result = bot._handle_control("exit_and_reset", {"strategy_id": worker.strategy_id})
+    assert result["ok"]
+    assert worker.manual_paused
+    assert not bot.vwma_worker.manual_paused
+    assert worker.strategy.legs["CALL"].trade_count == 2
+    assert not worker.strategy.legs["CALL"].pending
+    assert not worker.strategy.legs["CALL"].used
+
+
+def test_all_strategy_reset_pauses_all_and_reports_unknown_strategy(tmp_path):
+    bot = reset_bot(tmp_path)
+    assert bot._handle_control("exit_and_reset", {"strategy_id": "ALL"})["ok"]
+    assert all(w.manual_paused for w in bot._all_workers())
+    assert bot._handle_control("exit_and_reset", {"strategy_id": "TYPO"})["status_code"] == 404
+
+
+def test_emergency_halt_stops_inputs_mutes_alerts_and_resume_keeps_pause(tmp_path):
+    bot = bare_bot(tmp_path)
+    bot.sensex_existing_worker = bot.sensex_vwma_worker = None
+    bot.settings.allow_parallel_strategy_positions = True
+    bot.settings.allow_opposite_strategy_positions = False
+    bot.settings.global_max_daily_loss_rupees = None
+    bot.global_pnl_lock = None
+    bot.global_pnl_lock_triggered = False
+    bot.operational_halted = False
+    bot._restart_paused_strategy_ids = set()
+    calls = []
+    bot.market_feed = SimpleNamespace(
+        stop=lambda: calls.append('market_stop'),
+        start=lambda: calls.append('market_start'))
+    bot.order_feed = SimpleNamespace(
+        stop=lambda: calls.append('order_stop'),
+        start=lambda: calls.append('order_start'))
+    bot.rest = SimpleNamespace(profile=lambda: {'dhanClientId': 'ok'})
+    result = bot._emergency_halt()
+    assert result['ok'] and bot.operational_halted and bot.telegram.muted
+    assert calls == ['order_stop', 'market_stop']
+    assert all(worker.manual_paused for worker in bot._all_workers())
+    assert bot.check_can_enter('EXISTING', 'CALL') == (False, 'OPERATIONAL_HALT_ACTIVE')
+    result = bot._resume_monitoring()
+    assert result['ok'] and not bot.operational_halted and not bot.telegram.muted
+    assert calls[-2:] == ['market_start', 'order_start']
+    assert all(worker.manual_paused for worker in bot._all_workers())
+
+
+def test_clear_state_requires_halt_confirmation_and_flat_broker(tmp_path):
+    bot = bare_bot(tmp_path)
+    bot.operational_halted = False
+    assert bot._clear_bot_state('CLEAR BOT STATE')['status_code'] == 409
+    bot.operational_halted = True
+    assert bot._clear_bot_state('wrong')['status_code'] == 422
+    bot.rest = SimpleNamespace(
+        positions=lambda: [{'netQty': 65}], orders=lambda: [])
+    result = bot._clear_bot_state('CLEAR BOT STATE')
+    assert result['status_code'] == 409 and '1 open position' in result['error']
+    bot.rest = SimpleNamespace(
+        positions=lambda: [], orders=lambda: [{'orderStatus': 'PENDING'}])
+    result = bot._clear_bot_state('CLEAR BOT STATE')
+    assert result['status_code'] == 409 and '1 active order' in result['error']
+
+
+def test_reset_does_not_clear_hidden_persisted_position(tmp_path):
+    from datetime import datetime
+    from quick_scalp_live.models import Position
+    bot = reset_bot(tmp_path)
+    pos = Position("HIDDEN", "CALL", "123", "NIFTY CALL", 25000,
+                   65, 1, 100, 110, 90, .05, datetime.now())
+    bot.store.record_entry(pos, "live")
+    result = bot._handle_control("exit_and_reset", {"strategy_id": "EXISTING"})
+    assert not result["ok"]
+    assert "HIDDEN" in result["error"]
+    assert bot.store.open_trade_ids("EXISTING") == ["HIDDEN"]
+    assert bot.existing_worker.manual_paused
+
+
 def test_pause_persists_and_stale_day_lock_does_not_block_resume(tmp_path):
     bot = bare_bot(tmp_path)
     assert bot._handle_control("pause", {})["ok"]
@@ -100,9 +355,310 @@ def test_runner_mode_controls(tmp_path):
     assert bot.existing_worker.mode == "live"
 
     res2 = bot._handle_control("vwma_set_mode", {"mode": "live"})
-    assert res2["ok"] is True
-    assert bot.vwma_worker.mode == "live"
+    assert res2["ok"] is False
+    assert res2["status_code"] == 410
+    assert bot.vwma_worker.mode == "paper"
 
     status = bot.status()
     assert status["existing_mode"] == "live"
-    assert status["vwma_mode"] == "live"
+    assert "vwma_mode" not in status
+
+
+def test_paper_exit_can_target_one_strategy_without_touching_live_positions():
+    class Worker:
+        def __init__(self, strategy_id, mode):
+            self.strategy_id = strategy_id
+            self.mode = mode
+            self.position = SimpleNamespace(last_price=105.0, entry_price=100.0)
+            self.close_calls = []
+
+        def close(self, *args):
+            self.close_calls.append(args)
+            self.position = None
+
+    selected = Worker("NIFTY_VWMA", "paper")
+    other_paper = Worker("NIFTY_MA_CROSSOVER", "paper")
+    live = Worker("SENSEX_VWMA", "live")
+    bot = object.__new__(TradingBot)
+    bot.existing_worker = Worker("EXISTING", "paper")
+    bot.sensex_existing_worker = Worker("SENSEX_EXISTING", "paper")
+    bot._all_workers = lambda: (
+        bot.existing_worker, selected, other_paper,
+        bot.sensex_existing_worker, live)
+    events = []
+    bot.store = SimpleNamespace(event=lambda *args, **kwargs: events.append((args, kwargs)))
+
+    result = bot._handle_control(
+        "exit_paper_positions", {"strategy_id": "NIFTY_VWMA"})
+
+    assert result["ok"] is True
+    assert result["exited"] == ["NIFTY_VWMA"]
+    assert selected.position is None
+    assert other_paper.position is not None
+    assert live.position is not None
+    assert len(selected.close_calls) == 1
+
+
+def test_exit_all_positions_preserves_strategy_pause_state():
+    class Worker:
+        def __init__(self, strategy_id, paused):
+            self.strategy_id = strategy_id
+            self.manual_paused = paused
+            self.position = SimpleNamespace(last_price=105.0, entry_price=100.0)
+
+        def close(self, *args):
+            self.position = None
+
+    existing = Worker("EXISTING", True)
+    vwma = Worker("NIFTY_VWMA", False)
+    bot = object.__new__(TradingBot)
+    bot.existing_worker = existing
+    bot.vwma_worker = vwma
+    bot.sensex_existing_worker = None
+    bot._all_workers = lambda: (existing, vwma)
+    bot.store = SimpleNamespace(event=lambda *args, **kwargs: None)
+
+    result = bot._handle_control("emergency_exit_all", {})
+
+    assert result["ok"]
+    assert result["exited"] == ["EXISTING", "NIFTY_VWMA"]
+    assert existing.manual_paused is True
+    assert vwma.manual_paused is False
+
+
+def test_trade_specific_live_exit_rejects_stale_click_and_confirms_close():
+    class Worker:
+        def __init__(self):
+            self.strategy_id = "NIFTY_VWMA"
+            self.mode = "live"
+            self.position = SimpleNamespace(
+                trade_id="current-trade", last_price=105.0, entry_price=100.0)
+            self.close_calls = []
+
+        def close(self, *args):
+            self.close_calls.append(args)
+            self.position = None
+
+    worker = Worker()
+    bot = object.__new__(TradingBot)
+    bot.existing_worker = bot.sensex_existing_worker = None
+    bot._all_workers = lambda: (worker,)
+    events = []
+    bot.store = SimpleNamespace(
+        event=lambda *args, **kwargs: events.append((args, kwargs)))
+
+    stale = bot._handle_control("exit_live_position", {
+        "strategy_id": worker.strategy_id, "trade_id": "old-trade"})
+    assert stale["status_code"] == 409
+    assert worker.position is not None
+
+    result = bot._handle_control("exit_live_position", {
+        "strategy_id": worker.strategy_id, "trade_id": "current-trade"})
+    assert result["ok"] is True
+    assert worker.position is None
+    assert worker.close_calls == [("Dashboard Manual Exit", 105.0)]
+    assert events[-1][0][1] == "DASHBOARD_MANUAL_EXIT_CONFIRMED"
+
+
+def test_clear_stale_position_requires_broker_flat_and_no_active_order(tmp_path):
+    from datetime import datetime
+    from threading import RLock
+    from quick_scalp_live.models import Position
+    from quick_scalp_live.store import StateStore
+
+    position = Position('stale-trade', 'CALL', '123', 'OPTION', 25000, 65, 1,
+                        100, 110, 90, .05, datetime.now(IST),
+                        strategy_id='NIFTY_INDEX_CONSENSUS')
+    class Worker:
+        strategy_id = 'NIFTY_INDEX_CONSENSUS'
+        mode = 'live'
+        manual_paused = False
+        closing = True
+        _target_reentry = True
+        lock = RLock()
+        strategy = None
+        def __init__(self): self.position = position
+        def set_phase(self, phase, message=''): self.phase, self.message = phase, message
+    class Rest:
+        position_qty = 65
+        active = False
+        def positions(self):
+            return [dict(securityId='123', productType='INTRADAY', netQty=self.position_qty)]
+        def orders(self):
+            return ([dict(securityId='123', productType='INTRADAY', orderStatus='PENDING',
+                          orderId='ACTIVE')] if self.active else [])
+    worker, rest = Worker(), Rest()
+    store = StateStore(tmp_path/'stale.sqlite3')
+    store.record_entry(position, 'live')
+    store.save_day(position.opened_at.date(), 'live', strategy_id=worker.strategy_id,
+                   used_sides=set(), realized_pnl=0, day_locked=False,
+                   position=position)
+    bot = object.__new__(TradingBot)
+    bot._all_workers = lambda: (worker,)
+    bot.rest, bot.store = rest, store
+    bot._save_worker_state = lambda item: None
+    payload = dict(strategy_id=worker.strategy_id, trade_id=position.trade_id,
+                   confirmation='CLEAR STALE ORDER')
+    assert bot._handle_control('clear_stale_position', payload)['status_code'] == 409
+    rest.position_qty, rest.active = 0, True
+    assert bot._handle_control('clear_stale_position', payload)['status_code'] == 409
+    rest.active = False
+    result = bot._handle_control('clear_stale_position', payload)
+    assert result['ok']
+    assert worker.position is None and worker.manual_paused and not worker.closing
+    with store._connect() as db:
+        trade = dict(db.execute('SELECT * FROM trades WHERE trade_id=?',
+                                (position.trade_id,)).fetchone())
+    assert trade['status'] == 'CLOSED'
+    assert trade['exit_price'] is None
+    assert 'broker-flat' in trade['exit_reason']
+
+
+def test_position_profit_target_is_trade_specific_and_triggers_at_threshold():
+    position = SimpleNamespace(trade_id="profit-trade", exit_plan={},
+                               unrealized_pnl=1500.0)
+    worker = SimpleNamespace(strategy_id="PROFIT_STRATEGY", position=position)
+    bot = object.__new__(TradingBot)
+    bot._all_workers = lambda: (worker,)
+    bot._save_worker_state = lambda item: None
+    events = []
+    bot.store = SimpleNamespace(
+        event=lambda *args, **kwargs: events.append((args, kwargs)))
+    closes = []
+    def close(item, reason):
+        closes.append((item.strategy_id, reason))
+        item.position = None
+        return True
+    bot._close_worker = close
+    bot.global_pnl_lock = None
+
+    result = bot._handle_control("position_pnl_target", {
+        "strategy_id": worker.strategy_id, "threshold": 2000})
+    assert result["ok"] and not closes
+    assert position.exit_plan["pnl_target_rupees"] == 2000
+
+    position.unrealized_pnl = 2000
+    bot._enforce_pnl_locks()
+    assert closes == [(worker.strategy_id, "Position Profit P/L Target")]
+    assert events[-1][0][1] == "POSITION_PNL_TARGET_TRIGGERED"
+
+
+def test_position_profit_target_validation_and_disable():
+    position = SimpleNamespace(trade_id="profit-trade", exit_plan={},
+                               unrealized_pnl=100.0)
+    worker = SimpleNamespace(strategy_id="PROFIT_STRATEGY", position=position)
+    bot = object.__new__(TradingBot)
+    bot._all_workers = lambda: (worker,)
+    bot._save_worker_state = lambda item: None
+    bot._enforce_pnl_locks = lambda: None
+    for value in (-1, float("nan"), float("inf"), "bad"):
+        result = bot._handle_control("position_pnl_target", {
+            "strategy_id": worker.strategy_id, "threshold": value})
+        assert result["status_code"] == 422
+    position.exit_plan["pnl_target_rupees"] = 2000
+    assert bot._handle_control("position_pnl_target", {
+        "strategy_id": worker.strategy_id, "threshold": 0})["ok"]
+    assert "pnl_target_rupees" not in position.exit_plan
+
+
+@pytest.mark.parametrize('net,open_position,error,expected', [
+    (20000, False, None, False), (20000.01, False, None, True),
+    (25000, True, None, False), (-25000, False, None, False),
+    (25000, False, 'Broker unavailable', False),
+    (None, False, None, False), (float('nan'), False, None, False),
+    (float('inf'), False, None, False), (25000, None, None, False),
+])
+def test_closed_profit_halt_requires_flat_valid_net_profit(tmp_path, net, open_position, error, expected):
+    bot = reset_bot(tmp_path)
+    bot._account_snapshot_at = 0
+    bot.operational_halted = False
+    calls = []
+    bot._dhan_account_snapshot = lambda **kwargs: dict(
+        approx_pnl_after_charges=net, has_open_positions=open_position,
+        error=error, estimated_charges=500)
+    def halt():
+        calls.append('halt')
+        bot.operational_halted = True
+    bot._emergency_halt = halt
+    assert bot._enforce_closed_profit_halt() is expected
+    assert calls == (['halt'] if expected else [])
+    if expected:
+        assert bot._enforce_closed_profit_halt()
+        assert calls == ['halt']
+
+
+def test_closed_profit_halt_waits_for_tracked_live_position(tmp_path):
+    bot = reset_bot(tmp_path)
+    bot._account_snapshot_at = 0
+    bot.existing_worker.mode = 'live'
+    bot.existing_worker.strategy.position = SimpleNamespace(trade_id='OPEN')
+    bot._dhan_account_snapshot = lambda **kwargs: pytest.fail('Must wait for confirmed close')
+    assert not bot._enforce_closed_profit_halt()
+
+
+def test_closed_profit_halt_refreshes_account_before_entry(tmp_path):
+    bot = reset_bot(tmp_path)
+    bot._account_snapshot_at = 0
+    calls = []
+    def snapshot(**kwargs):
+        calls.append(kwargs)
+        return dict(approx_pnl_after_charges=100, has_open_positions=False, error=None)
+    bot._dhan_account_snapshot = snapshot
+    assert not bot._enforce_closed_profit_halt(before_entry=True)
+    assert calls == [dict(force_refresh=True)]
+
+
+def test_market_data_watchdog_grace_and_strategy_scoped_block(monkeypatch):
+    bot = object.__new__(TradingBot)
+    index = SimpleNamespace(security_id='13', symbol='NIFTY', instrument_type='INDEX')
+    call = SimpleNamespace(security_id='101', symbol='NIFTY CALL', instrument_type='OPTIDX')
+    n2 = SimpleNamespace(strategy_id='NIFTY_INDEX_CONSENSUS', position=None,
+                         mode='live', manual_paused=False, spot=index,
+                         contracts={}, call=call, put=None)
+    unrelated = SimpleNamespace(strategy_id='SENSEX_INDEX_CONSENSUS', position=None,
+                                mode='live', manual_paused=False,
+                                spot=SimpleNamespace(security_id='51', symbol='SENSEX',
+                                                     instrument_type='INDEX'),
+                                contracts={}, call=None, put=None)
+    bot._all_workers = lambda: (n2, unrelated)
+    bot.market_feed = SimpleNamespace(
+        last_tick_at={}, last_tick_timestamp={},
+        resubscribe=lambda instruments: True, force_reconnect=lambda: None)
+    bot.store = SimpleNamespace(event=lambda *args, **kwargs: None)
+    bot._last_data_health_check = 0
+    bot._data_health_started_at = 90
+    bot._last_instrument_resubscribe = {}
+    bot._data_health_counters = dict(
+        stale_incidents=0, resubscriptions=0, reconnects=0, recoveries=0)
+    bot.data_degraded = False
+    bot.last_stale_reconnect = 100
+
+    monkeypatch.setattr('quick_scalp_live.runner.time_module.monotonic', lambda: 100)
+    bot._market_data_watchdog(datetime.now(IST))
+    assert bot._data_health['state'] == 'HEALTHY'
+    assert {item['state'] for item in bot._data_health['instruments'].values()} == {'WAITING'}
+
+    # After the startup grace, only strategies that depend on a missing feed
+    # are blocked. An unrelated strategy can continue when its own feed recovers.
+    bot.market_feed.last_tick_at['51'] = 120
+    monkeypatch.setattr('quick_scalp_live.runner.time_module.monotonic', lambda: 121)
+    bot._market_data_watchdog(datetime.now(IST))
+    assert bot._data_health['state'] == 'DEGRADED'
+    assert bot._strategy_data_degraded('NIFTY_INDEX_CONSENSUS')
+    assert not bot._strategy_data_degraded('SENSEX_INDEX_CONSENSUS')
+
+
+def test_unused_supertrend_workers_can_be_disabled_but_open_positions_stay_managed():
+    bot = object.__new__(TradingBot)
+    bot.settings = SimpleNamespace()  # flags absent -> every strategy stays enabled
+    bot.nifty_st_arm_worker = SimpleNamespace(position=None)
+    bot.sensex_index_consensus_worker = SimpleNamespace(position=None)
+    assert bot._st_arm_active and bot._sensex_st_active
+
+    bot.settings = SimpleNamespace(nifty_st_arm_enabled=False, sensex_st_enabled=False)
+    assert not bot._st_arm_active and not bot._sensex_st_active
+
+    # A restored live position must never be orphaned by the opt-out flag.
+    bot.nifty_st_arm_worker.position = object()
+    bot.sensex_index_consensus_worker.position = object()
+    assert bot._st_arm_active and bot._sensex_st_active

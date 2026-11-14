@@ -6,6 +6,7 @@ import math
 import threading
 import time as time_module
 from typing import Any, Callable
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from .broker import (BrokerError, DhanLiveBroker, ExecutionBroker,
@@ -41,13 +42,17 @@ class ExistingStrategyWorker(TradeControls):
 
     def __init__(self, settings: Settings, store: StateStore, broker: ExecutionBroker,
                  telegram: TelegramBot, live_broker: ExecutionBroker | None = None,
-                 paper_broker: ExecutionBroker | None = None):
+                 paper_broker: ExecutionBroker | None = None, *,
+                 strategy_id: str | None = None):
         self.settings = settings
         self.store = store
         self._live_broker = live_broker or (broker if isinstance(broker, DhanLiveBroker) else None)
         self._paper_broker = paper_broker or (broker if not isinstance(broker, DhanLiveBroker) else None)
         self.telegram = telegram
-        self.strategy_id = "EXISTING" if getattr(settings, 'index_name', 'NIFTY') == "NIFTY" else f"{getattr(settings, 'index_name', 'NIFTY')}_EXISTING"
+        # Deployed instances pass their own id; the two built-in workers keep theirs.
+        self.strategy_id = strategy_id or (
+            "EXISTING" if getattr(settings, 'index_name', 'NIFTY') == "NIFTY"
+            else f"{getattr(settings, 'index_name', 'NIFTY')}_EXISTING")
         self.strategy_name = ("09:15 Quick Scalp (S1)" if self.strategy_id == "EXISTING"
                               else "SENSEX 09:15 Quick Scalp (S1)")
         self.product_type = settings.existing_strategy_product_type
@@ -64,9 +69,9 @@ class ExistingStrategyWorker(TradeControls):
         self.runtime_target_points = self._valid_positive(
             saved_runtime.get("target_points", saved_defaults.get("target_points", settings.target_points)),
             "target_points")
-        self.runtime_trailing_sl_points = self._valid_positive(
-            saved_runtime.get("sl_points", saved_defaults.get("sl_points", 10.0)), "sl_points")
-        self.runtime_max_trades_per_strike = 0
+        saved_sl = saved_runtime.get("sl_points", saved_defaults.get("sl_points", 0.0))
+        self.runtime_trailing_sl_points = self._valid_nonnegative(saved_sl, "sl_points")
+        self.runtime_max_trades_per_strike = 1
         self.runtime_partial_exit_lots = int(saved_runtime.get("partial_exit_lots", saved_defaults.get("partial_exit_lots", 0)))
         self.runtime_trailing_mode = str(saved_runtime.get("trailing_mode", saved_defaults.get("trailing_mode", "OFF"))).upper()
         self.runtime_trailing_lots = int(saved_runtime.get("trailing_lots", saved_defaults.get("trailing_lots", 1)))
@@ -82,8 +87,10 @@ class ExistingStrategyWorker(TradeControls):
         self.strategy = QuickScalpStrategy(
             settings.entry_start, settings.entry_end, settings.square_off,
             trailing_sl_points=self.runtime_trailing_sl_points,
-            max_trades_per_strike=None,
-            trailing_activation_minutes=getattr(settings, "trailing_activation_minutes", 0))
+            max_trades_per_strike=1,
+            trailing_activation_minutes=getattr(settings, "trailing_activation_minutes", 0),
+            reentry_vwap_gap=self.runtime_trailing_sl_points,
+            reentry_vwap_gap_max=(60.0 if getattr(settings, "index_name", "NIFTY") == "SENSEX" else 20.0))
         self.risk = RiskManager(self.runtime_max_loss_per_trade, trailing_sl_points=self.runtime_trailing_sl_points)
 
         self.trading_date: date | None = None
@@ -109,6 +116,29 @@ class ExistingStrategyWorker(TradeControls):
 
         self._phase = "INITIALIZING"
         self._message = ""
+        self._reload_saved_controls()
+
+    def _reload_saved_controls(self) -> None:
+        """Make the entry fields (lots/target/SL) match the saved controls for the current mode.
+
+        The dashboard saves them in the "<id>_CONTROLS" document, which is also what it
+        displays. Without this reload a restart silently reverted lots/target/SL to the
+        defaults while the dashboard kept showing the saved values, and the next
+        persist_runtime() wrote those defaults back to disk.
+        """
+        before = (self.runtime_lots, self.runtime_target_points, self.runtime_trailing_sl_points,
+                  self.strategy.trailing_sl_points, self.strategy.reentry_vwap_gap,
+                  self.risk.trailing_sl_points)
+        try:
+            self.load_trade_controls()
+            self._valid_lots(self.runtime_lots)
+            self._valid_positive(self.runtime_target_points, "target_points")
+        except (KeyError, ValueError, TypeError) as exc:
+            # All-or-nothing: a corrupt document must never leave a half-applied state.
+            (self.runtime_lots, self.runtime_target_points, self.runtime_trailing_sl_points,
+             self.strategy.trailing_sl_points, self.strategy.reentry_vwap_gap,
+             self.risk.trailing_sl_points) = before
+            LOG.warning("[%s] Saved trade controls ignored: %s", self.strategy_id, exc)
 
     @staticmethod
     def _valid_lots(value: object) -> int:
@@ -130,6 +160,16 @@ class ExistingStrategyWorker(TradeControls):
             raise ValueError(f"{name} must be a positive number") from exc
         if not math.isfinite(result) or result <= 0 or result > 1_000_000:
             raise ValueError(f"{name} must be a positive number")
+        return result
+
+    @staticmethod
+    def _valid_nonnegative(value: object, name: str) -> float:
+        try:
+            result = float(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{name} must be a non-negative number") from exc
+        if not math.isfinite(result) or result < 0 or result > 1_000_000:
+            raise ValueError(f"{name} must be a non-negative number")
         return result
 
     @staticmethod
@@ -169,6 +209,7 @@ class ExistingStrategyWorker(TradeControls):
                 self.broker = self._live_broker
             elif m == "paper" and self._paper_broker is not None:
                 self.broker = self._paper_broker
+            self._reload_saved_controls()   # controls are stored per mode; load before persisting
             self.persist_runtime()
 
     def persist_runtime(self) -> None:
@@ -202,7 +243,7 @@ class ExistingStrategyWorker(TradeControls):
             defaults["target_points"] = self._valid_positive(values["target_points"], "target_points")
 
         if "sl_points" in values:
-            defaults["sl_points"] = self._valid_positive(values["sl_points"], "sl_points")
+            defaults["sl_points"] = self._valid_nonnegative(values["sl_points"], "sl_points")
         if "partial_exit_lots" in values:
             defaults["partial_exit_lots"] = max(0, int(values["partial_exit_lots"]))
         if "trailing_mode" in values:
@@ -219,13 +260,15 @@ class ExistingStrategyWorker(TradeControls):
                 return {"ok": False, "status_code": 409, "error": "settings can be changed only while flat"}
             lots = self._valid_lots(values.get("lots", self.runtime_lots))
             target = self._valid_positive(values.get("target_points", self.runtime_target_points), "target_points")
-            sl = self._valid_positive(values.get("sl_points", self.runtime_trailing_sl_points), "sl_points")
+            sl = self._valid_nonnegative(values.get("sl_points", self.runtime_trailing_sl_points), "sl_points")
             partial_lots = max(0, int(values.get("partial_exit_lots", self.runtime_partial_exit_lots)))
             trailing_mode = str(values.get("trailing_mode", self.runtime_trailing_mode)).upper()
+            if trailing_mode == "SUPERTREND":
+                trailing_mode = "SUPERTREND_1M"
             trailing_lots = self._valid_lots(values.get("trailing_lots", self.runtime_trailing_lots))
             if partial_lots >= lots and partial_lots != 0:
                 return {"ok": False, "status_code": 422, "error": "Partial-exit lots must be less than entry lots"}
-            if trailing_mode not in {"OFF", "SUPERTREND"} or trailing_lots > lots:
+            if trailing_mode not in {"OFF", "VWAP_1M", "SUPERTREND_1M", "SUPERTREND_3M"} or trailing_lots > lots:
                 return {"ok": False, "status_code": 422, "error": "Invalid trailing mode or trailing lots"}
             if "mode" in values and values["mode"]:
                 self.set_mode(values["mode"])
@@ -233,6 +276,7 @@ class ExistingStrategyWorker(TradeControls):
             self.runtime_trailing_sl_points = sl
             self.runtime_partial_exit_lots, self.runtime_trailing_mode, self.runtime_trailing_lots = partial_lots, trailing_mode, trailing_lots
             self.strategy.trailing_sl_points = sl
+            self.strategy.reentry_vwap_gap = sl
             self.risk = RiskManager(self.runtime_max_loss_per_trade, trailing_sl_points=sl)
             self.persist_runtime()
             return {"ok": True, "message": "Strategy 1 settings updated"}
@@ -249,15 +293,18 @@ class ExistingStrategyWorker(TradeControls):
             self.runtime_trailing_mode = defaults["trailing_mode"]
             self.runtime_trailing_lots = defaults["trailing_lots"]
             self.strategy.trailing_sl_points = self.runtime_trailing_sl_points
+            self.strategy.reentry_vwap_gap = self.runtime_trailing_sl_points
             self.risk = RiskManager(self.runtime_max_loss_per_trade, trailing_sl_points=self.runtime_trailing_sl_points)
             self.store.clear_runtime_settings(self.mode, strategy_id=self.strategy_id)
             return {"ok": True, "message": "Strategy 1 settings reset to defaults"}
 
     def set_phase(self, phase: str, message: str = "") -> None:
         with self.lock:
+            changed = (phase, message) != (self._phase, self._message)
             self._phase = phase
             self._message = message
-        LOG.info("[EXISTING] %s%s", phase, f": {message}" if message else "")
+        if changed:  # timers call set_phase repeatedly (e.g. weekends, 4x/s)
+            LOG.info("[EXISTING] %s%s", phase, f": {message}" if message else "")
 
     @property
     def phase(self) -> str:
@@ -286,6 +333,7 @@ class ExistingStrategyWorker(TradeControls):
             self.strategy.day_locked = False
 
     def _pause_after_live_entry_failure(self, side: Side, error: str, correlation: str | None = None) -> None:
+        self.pause_for_funds(error)
         if self.mode != "live":
             return
         self.strategy.day_locked = False
@@ -325,8 +373,10 @@ class ExistingStrategyWorker(TradeControls):
             self.strategy = QuickScalpStrategy(
                 self.settings.entry_start, self.settings.entry_end, self.settings.square_off,
                 trailing_sl_points=self.runtime_trailing_sl_points,
-                max_trades_per_strike=None,
-                trailing_activation_minutes=getattr(self.settings, "trailing_activation_minutes", 1))
+                max_trades_per_strike=1,
+                trailing_activation_minutes=getattr(self.settings, "trailing_activation_minutes", 1),
+                reentry_vwap_gap=self.runtime_trailing_sl_points,
+                reentry_vwap_gap_max=(60.0 if getattr(self.settings, "index_name", "NIFTY") == "SENSEX" else 20.0))
             self.risk = RiskManager(self.runtime_max_loss_per_trade, trailing_sl_points=self.runtime_trailing_sl_points)
             self.prepared = False
             self.feed_complete_from.clear()
@@ -338,7 +388,8 @@ class ExistingStrategyWorker(TradeControls):
             self.entry_attempts = {"CALL": 0, "PUT": 0}
             self.set_phase("WAITING_FOR_SESSION")
 
-    def prepare(self, now: datetime, rest: DhanRestClient, started_at: datetime) -> list[Instrument]:
+    def prepare(self, now: datetime, rest: DhanRestClient, started_at: datetime,
+                live_opening_candles: dict[str, Candle] | None = None) -> list[Instrument]:
         with self.lock:
             if not self.settings.existing_strategy_enabled:
                 self.prepared = True
@@ -392,21 +443,33 @@ class ExistingStrategyWorker(TradeControls):
             for side, instrument in contracts.items():
                 history = [c for c in rest.intraday(instrument, day_start, now)
                            if c.timestamp < current_minute]
+                live_opening = (live_opening_candles or {}).get(instrument.security_id)
+                if (live_opening is not None
+                        and live_opening.timestamp.time() == MARKET_OPEN):
+                    history = [c for c in history if c.timestamp.time() != MARKET_OPEN]
+                    history.append(live_opening)
+                    history.sort(key=lambda candle: candle.timestamp)
                 opening_option = next((c for c in history if c.timestamp.time() == MARKET_OPEN), None)
                 if opening_option is None:
                     raise DhanApiError(f"Dhan returned no completed 09:15 {side} candle")
                 self.strategy.configure_leg(side, instrument, opening_option.high, history)
                 if history:
                     self.last_completed[instrument.security_id] = history[-1].timestamp
+                # The estimate is ready before the first post-09:16 tick can signal.
+                self._warm_entry_margin(side, opening_option.high, force=True)
 
             saved = self.store.load_day(now.date(), self.mode, strategy_id=self.strategy_id)
             trade_counts = saved.get("extra", {}).get("trade_counts", {})
+            today_trades = self.store.status(strategy_id=self.strategy_id,
+                                             trading_date=now.date()).get('trades', [])
             self.supertrend_trail = dict(saved.get("extra", {}).get("supertrend_trail") or self.supertrend_trail)
             for side, leg in self.strategy.legs.items():
-                leg.trade_count = max(0, int(trade_counts.get(side, 0)))
+                leg.trade_count = max(int(trade_counts.get(side, 0)),
+                    sum(t.get('side') == side for t in today_trades))
+                last_exit = saved.get('extra', {}).get('last_exit_times', {}).get(side)
+                leg.last_exit_time = datetime.fromisoformat(last_exit) if last_exit else None
             self.risk.realized_pnl = saved["realized_pnl"]
-            # Strategy 1 no longer applies a per-strike or daily trade lock.
-            # A flat position may be evaluated for the next qualified entry.
+            # Each leg may fill only once per trading day.
             self.strategy.day_locked = False
             if saved["position"] is not None:
                 pos: Position = saved["position"]
@@ -471,6 +534,36 @@ class ExistingStrategyWorker(TradeControls):
 
             return list(contracts.values())
 
+    def prewarm_session(self, now: datetime, rest: DhanRestClient,
+                        spot_price: float) -> list[Instrument]:
+        """Cache reference data and return likely strikes for live 09:15 capture."""
+        if not math.isfinite(float(spot_price)) or float(spot_price) <= 0:
+            raise ValueError('A valid live index price is required to prewarm Quick Scalp')
+        expiries = [value for value in rest.expiries(
+            self.settings.nifty_security_id, self.settings.nifty_exchange_segment)
+            if value >= now.date()]
+        if not expiries:
+            raise DhanApiError('Dhan returned no active expiry while prewarming Quick Scalp')
+        candidates: dict[str, tuple[float, Side]] = {}
+        for offset in range(-6, 7):
+            reference = float(spot_price) + offset * self.settings.strike_step
+            call_strike, put_strike = itm_plus_one_strikes(reference, self.settings.strike_step)
+            call_id, put_id = rest.option_security_ids(
+                expiries[0], call_strike, put_strike,
+                self.settings.nifty_security_id, self.settings.nifty_exchange_segment)
+            candidates[call_id] = (call_strike, 'CALL')
+            candidates[put_id] = (put_strike, 'PUT')
+        # instrument_metadata caches the complete exchange instrument master, so
+        # the exact strikes selected from the completed 09:15 close are local.
+        metadata = rest.instrument_metadata(
+            set(candidates), self.settings.option_exchange_segment)
+        return [Instrument(
+            security_id, self.settings.option_exchange_segment,
+            self.settings.option_instrument_type, metadata[security_id]['symbol'],
+            strike, side, expiries[0], metadata[security_id]['lot_size'],
+            metadata[security_id]['tick_size'])
+            for security_id, (strike, side) in candidates.items()]
+
     def on_completed_candle(self, candle: Candle, *, from_rest: bool = False) -> None:
         with self.lock:
             if candle.security_id == self.spot.security_id:
@@ -501,7 +594,8 @@ class ExistingStrategyWorker(TradeControls):
 
     def on_tick(self, tick: Tick, *, running_candle: Candle | None,
                 feed_safe: bool, needs_backfill: bool,
-                check_can_enter: Callable[[str, Side], tuple[bool, str]]) -> None:
+                check_can_enter: Callable[[str, Side], tuple[bool, str]],
+                received_ns: int | None = None) -> None:
         with self.lock:
             self.feed_safe_for_entry = feed_safe
             self.needs_backfill = needs_backfill
@@ -535,7 +629,10 @@ class ExistingStrategyWorker(TradeControls):
             nifty_vwap = self.nifty_vwap.value
             signal = self.strategy.try_entry(side, tick.timestamp, tick.price, running_candle,
                                              nifty_spot=nifty_spot, nifty_vwap=nifty_vwap)
+            if signal is None:
+                self._warm_entry_margin(side, tick.price)
             if signal is not None:
+                signal_ns = time_module.perf_counter_ns()
                 can_enter, block_reason = check_can_enter(self.strategy_id, signal.side)
                 if not can_enter:
                     LOG.info("[EXISTING] Entry blocked: %s", block_reason)
@@ -544,7 +641,36 @@ class ExistingStrategyWorker(TradeControls):
                                      strategy_id=self.strategy_id)
                     self.strategy.entry_failed(signal.side)
                     return
-                self.enter(signal)
+                risk_done_ns = time_module.perf_counter_ns()
+                self.enter(signal, latency={
+                    "tick_to_signal_ms": ((signal_ns - received_ns) / 1_000_000
+                                           if received_ns is not None else None),
+                    "risk_check_ms": (risk_done_ns - signal_ns) / 1_000_000,
+                })
+
+    def _warm_entry_margin(self, side: Side, price: float, *, force: bool = False) -> None:
+        """Keep the broker margin estimate fresh while this leg can still trigger.
+
+        Without it the first live signal only starts the lookup and the BUY waits
+        for the next tick. Throttled, and a no-op unless the broker supports it.
+        """
+        if self.mode != 'live':
+            return
+        warm = getattr(self.broker, 'prewarm_entry_budget', None)
+        leg = self.strategy.legs.get(side)
+        if (warm is None or leg is None or leg.used or leg.trade_count >= 1
+                or leg.pending or side not in self.contracts):
+            return
+        trigger = float(leg.opening_high)
+        if not force and price < trigger * 0.97:
+            return  # far below the trigger; not worth a margin request
+        stamps = self.__dict__.setdefault('_margin_warm_at', {})
+        now = time_module.monotonic()
+        if not force and now - stamps.get(side, 0.0) < 4.0:
+            return
+        stamps[side] = now
+        warm(self.contracts[side], self.runtime_lots, max(trigger, float(price)),
+             self.product_type)
 
     def _entry_correlation(self, side: Side, count: int = 1, attempt: int = 1) -> str:
         assert self.trading_date is not None
@@ -552,19 +678,23 @@ class ExistingStrategyWorker(TradeControls):
         suffix = f"E{count}" if count > 1 else "E"
         if attempt > 1:
             suffix += f"A{attempt}"
-        return f"{prefix}{self.trading_date:%y%m%d}{side[0]}{suffix}"
+        return f"{prefix}{self.trading_date:%y%m%d}{side[0]}{suffix}{uuid4().hex[:8]}"[:30]
 
     def _exit_correlation(self, side: Side, count: int = 1) -> str:
         assert self.trading_date is not None
         prefix = ("QS" if self.mode == "live" else "PQS") if getattr(self.settings, 'index_name', 'NIFTY') == "NIFTY" else ("SQS" if self.mode == "live" else "SPQS")
         suffix = f"X{count}" if count > 1 else "X"
-        return f"{prefix}{self.trading_date:%y%m%d}{side[0]}{suffix}"
+        return f"{prefix}{self.trading_date:%y%m%d}{side[0]}{suffix}{uuid4().hex[:8]}"[:30]
 
-    def enter(self, signal: EntrySignal) -> None:
+    def enter(self, signal: EntrySignal, latency: dict[str, float | None] | None = None) -> None:
         with self.lock:
-            self.load_trade_controls()
+            # Dashboard control updates already mutate these runtime fields. A
+            # database read here delayed the first order after a qualifying tick.
             instrument = self.contracts[signal.side]
             leg = self.strategy.legs[signal.side]
+            if leg.trade_count >= 1 or leg.used:
+                leg.pending = False
+                return
             self.entry_attempts[signal.side] = self.entry_attempts.get(signal.side, 0) + 1
             attempt = self.entry_attempts[signal.side]
             count = leg.trade_count + 1
@@ -577,14 +707,25 @@ class ExistingStrategyWorker(TradeControls):
                 strategy_id=self.strategy_id, product_type=self.product_type,
                 execution_mode=self.mode)
             self.set_phase("PLACING_ENTRY", f"{signal.side} {instrument.strike:g}")
-            initial_stop = 0.0
             try:
+                has_fixed_stop = self.runtime_trailing_sl_points > 0
                 pos = self.broker.enter(
                     instrument, signal, lots=self.runtime_lots,
-                    target_points=self.runtime_target_points, risk=None,
+                    target_points=self.runtime_target_points,
+                    risk=self.risk if has_fixed_stop else None,
                     correlation_id=correlation, product_type=self.product_type,
                     strategy_id=self.strategy_id,
-                    stop_price=initial_stop, with_protective_stop=False)
+                    stop_price=None if has_fixed_stop else 0.0,
+                    with_protective_stop=has_fixed_stop)
+                if latency is not None:
+                    measured = dict(latency)
+                    broker_latency = getattr(self.broker, "last_entry_latency", None)
+                    if isinstance(broker_latency, dict):
+                        measured.update(broker_latency)
+                    self.store.event("INFO", "ENTRY_EXECUTION_LATENCY",
+                                     strategy_id=self.strategy_id, **measured)
+                pos.entry_stage = max(0, int(leg.trade_count))
+                pos.is_reentry = pos.entry_stage > 0
             except Exception as exc:
                 self.strategy.entry_failed(signal.side)
                 self.store.update_order_intent(correlation, "FAILED", reason=str(exc))
@@ -665,7 +806,9 @@ class ExistingStrategyWorker(TradeControls):
             pos = self.strategy.position
             if pos is None:
                 return
-            self.store.record_exit(pos.trade_id, result)
+            self.store.record_exit(pos.trade_id, result,
+                                   max(pos.highest_price or pos.entry_price,
+                                       result.exit_fill.average_price))
             self.risk.book(result.pnl)
             now = datetime.now(IST)
             exit_time = result.exit_fill.timestamp if result.exit_fill else now
@@ -673,6 +816,7 @@ class ExistingStrategyWorker(TradeControls):
             self.save_day()
             self.set_phase("MONITORING",
                            f"{result.reason}; P/L {result.pnl:+.2f}")
+            self.pause_after_alternating_losses()
             self.store.event(
                 "INFO", "EXIT_FILLED", trade_id=pos.trade_id,
                 side=pos.side, strike=pos.strike,
@@ -731,6 +875,7 @@ class ExistingStrategyWorker(TradeControls):
                 self.risk.book(result.pnl)
                 self.store.record_partial_exit(
                     pos.trade_id, pos.remaining_quantity or 0, result.exit_fill, result.pnl)
+                self.store.update_order_intent(corr, "FILLED", broker_order_id=result.exit_fill.order_id)
                 self.save_day()
                 self.store.event(
                     "INFO", "PARTIAL_EXIT_FILLED", trade_id=pos.trade_id,
@@ -748,6 +893,8 @@ class ExistingStrategyWorker(TradeControls):
                 return {"ok": True, "message": f"Exited {lots} lot(s) ({result.exit_fill.quantity} qty) at ₹{result.exit_fill.average_price:.2f}"}
             except Exception as exc:
                 LOG.exception("[S1] Partial exit failed")
+                self.store.update_order_intent(corr, "RECONCILIATION_REQUIRED" if pos.execution_pending else "FAILED", reason=str(exc))
+                self.save_day()
                 self.store.event("ERROR", "PARTIAL_EXIT_FAILED", trade_id=pos.trade_id,
                                  error=str(exc), strategy_id=self.strategy_id)
                 return {"ok": False, "status_code": 502, "error": f"Partial exit failed: {exc}"}
@@ -755,12 +902,29 @@ class ExistingStrategyWorker(TradeControls):
     def modify_position(self, target_price=None, stop_price=None):
         if self.position is None:
             return {"ok": False, "status_code": 409, "error": "No open position"}
+        if self.position.execution_pending or self.position.exit_plan.get("pending"):
+            return {"ok": False, "status_code": 409, "error": "Reconcile the pending execution before editing the position"}
+        # Validate before changing the broker stop or either local price.
+        if target_price is not None:
+            target_price = self._valid_positive(target_price, "target_price")
         if stop_price is not None:
-            return {"ok": False, "status_code": 422, "error": "S1 exits on a completed 1m close below VWAP; no fixed SL"}
+            old_stop = self.position.hard_stop_price
+            try:
+                self.position.hard_stop_price = self._valid_positive(stop_price, "stop_price")
+                if self.mode == "live" and isinstance(self.broker, DhanLiveBroker):
+                    self.broker.update_protective_stop(self.position)
+            except Exception as exc:
+                self.position.hard_stop_price = old_stop
+                return {"ok": False, "status_code": 502,
+                        "error": f"S1 fixed stop could not be updated: {exc}"}
+            if not self.position.exit_plan:
+                self.start_exit_plan(self.position)
+            self.position.exit_plan["fixed_sl_overrides_vwap"] = True
         if target_price is not None:
             self.position.target_price = self._valid_positive(target_price, "target_price")
         self.save_day()
-        return {"ok": True, "message": "S1 target updated"}
+        return {"ok": True, "message": (f"S1 position updated: SL ₹{self.position.hard_stop_price:.2f}, "
+                                            f"Target ₹{self.position.target_price:.2f}")}
 
     def enable_vwap_trailing(self):
         if self.position is None:
@@ -783,6 +947,8 @@ class ExistingStrategyWorker(TradeControls):
             day_locked=False, position=self.strategy.position,
             extra={"trade_counts": {side: leg.trade_count
                                     for side, leg in self.strategy.legs.items()},
+                   "last_exit_times": {side: leg.last_exit_time.isoformat() if leg.last_exit_time else None
+                                       for side, leg in self.strategy.legs.items()},
                    "supertrend_trail": self.supertrend_trail})
 
     def status(self, latest_prices: dict[str, float]) -> dict[str, Any]:
@@ -807,8 +973,12 @@ class ExistingStrategyWorker(TradeControls):
                     "option_above_projected_vwap": bool(last_price is not None and projected_vwap is not None
                                                         and last_price >= projected_vwap),
                     "nifty_vwap_bias": bool(nifty_bias),
+                    "daily_entry_available": leg.trade_count == 0,
                     "reentry_debounce": debounce_ready,
-                    "within_entry_window": time(9, 16) <= status_now.time() < self.strategy.square_off,
+                    "reentry_vwap_gap": (sum(item.trade_count for item in self.strategy.legs.values()) == 0
+                        or (last_price is not None and projected_vwap is not None
+                            and last_price - projected_vwap > self.strategy.reentry_vwap_gap + 1e-9)),
+                    "within_entry_window": status_now.time() >= time(9, 16),
                     "feed_safe": self.feed_safe_for_entry and not self.needs_backfill,
                     "entry_feed_ready": self.entry_resume_at is not None and status_now >= self.entry_resume_at,
                 }
@@ -1154,6 +1324,7 @@ class VwmaStrategyWorker(TradeControls):
             self.strategy.day_locked = False
 
     def _pause_after_live_entry_failure(self, side: Side, error: str, correlation: str | None = None) -> None:
+        self.pause_for_funds(error)
         if self.mode != "live":
             return
         self.strategy.day_locked = False
@@ -1251,9 +1422,10 @@ class VwmaStrategyWorker(TradeControls):
 
         if len(self.strategy.candles_1m[inst.security_id]) < 20:
             day_start = datetime.combine(now.date(), MARKET_OPEN, IST)
+            history_start = day_start - timedelta(days=7)
             current_minute = now.replace(second=0, microsecond=0)
             try:
-                history = [c for c in rest.intraday(inst, day_start, now)
+                history = [c for c in rest.intraday(inst, history_start, now)
                            if c.timestamp < current_minute]
                 for c in history:
                     self.strategy.on_candle_1m_completed(c)
@@ -1373,12 +1545,18 @@ class VwmaStrategyWorker(TradeControls):
             # Only switch strikes while flat
             if self.strategy.position is not None:
                 return False
-            # Starting from 09:30 IST
-            if now.time() < time(9, 30):
+            # Preserve the option candles that produced the current arm.
+            if self.strategy.armed_side is not None:
                 return False
-
+            bars = self.strategy.candles_1m.get(self.nifty.security_id, [])
+            if not bars:
+                return False
+            confirmed = bars[-1]
+            age = (now - confirmed.timestamp - timedelta(minutes=1)).total_seconds()
+            if not 0 <= age < 120:
+                return False
             desired_call_strike, desired_put_strike = buffered_straddle_strikes(
-                spot_price,
+                confirmed.close,
                 self.call.strike if self.call else None,
                 self.put.strike if self.put else None,
                 self.settings.strike_step)
@@ -1404,12 +1582,6 @@ class VwmaStrategyWorker(TradeControls):
             self._ensure_candles_backfilled(call_inst, now, rest)
             self._ensure_candles_backfilled(put_inst, now, rest)
 
-            if self.strategy.armed_side is not None:
-                LOG.info("[VWMA] Resetting %s arm due to dynamic strike change", self.strategy.armed_side)
-                self.strategy.armed_side = None
-                self.strategy.armed_candle_time = None
-                self.strategy.state = "MONITORING"
-
             on_new_instruments_cb([call_inst, put_inst])
             return True
 
@@ -1417,6 +1589,10 @@ class VwmaStrategyWorker(TradeControls):
         if self.position is not None or self.manual_paused:
             return
         sig_side, reason = self.strategy.check_entry_signal(now, require_fresh=True)
+        conditions = self.strategy.entry_conditions(now)
+        if not self.cycle_allows_entry(conditions.entry_side, conditions.valid):
+            self.strategy.blocking_reason = 'Re-entry locked after two consecutive re-entry SL hits; waiting for a fresh signal'
+            return
         self.strategy.blocking_reason = reason
         if sig_side is not None:
             allowed, why = check_can_enter(self.strategy_id, sig_side)
@@ -1464,7 +1640,11 @@ class VwmaStrategyWorker(TradeControls):
                 self._target_reentry = False
                 callback = getattr(self, "_can_enter_callback", None)
                 if callback is not None:
-                    self.evaluate_entry(tick.timestamp, callback, tick)
+                    self._entering_reentry = True
+                    try:
+                        self.evaluate_entry(tick.timestamp, callback, tick)
+                    finally:
+                        self._entering_reentry = False
                 return
             pos = self.strategy.position
             if pos is None or pos.security_id != tick.security_id:
@@ -1503,11 +1683,7 @@ class VwmaStrategyWorker(TradeControls):
     def _correlation(self, action: str) -> str:
         assert self.trading_date is not None
         prefix = ("VWM" if self.mode == "live" else "PVWM") if getattr(self.settings, 'index_name', 'NIFTY') == "NIFTY" else ("SVWM" if self.mode == "live" else "SPVWM")
-        if action == "E":
-            num = self.strategy.trades_today + self.strategy.entry_attempts_today + 1
-        else:
-            num = self.strategy.trades_today
-        return f"{prefix}-{self.trading_date:%Y%m%d}-{num:02d}-{action}"
+        return f"{prefix}-{self.trading_date:%Y%m%d}-{uuid4().hex[:8]}-{action}"[:30]
 
     def enter(self, side: Side, reference_price: float, timestamp: datetime) -> None:
         with self.lock:
@@ -1518,8 +1694,16 @@ class VwmaStrategyWorker(TradeControls):
             corr = self._correlation("E")
             inst_candles = self.strategy.candles_1m.get(instrument.security_id, [])
             ref_price = reference_price
-            stop_price = self.strategy.calculate_stop_price(ref_price, instrument.tick_size)
-            target_price = self.strategy.calculate_target_price(ref_price, instrument.tick_size)
+            cycle_stage = int(self._entry_cycle()['fills'])
+            if cycle_stage == 0 and getattr(self, "_entering_reentry", False):
+                cycle_stage = 1
+            is_reentry = cycle_stage > 0
+            controls = self.trade_controls()
+            entry_lots = self.cycle_entry_lots(self.runtime_entry_lots)
+            target_points, stop_points = self.cycle_entry_distances()
+            stop_price = round_to_tick(max(instrument.tick_size, ref_price - stop_points),
+                                       instrument.tick_size, "down")
+            target_price = round_to_tick(ref_price + target_points, instrument.tick_size, "up")
             partial_target_price = self.strategy.calculate_partial_target_price(ref_price, instrument.tick_size)
             signal = EntrySignal(
                 side=side, timestamp=timestamp,
@@ -1528,7 +1712,7 @@ class VwmaStrategyWorker(TradeControls):
             self.store.record_intent(
                 corr, "ENTRY", {
                     "side": side, "security_id": instrument.security_id,
-                    "lots": self.runtime_entry_lots,
+                    "lots": entry_lots,
                     "ref_price": ref_price, "stop": stop_price, "target": target_price,
                     "partial_target": partial_target_price},
                 strategy_id=self.strategy_id, product_type=self.product_type,
@@ -1537,11 +1721,13 @@ class VwmaStrategyWorker(TradeControls):
             self.strategy.entry_attempts_today += 1
             try:
                 pos = self.broker.enter(
-                    instrument, signal, lots=self.runtime_entry_lots,
-                    target_points=self.runtime_points_target, risk=None, correlation_id=corr,
+                    instrument, signal, lots=entry_lots,
+                    target_points=target_points, risk=None, correlation_id=corr,
                     product_type=self.product_type, strategy_id=self.strategy_id,
-                    stop_price=stop_price)
+                    stop_price=stop_price, with_protective_stop=True)
                 pos.partial_target_price = partial_target_price
+                pos.is_reentry = is_reentry
+                pos.entry_stage = cycle_stage
             except Exception as exc:
                 self.strategy.entry_failed(side)
                 self.store.update_order_intent(corr, "FAILED", reason=str(exc))
@@ -1553,6 +1739,7 @@ class VwmaStrategyWorker(TradeControls):
                 return
 
             self.strategy.on_entry_filled(pos)
+            self.record_cycle_entry()
             self.start_exit_plan(pos)
             self.store.update_order_intent(corr, "FILLED", broker_order_id=pos.broker_order_id)
             self.store.record_entry(pos, self.mode)
@@ -1614,10 +1801,9 @@ class VwmaStrategyWorker(TradeControls):
                         result.exit_fill.quantity, result.pnl,
                         remaining_quantity_already_updated=True)
                 pos.lots = max(1, (pos.remaining_quantity or 0) // instrument.lot_size)
-                if self.mode == "live" and isinstance(self.broker, DhanLiveBroker):
-                    self.broker.update_protective_stop(pos)
                 self.store.record_partial_exit(
                     pos.trade_id, pos.remaining_quantity or 0, result.exit_fill, result.pnl)
+                self.store.update_order_intent(corr, "FILLED", broker_order_id=result.exit_fill.order_id)
                 self.save_day()
                 self.store.event(
                     "INFO", "PARTIAL_EXIT_FILLED", trade_id=pos.trade_id,
@@ -1638,6 +1824,8 @@ class VwmaStrategyWorker(TradeControls):
                 return {"ok": True, "message": f"Exited {target_lots} lot(s) ({result.exit_fill.quantity} qty) at ₹{result.exit_fill.average_price:.2f}"}
             except Exception as exc:
                 LOG.exception("[VWMA] Partial exit failed")
+                self.store.update_order_intent(corr, "RECONCILIATION_REQUIRED" if pos.execution_pending else "FAILED", reason=str(exc))
+                self.save_day()
                 self.store.event("ERROR", "PARTIAL_EXIT_FAILED", trade_id=pos.trade_id,
                                  error=str(exc), strategy_id=self.strategy_id)
                 return {"ok": False, "status_code": 502, "error": f"Partial exit failed: {exc}"}
@@ -1739,16 +1927,20 @@ class VwmaStrategyWorker(TradeControls):
 
     def finish_close(self, result: TradeResult) -> None:
         self._target_reentry = result.reason == "Fixed Target Hit"
+        self.record_cycle_exit(result.reason)
         self._last_exit_security = result.exit_fill.security_id
         with self.lock:
             pos = self.strategy.position
             if pos is None:
                 return
-            self.store.record_exit(pos.trade_id, result)
+            self.store.record_exit(pos.trade_id, result,
+                                   max(pos.highest_price or pos.entry_price,
+                                       result.exit_fill.average_price))
             self.strategy.on_position_closed(result)
             self.save_day()
             self.set_phase("MONITORING",
                            f"{result.reason}; P/L {result.pnl:+.2f}")
+            self.pause_after_alternating_losses()
             self.store.event(
                 "INFO", "EXIT_FILLED", trade_id=pos.trade_id,
                 side=pos.side, strike=pos.strike,

@@ -38,6 +38,35 @@ def test_telegram_unconfigured_does_not_start():
     bot.stop()
 
 
+def test_alerts_are_throttled_and_halt_mute_discards_queue(monkeypatch):
+    clock = {'now': 1000.0}
+    monkeypatch.setattr('quick_scalp_live.telegram.time_module.monotonic',
+                        lambda: clock['now'])
+    bot = TelegramBot('token', '123', lambda: {}, lambda a, p: {})
+    bot.notify_alert('Exit failed', 'first')
+    bot.notify_alert('Exit failed', 'duplicate with changing detail')
+    assert bot._outbound_queue.qsize() == 1
+    bot.set_muted(True, discard_pending=True)
+    assert bot.muted and bot._outbound_queue.empty()
+    clock['now'] += 301
+    bot.notify_alert('Exit failed', 'muted')
+    assert bot._outbound_queue.empty()
+    bot.send('operator reply', force=True)
+    assert bot._outbound_queue.qsize() == 1
+    bot.set_muted(False)
+    assert not bot.muted
+
+
+def test_telegram_halt_and_monitor_commands_use_engine_controls():
+    calls = []
+    bot = TelegramBot('token', '123', lambda: {},
+                      lambda action, payload: calls.append((action, payload)) or {'ok': True})
+    assert 'HALTED' in bot._dispatch_command('/halt')
+    assert calls[-1] == ('emergency_halt', {})
+    assert 'MONITORING RESUMED' in bot._dispatch_command('/monitor')
+    assert calls[-1] == ('resume_monitoring', {})
+
+
 def test_telegram_command_help():
     bot = TelegramBot("test_token", "12345", lambda: {}, lambda a, p: {})
     reply = bot._dispatch_command("/help")

@@ -23,6 +23,69 @@ def call_instrument() -> Instrument:
                       23950, "CALL", START.date(), 65, 0.05)
 
 
+def test_quick_scalp_allows_only_one_filled_entry_per_leg():
+    strategy = QuickScalpStrategy(time(9, 16), time(15, 14), time(15, 15),
+                                  reentry_vwap_gap=10, reentry_vwap_gap_max=60)
+    strategy.configure_leg('CALL', call_instrument(), 100,
+                           [candle(0, 100, 100, 100, 100)])
+    entered = START + timedelta(minutes=1)
+    assert strategy.try_entry('CALL', entered, 101, None)
+    position = Position('HIGH', 'CALL', 'CALL-ID', 'CALL', 23950,
+                        65, 1, 101, 120, 91, .05, entered)
+    strategy.entry_filled(position)
+    strategy.try_entry('CALL', entered, 115, None)
+    strategy.add_completed_candle('CALL', candle(1, 101, 115, 100, 110))
+    strategy.position_closed(entered + timedelta(seconds=30), 110)
+    later = entered + timedelta(minutes=1)
+    assert strategy.try_entry('CALL', later, 114, None) is None
+    assert strategy.try_entry('CALL', later, 116, None, 99, 100) is None
+    strategy.add_completed_candle('CALL', candle(2, 110, 116, 100, 110))
+    assert strategy.try_entry('CALL', later + timedelta(minutes=1), 116, None, 101, 100) is None
+    assert strategy.try_entry('CALL', later + timedelta(minutes=1), 116.05, None, 101, 100) is None
+
+
+@pytest.mark.parametrize("limit", [10, 20])
+def test_reentry_gap_counts_call_and_put_together_and_requires_more_than_sl(limit):
+    strategy = QuickScalpStrategy(
+        time(9, 17), time(15, 14), time(15, 15),
+        reentry_vwap_gap=limit, reentry_vwap_gap_max=60)
+    history = [candle(0, 100, 100, 100, 100)]
+    strategy.configure_leg("CALL", call_instrument(), 100, history)
+    put = Instrument("PUT-ID", "NSE_FNO", "OPTIDX", "INDEX PUT", 23900, "PUT", START.date(), 65, .05)
+    strategy.configure_leg("PUT", put, 100, history)
+    now = START + timedelta(minutes=3)
+    # First trade is exempt, even at a large premium to VWAP.
+    assert strategy.try_entry("CALL", now, 100 + limit + 1, None)
+    strategy.entry_failed("CALL")
+    assert sum(leg.trade_count for leg in strategy.legs.values()) == 0
+    position = Position("ENTRY", "CALL", "CALL-ID", "INDEX CALL", 23950,
+                        65, 1, 100, 110, 90, .05, now)
+    strategy.entry_filled(position)
+    strategy.position = None
+    # A CALL fill makes the next PUT subject to the same SL-sized minimum gap.
+    assert strategy.try_entry("PUT", now, 100 + limit, None) is None
+    assert not strategy.legs["PUT"].pending
+    assert strategy.try_entry("PUT", now, 100 + limit + .05, None)
+
+
+@pytest.mark.parametrize("maximum", [20.0, 60.0])
+def test_quick_scalp_reentry_rejects_gap_above_index_maximum(maximum):
+    strategy = QuickScalpStrategy(
+        time(9, 17), time(15, 14), time(15, 15),
+        reentry_vwap_gap=10, reentry_vwap_gap_max=maximum)
+    history = [candle(0, 100, 100, 100, 100)]
+    strategy.configure_leg("CALL", call_instrument(), 100, history)
+    now = START + timedelta(minutes=3)
+    position = Position("ENTRY", "CALL", "CALL-ID", "INDEX CALL", 23950,
+                        65, 1, 100, 110, 90, .05, now)
+    strategy.entry_filled(position)
+    strategy.position = None
+    assert strategy.try_entry("CALL", now + timedelta(minutes=1), 100 + maximum, None) is None
+    strategy.entry_failed("CALL")
+    assert strategy.try_entry(
+        "CALL", now + timedelta(minutes=1), 100 + maximum + .05, None) is None
+
+
 def test_itm_plus_one_matches_approved_selection():
     assert itm_plus_one_strikes(23916.05) == (23850.0, 24000.0)
     assert itm_plus_one_strikes(24000.0) == (23900.0, 24100.0)
@@ -180,7 +243,8 @@ def test_trailing_sl_ratchet_and_ten_point_cap():
 
 
 def test_reentry_flow_and_debounce():
-    strategy = QuickScalpStrategy(time(9, 17), time(15, 14), time(15, 15))
+    strategy = QuickScalpStrategy(
+        time(9, 17), time(15, 14), time(15, 15), reentry_vwap_gap=5)
     history = [candle(0, 96, 100, 94, 96), candle(1, 97, 99, 95, 98)]
     strategy.configure_leg("CALL", call_instrument(), 100, history)
 
@@ -209,13 +273,9 @@ def test_reentry_flow_and_debounce():
     current_next_min = candle(5, 99, 109, 98, 108, 100)
     sig2 = strategy.try_entry("CALL", START + timedelta(minutes=5, seconds=5),
                               108.0, current_next_min, nifty_spot=23530.0, nifty_vwap=23500.0)
-    assert sig2 is not None
-    assert sig2.trigger_price == 108.0
-    pos2 = Position("T2", "CALL", "CALL-ID", "NIFTY CALL", 23950,
-                    65, 1, 108.0, 118.0, 98.0, 0.05, START + timedelta(minutes=5, seconds=5))
-    strategy.entry_filled(pos2)
-    assert strategy.legs["CALL"].trade_count == 2
-    assert not strategy.legs["CALL"].used
+    assert sig2 is None
+    assert strategy.legs["CALL"].trade_count == 1
+    assert strategy.legs["CALL"].used
 
     # Trade 2 exits at 09:21:00
     strategy.position_closed(exit_time=START + timedelta(minutes=6))
@@ -224,13 +284,9 @@ def test_reentry_flow_and_debounce():
     current_t3 = candle(7, 99, 107, 98, 106, 100)
     sig3 = strategy.try_entry("CALL", START + timedelta(minutes=7, seconds=5),
                               106.0, current_t3, nifty_spot=23530.0, nifty_vwap=23500.0)
-    assert sig3 is not None
-    pos3 = Position("T3", "CALL", "CALL-ID", "NIFTY CALL", 23950,
-                    65, 1, 106.0, 116.0, 96.0, 0.05, START + timedelta(minutes=7, seconds=5))
-    strategy.entry_filled(pos3)
-    assert strategy.legs["CALL"].trade_count == 3
-    # By default, max trade limit is removed (unlimited re-entries)
-    assert not strategy.legs["CALL"].used
+    assert sig3 is None
+    assert strategy.legs["CALL"].trade_count == 1
+    assert strategy.legs["CALL"].used
 
     # Trade 3 exits
     strategy.position_closed(exit_time=START + timedelta(minutes=8))
@@ -239,8 +295,7 @@ def test_reentry_flow_and_debounce():
     current_t4 = candle(9, 99, 108, 98, 107, 100)
     sig4 = strategy.try_entry("CALL", START + timedelta(minutes=9, seconds=5),
                               107.0, current_t4, nifty_spot=23530.0, nifty_vwap=23500.0)
-    assert sig4 is not None
-    assert sig4.trigger_price == 107.0
+    assert sig4 is None
 
     # If leg is explicitly locked (e.g. session end or manual lock), entry is blocked
     strategy.legs["CALL"].used = True
