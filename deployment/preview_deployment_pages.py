@@ -1,0 +1,162 @@
+"""Run the real DashboardServer with synthetic data so the Updated Dashboard and Strategy pages
+can be checked in a browser:  python deployment/preview_deployment_pages.py [port]   (login: op / pw)."""
+import math
+import random
+import sys
+import threading
+import time
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from quick_scalp_live.dashboard import DashboardServer
+from quick_scalp_live.deployments import param_specs
+from quick_scalp_live.marketdata import aggregate_1m_to_3m, aggregate_1m_to_5m
+from quick_scalp_live.models import Candle
+
+IST = ZoneInfo("Asia/Kolkata")
+PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8791
+random.seed(7)
+NOW = datetime.now(IST).replace(second=0, microsecond=0)
+OPEN = NOW.replace(hour=9, minute=15)
+if NOW < OPEN + timedelta(minutes=90):
+    OPEN = NOW - timedelta(minutes=150)
+BASE_PRICE = {"13": 22560.0, "51": 73040.0, "46001": 142.0, "46002": 118.0, "51001": 310.0, "46003": 96.0}
+
+
+def series(sid):
+    rng, price, out, t = random.Random(int(sid)), BASE_PRICE[sid], [], OPEN
+    vol = price * (0.0009 if len(sid) == 2 else 0.012)
+    while t <= NOW:
+        o = price
+        c = max(1.0, o + rng.gauss(0, vol))
+        out.append(Candle(sid, t, round(o, 2), round(max(o, c) + abs(rng.gauss(0, vol / 2)), 2),
+                          round(min(o, c) - abs(rng.gauss(0, vol / 2)), 2), round(c, 2), rng.randint(50, 900)))
+        price, t = c, t + timedelta(minutes=1)
+    return out
+
+
+SERIES = {sid: series(sid) for sid in BASE_PRICE}
+
+
+def candles(security_id, tf):
+    if tf not in (1, 3, 5):
+        return {"ok": False, "status_code": 422, "error": "tf must be 1, 3 or 5"}
+    bars = SERIES.get(security_id)
+    if bars is None:
+        return {"ok": False, "status_code": 404, "error": "Instrument is not subscribed yet"}
+    if security_id == "51001":
+        return {"ok": False, "status_code": 202, "pending": True, "error": "refreshing"}
+    bars = aggregate_1m_to_3m(bars) if tf == 3 else aggregate_1m_to_5m(bars) if tf == 5 else bars
+    return {"ok": True, "security_id": security_id, "symbol": "X", "tf": tf,
+            "candles": [{"time": int(b.timestamp.timestamp()) + 19800, "open": b.open, "high": b.high,
+                         "low": b.low, "close": b.close, "volume": b.volume} for b in bars]}
+
+
+def iso(minutes_ago):
+    return (NOW - timedelta(minutes=minutes_ago)).isoformat()
+
+
+def trade(i, sid, sec, symbol, side, mins_in, mins_out, pin, pout, qty, mode="paper"):
+    closed = pout is not None
+    return dict(trade_id=f"T{i}", strategy_id=sid, security_id=sec, symbol=symbol, side=side,
+                entry_time=iso(mins_in), exit_time=iso(mins_out) if closed else None, entry_price=pin,
+                exit_price=pout, quantity=qty, remaining_quantity=0 if closed else qty,
+                profit_loss=round((pout - pin) * qty, 2) if closed else None,
+                status="CLOSED" if closed else "OPEN", execution_mode=mode, lots=1)
+
+
+DEPLOYMENTS = [
+    dict(strategy_id="NIFTY_QS1_EXISTING", mode="paper", phase="MONITORING", manual_paused=False, realized_pnl=1820.5,
+         message="Waiting for entry conditions", position=None,
+         deployment=dict(id="NIFTY_QS1_EXISTING", name="Nifty scalp · 2 lots", type="QS_NIFTY", label="Nifty Quick Scalp",
+                         mode="paper", created_at=iso(300), params={}),
+         trade_controls=dict(entry_lots=2, target_points=12, sl_points=8, trailing_mode="VWAP_1M", trailing_lots=0),
+         contracts={"CALL": dict(security_id="46001", symbol="NIFTY-22650-CE", strike=22650, lot_size=65)}),
+    dict(strategy_id="NIFTY_N22_INDEX_CONSENSUS", mode="paper", phase="MONITORING", manual_paused=True, realized_pnl=-640.0,
+         message="Paused", position=None,
+         deployment=dict(id="NIFTY_N22_INDEX_CONSENSUS", name="N2 · 5m exit", type="N2", label="Nifty Supertrend (N2)",
+                         mode="paper", created_at=iso(200), params={}),
+         trade_controls=dict(entry_lots=3, target_points=0, sl_points=9, exit_rule="INDEX_ST_3M"),
+         contracts={"PUT": dict(security_id="46002", symbol="NIFTY-22500-PE", strike=22500, lot_size=65)}),
+    dict(strategy_id="SENSEX_QS3_EXISTING", mode="paper", phase="MONITORING", manual_paused=False, realized_pnl=0,
+         message="", position=None,
+         deployment=dict(id="SENSEX_QS3_EXISTING", name="Sensex slow chart", type="QS_SENSEX", label="Sensex Quick Scalp",
+                         mode="paper", created_at=iso(100), params={}),
+         trade_controls=dict(entry_lots=1, target_points=20, sl_points=0),
+         contracts={"CALL": dict(security_id="51001", symbol="SENSEX-73000-CE", strike=73000, lot_size=20)}),
+]
+
+TRADES = [
+    trade(1, "EXISTING", "46001", "NIFTY-22650-CE", "CALL", 110, 80, 128.0, 141.5, 65, "live"),
+    trade(2, "EXISTING", "46001", "NIFTY-22650-CE", "CALL", 60, 45, 139.0, 133.0, 65, "live"),
+    trade(3, "NIFTY_INDEX_CONSENSUS", "46002", "NIFTY-22500-PE", "PUT", 95, 70, 120.0, 131.0, 130),
+    trade(4, "NIFTY_INDEX_CONSENSUS", "46002", "NIFTY-22500-PE", "PUT", 30, 5, None, None, 130) if False else
+    trade(4, "NIFTY_INDEX_CONSENSUS", "46002", "NIFTY-22500-PE", "PUT", 20, 0, 121.0, None, 130),
+    trade(5, "NIFTY_QS1_EXISTING", "46001", "NIFTY-22650-CE", "CALL", 70, 40, 132.0, 150.0, 130),
+    trade(6, "NIFTY_N22_INDEX_CONSENSUS", "46002", "NIFTY-22500-PE", "PUT", 50, 30, 119.0, 112.5, 195),
+]
+for t in TRADES:                       # an open position's contract trades near the chart's last price
+    if t["status"] == "OPEN":
+        t["ltp"] = 118.0
+
+
+def status():
+    last = lambda sid: SERIES[sid][-1].close
+    return dict(
+        ok=True, timestamp=NOW.isoformat(), trading_date=NOW.date().isoformat(), phase="MONITORING",
+        market_feed_connected=True, feed_safe_for_entries=True,
+        recent=dict(trades=TRADES),
+        existing_strategy=dict(strategy_id="EXISTING", mode="live", phase="MONITORING", manual_paused=False,
+                               realized_pnl=7660.0, position=None, message="Flat — waiting for a signal",
+                               trade_controls=dict(entry_lots=3, target_points=15, sl_points=10, trailing_mode="VWAP_1M", trailing_lots=0),
+                               legs={"CALL": dict(security_id="46001", symbol="NIFTY-22650-CE")}),
+        sensex_existing_strategy=dict(strategy_id="SENSEX_EXISTING", mode="paper", phase="MONITORING", manual_paused=True,
+                                      realized_pnl=0, position=None, message="Paused",
+                                      trade_controls=dict(entry_lots=1, target_points=20, sl_points=0, trailing_mode="VWAP_1M", trailing_lots=0),
+                                      legs={"CALL": dict(security_id="51001", symbol="SENSEX-73000-CE")}),
+        index_consensus_strategy=dict(strategy_id="NIFTY_INDEX_CONSENSUS", mode="paper", phase="IN_TRADE", manual_paused=False,
+                                      realized_pnl=715.0, message="",
+                                      position=dict(trade_id="T4", symbol="NIFTY-22500-PE", side="PUT", security_id="46002",
+                                                    quantity=130, remaining_quantity=130, entry_price=121.0, last_price=118.0,
+                                                    hard_stop_price=112.0, target_price=140.0),
+                                      trade_controls=dict(entry_lots=2, target_points=0, sl_points=9, exit_rule="INDEX_ST_3M"),
+                                      contracts={"PUT": dict(security_id="46002", symbol="NIFTY-22500-PE")}),
+        deployments=DEPLOYMENTS)
+
+
+def control(action, payload):
+    if action != "deployment_control":
+        return {"ok": True, "message": "ok"}
+    cmd, sid = payload.get("command"), payload.get("id")
+    if cmd == "create":
+        n = len(DEPLOYMENTS) + 4
+        kind = payload["type"]
+        row = dict(strategy_id=f"NIFTY_QS{n}_EXISTING", mode="paper", phase="PAUSED", manual_paused=True, realized_pnl=0,
+                   position=None, message="", deployment=dict(id=f"NIFTY_QS{n}_EXISTING", name=payload["name"], type=kind,
+                   label="Nifty Quick Scalp", mode="paper", created_at=iso(0), params=payload.get("params", {})),
+                   trade_controls=payload.get("params", {}), contracts={})
+        if payload.get("params", {}).get("entry_lots", 1) < 1:
+            return {"ok": False, "status_code": 422, "error": "Lots must be between 1 and 100"}
+        DEPLOYMENTS.append(row)
+        return {"ok": True, "message": f"{payload['name']} deployed to paper (paused). Press Start to run it."}
+    row = next((r for r in DEPLOYMENTS if r["strategy_id"] == sid), None)
+    if row is None:
+        return {"ok": False, "status_code": 404, "error": "Unknown or retired deployment"}
+    if cmd == "start":
+        row["manual_paused"] = False
+    elif cmd == "pause":
+        row["manual_paused"] = True
+    elif cmd == "update":
+        row["trade_controls"].update(payload.get("params", {}))
+    elif cmd == "retire":
+        row.update(retired=True, position=None)
+    return {"ok": True, "message": "saved"}
+
+
+server = DashboardServer("127.0.0.1", PORT, "op", "pw", status, control, candles_provider=candles)
+server.start()
+print("READY", PORT, flush=True)
+while True:
+    time.sleep(1)
