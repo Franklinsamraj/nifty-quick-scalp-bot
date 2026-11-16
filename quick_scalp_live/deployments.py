@@ -1,12 +1,19 @@
-"""Runtime-deployable *paper* instances of Quick Scalp and Nifty Supertrend (N2).
+"""Runtime-deployable instances (variations) of Quick Scalp and Nifty Supertrend (N2).
 
 Each deployment is an extra worker with its own unique ``strategy_id``.  Every
 persistence table, order correlation and dashboard grouping is already keyed by
 ``strategy_id``, so a deployment needs no schema change: its id *is* its
 trades' ``strategy_id``.
 
-Release 1 is paper only.  Deployed workers are built without a live broker, so
-even a bug elsewhere cannot send them to the real market.
+Paper deployments are built without a live broker, so even a bug elsewhere
+cannot send them to the real market.  Live deployments need the service-level
+live confirmation, an explicit ``confirm: "LIVE"`` on creation, and stay inside
+the live caps below.  They are always created (and restored) paused.
+
+Live N2 deployments with identical entry settings share one entry order
+(``CombinedEntryBroker``): the fill is split into separate positions, each
+with its own protective stop, exit plan and dashboard row.  Exits stay per
+deployment because each one has its own targets and trail.
 
 Everything here runs on the trading event-loop thread (control actions,
 ticks, timer), exactly like the built-in workers.
@@ -20,7 +27,11 @@ from datetime import date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from uuid import uuid4
+
+from .broker import BrokerError, round_to_tick
 from .index_consensus_worker import IndexConsensusWorker
+from .models import Position
 from .nifty_st_worker import NiftyStWorker
 from .workers import ExistingStrategyWorker
 
@@ -30,7 +41,12 @@ MARKET_OPEN = time(9, 15)
 
 REGISTRY_MODE, REGISTRY_KEY = "system", "DEPLOYMENTS"
 MAX_ACTIVE = 6
+MAX_LIVE_ACTIVE = 3        # live deployments running at once
+MAX_LIVE_LOTS = 10         # per live deployment, including funds-based sizing
+MAX_COMBINED_LOTS = 30     # one combined entry order
 RETRY_SECONDS = 10.0
+MODES = ("paper", "live")
+LIVE_CONFIRMATION = "LIVE"
 
 # The id *format* is load-bearing (see trade_controls.is_s1, broker exchange and
 # stop-anchoring rules): QS ids must end _EXISTING, Sensex ids must start
@@ -44,11 +60,12 @@ ID_PATTERN = re.compile(r"^(NIFTY_QS|SENSEX_QS|NIFTY_N2)\d{1,5}(_EXISTING|_INDEX
 
 # Parameters accepted from the UI. Values are validated by the workers' own
 # update_trade_controls(), the single source of truth for ranges and rules.
-QS_PARAMS = ("entry_lots", "target_points", "sl_points", "trailing_mode", "trailing_lots",
-             "retrace_multiplier", "retrace_percent")
-N2_PARAMS = ("entry_lots", "target_points", "sl_points", "exit_rule", "partial_exit_lots",
-             "partial_exit_price", "partial_exit_rule", "retrace_points", "retrace_percent",
-             "funds_percent", "call_strike_offset", "put_strike_offset")
+QS_PARAMS = ("entry_lots", "target_points", "target_percent", "sl_points", "trailing_mode",
+             "trailing_lots", "retrace_multiplier", "retrace_percent", "exit_ladder")
+N2_PARAMS = ("entry_lots", "target_points", "target_percent", "sl_points", "exit_rule",
+             "exit_ladder", "partial_exit_lots", "partial_exit_price", "partial_exit_rule",
+             "retrace_points", "retrace_percent", "funds_percent", "strike_mode",
+             "call_strike_offset", "put_strike_offset", "target_premium", "premium_use")
 ALLOWED_PARAMS = {"QS_NIFTY": QS_PARAMS, "QS_SENSEX": QS_PARAMS, "N2": N2_PARAMS}
 
 
@@ -59,9 +76,13 @@ def param_specs() -> dict[str, list[dict[str, Any]]]:
     """
     qs = [
         dict(key="entry_lots", label="Lots", kind="int", min=1, max=100, default=1),
-        dict(key="target_points", label="Target (points)", kind="number", min=0.05, default=10),
+        dict(key="target_points", label="Final target (points)", kind="number", min=0.05, default=10),
+        dict(key="target_percent", label="Final target (% of premium)", kind="number", min=0, default=0,
+             help="0 = use points; e.g. 30 = entry premium + 30%"),
         dict(key="sl_points", label="Stop-loss (points)", kind="number", min=0, default=0,
              help="0 = no fixed stop; the trailing rule protects the trade"),
+        dict(key="exit_ladder", label="Profit-booking ladder", kind="ladder", default=[],
+             help="Up to 3 levels: target in points or % of premium, exit lots or % of open lots"),
         dict(key="trailing_mode", label="Trailing", kind="select", default="VWAP_1M",
              options=["VWAP_1M", "SUPERTREND_1M", "SUPERTREND_3M", "SUPERTREND_10_2_1M", "MA_CROSSOVER_1M"]),
         dict(key="trailing_lots", label="Trailing lots", kind="int", min=0, max=100, default=0,
@@ -71,12 +92,18 @@ def param_specs() -> dict[str, list[dict[str, Any]]]:
     ]
     n2 = [
         dict(key="entry_lots", label="Lots", kind="int", min=1, max=100, default=1),
-        dict(key="target_points", label="Target (points)", kind="number", min=0, default=0,
-             help="0 = no fixed target"),
+        dict(key="target_points", label="Final target (points)", kind="number", min=0, default=0,
+             help="0 = no fixed target; the remainder trails on the exit rule"),
+        dict(key="target_percent", label="Final target (% of premium)", kind="number", min=0, default=0,
+             help="0 = use points; e.g. 30 = entry premium + 30%"),
         dict(key="sl_points", label="Stop-loss (points)", kind="number", min=0, default=0,
              help="0 = no fixed stop"),
-        dict(key="exit_rule", label="Exit rule", kind="select", default="INDEX_ST_3M",
-             options=sorted(NiftyStWorker.EXIT_RULES)),
+        dict(key="exit_rule", label="Trail / exit rule", kind="select", default="INDEX_ST_3M",
+             options=sorted(NiftyStWorker.EXIT_RULES),
+             help="INDEX_ST_3M = hold until the Nifty 3m Supertrend reverses"),
+        dict(key="exit_ladder", label="Profit-booking ladder", kind="ladder", default=[],
+             help="Up to 3 levels: target in points or % of premium, exit lots or % of open lots. "
+                  "Use instead of the single partial exit below."),
         dict(key="partial_exit_lots", label="Partial exit lots", kind="int", min=0, max=99, default=0),
         dict(key="partial_exit_price", label="Partial exit price", kind="number", min=0, default=0),
         dict(key="partial_exit_rule", label="Partial exit rule", kind="select", default="OFF",
@@ -84,8 +111,18 @@ def param_specs() -> dict[str, list[dict[str, Any]]]:
         dict(key="retrace_points", label="Retrace points", kind="number", min=0, default=0),
         dict(key="retrace_percent", label="Retrace %", kind="select", default=0, options=[0, 10, 20]),
         dict(key="funds_percent", label="Funds % (0 = fixed lots)", kind="int", min=0, max=100, default=0),
-        dict(key="call_strike_offset", label="CE strike offset", kind="int", min=-1, max=1, default=0),
+        dict(key="strike_mode", label="Strike selection", kind="select", default="ATM",
+             options=["ATM", "PREMIUM"],
+             help="ATM = ATM/ITM offsets below; PREMIUM = strike whose premium is nearest the target"),
+        dict(key="call_strike_offset", label="CE strike offset", kind="int", min=-1, max=1, default=0,
+             help="1 = one strike ITM, -1 = one strike OTM"),
         dict(key="put_strike_offset", label="PE strike offset", kind="int", min=-1, max=1, default=0),
+        dict(key="target_premium", label="Target premium (Rs)", kind="number", min=5, default=200,
+             show_if=dict(strike_mode="PREMIUM")),
+        dict(key="premium_use", label="Premium strike is used for", kind="select", default="TRADE",
+             options=["TRADE", "BOTH"], show_if=dict(strike_mode="PREMIUM"),
+             help="TRADE = ATM/ITM gives the signal, the order buys the premium strike; "
+                  "BOTH = the premium strike gives the signal and is traded"),
     ]
     return {"QS_NIFTY": qs, "QS_SENSEX": qs, "N2": n2}
 
@@ -96,6 +133,102 @@ def _fail(status: int, message: str) -> dict[str, Any]:
 
 def is_deployment_id(strategy_id: str) -> bool:
     return bool(ID_PATTERN.match(str(strategy_id or "")))
+
+
+class CombinedEntryBroker:
+    """Live broker wrapper for live N2 deployments.
+
+    ``enter`` asks the manager for peers that would take the identical entry
+    right now (same signature, same order contract, own entry gate and risk
+    policy passing).  With peers it places ONE order for the summed lots, then
+    splits the confirmed fill: every member gets its own Position, its own
+    protective stop and its own bookkeeping.  Everything else delegates.
+    """
+
+    def __init__(self, live: Any, manager: "DeploymentManager"):
+        self._live = live
+        self._manager = manager
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._live, name)
+
+    def enter(self, instrument: Any, signal: Any, *, lots: int, correlation_id: str,
+              strategy_id: str = "EXISTING", stop_price: float | None = None,
+              with_protective_stop: bool = True, target_points: float = 10.0,
+              product_type: str = "INTRADAY", **kwargs: Any) -> Position:
+        peers = self._manager.combinable_peers(strategy_id, instrument, signal.side,
+                                               float(signal.trigger_price), lots,
+                                               getattr(signal, "timestamp", None))
+        if not peers:
+            return self._live.enter(instrument, signal, lots=lots, correlation_id=correlation_id,
+                                    strategy_id=strategy_id, stop_price=stop_price,
+                                    with_protective_stop=with_protective_stop,
+                                    target_points=target_points, product_type=product_type,
+                                    **kwargs)
+        total = lots + sum(peer_lots for _, peer_lots in peers)
+        kwargs.pop("target_price", None)
+        kwargs.pop("risk", None)
+        combined = self._live.enter(instrument, signal, lots=total, correlation_id=correlation_id,
+                                    strategy_id=strategy_id, stop_price=None, risk=None,
+                                    with_protective_stop=False, target_points=target_points,
+                                    product_type=product_type, **kwargs)
+        fill = float(combined.entry_price)
+        leader_sl = (float(signal.trigger_price) - float(stop_price)
+                     if with_protective_stop and stop_price is not None else 0.0)
+        members = [strategy_id] + [peer.strategy_id for peer, _ in peers]
+        audit = dict(combined_order_id=correlation_id, combined_leader=strategy_id,
+                     combined_members=members, combined_lots=total)
+        self._manager.bot.store.event("INFO", "COMBINED_ENTRY_FILLED", strategy_id=strategy_id,
+                                      correlation_id=correlation_id, members=members,
+                                      lots=total, security_id=instrument.security_id,
+                                      average_price=fill, broker_order_id=combined.broker_order_id)
+        for peer, peer_lots in peers:
+            _, peer_sl = peer.cycle_entry_distances()
+            peer_target = peer.runtime_target_points
+            corr = (f"NICL-{datetime.now(IST):%Y%m%d}-{uuid4().hex[:8]}-E")[:30]
+            try:
+                position = self._slice(combined, instrument, corr, peer.strategy_id, peer_lots,
+                                       float(peer_sl), float(peer_target), product_type, audit)
+                peer.adopt_combined_entry(signal.side, signal.timestamp, position, signal)
+            except Exception as exc:   # the shares are at the broker: never lose track silently
+                LOG.error("Combined entry share for %s failed: %s", peer.strategy_id, exc)
+                self._manager.bot.store.event("ERROR", "COMBINED_ENTRY_SHARE_FAILED",
+                                              strategy_id=peer.strategy_id, error=str(exc),
+                                              correlation_id=correlation_id)
+        # The leader's share returns to the leader's normal enter() bookkeeping.
+        return self._slice(combined, instrument, correlation_id, strategy_id, lots, leader_sl,
+                           float(target_points), product_type, audit)
+
+    def _slice(self, combined: Position, instrument: Any, trade_id: str, strategy_id: str,
+               lots: int, sl_points: float, target_points: float, product_type: str,
+               audit: dict[str, Any]) -> Position:
+        tick = instrument.tick_size
+        fill = float(combined.entry_price)
+        quantity = lots * instrument.lot_size
+        stop = 0.0
+        if sl_points > 0:
+            stop = max(tick, round_to_tick(fill - sl_points, tick, "down"))
+            if stop >= fill:
+                stop = max(tick, round_to_tick(fill - tick, tick, "down"))
+        position = Position(
+            trade_id=trade_id, side=combined.side, security_id=combined.security_id,
+            symbol=combined.symbol, strike=combined.strike, quantity=quantity, lots=lots,
+            entry_price=fill, target_price=round_to_tick(fill + target_points, tick, "up"),
+            hard_stop_price=stop, tick_size=tick, opened_at=combined.opened_at,
+            broker_order_id=combined.broker_order_id, last_price=fill,
+            strategy_id=strategy_id, product_type=product_type, remaining_quantity=quantity,
+            execution_broker=combined.execution_broker)
+        position.exit_plan = dict(audit)
+        if stop > 0:
+            try:
+                position.protective_order_id = self._live._place_protective_stop(
+                    instrument, quantity, stop, trade_id + "S", product_type=product_type)
+            except Exception:
+                # Same rule as a single entry: never hold an unprotected share.
+                self._live._emergency_flatten_partial(instrument.security_id, quantity,
+                                                      trade_id + "F", product_type=product_type)
+                raise BrokerError(f"Protective stop failed for {strategy_id}; its share was flattened")
+        return position
 
 
 class DeploymentManager:
@@ -139,13 +272,20 @@ class DeploymentManager:
     def active_count(self) -> int:
         return len(self.deployed)
 
+    def live_count(self) -> int:
+        return sum(1 for worker in self.deployed.values() if worker.mode == "live")
+
     def describe(self, strategy_id: str, prices: dict[str, float]) -> dict[str, Any]:
         spec, worker = self.specs[strategy_id], self.deployed[strategy_id]
         result = dict(worker.status(prices))
+        result["mode"] = worker.mode
         result.update(
             deployment=dict(id=spec["id"], name=spec["name"], type=spec["type"],
                             label=TYPES[spec["type"]]["label"], mode=spec.get("mode", "paper"),
-                            created_at=spec.get("created_at"), params=spec.get("params", {})),
+                            created_at=spec.get("created_at"), params=spec.get("params", {}),
+                            source=spec.get("source")),
+            entry_signature=(list(worker.entry_signature())
+                             if hasattr(worker, "entry_signature") else None),
             strategy_id=strategy_id,
             restart_paused=strategy_id in getattr(self.bot, "_restart_paused_strategy_ids", set()),
             trade_controls=worker.trade_controls(),
@@ -180,21 +320,77 @@ class DeploymentManager:
     def _build(self, spec: dict[str, Any]) -> Any:
         bot, kind, sid = self.bot, spec["type"], spec["id"]
         settings = self._settings_for(kind)
-        # live_broker=None on purpose: release 1 deployments can never go live.
+        live = spec.get("mode", "paper") == "live"
+        live_broker = None   # paper deployments can never reach the real market
+        if live:
+            if getattr(bot, "live_broker", None) is None:
+                raise ValueError("Live broker is not configured")
+            live_broker = (CombinedEntryBroker(bot.live_broker, self) if kind == "N2"
+                           else bot.live_broker)
         if kind in ("QS_NIFTY", "QS_SENSEX"):
             worker = ExistingStrategyWorker(
                 settings, bot.store, bot.paper_broker, bot.telegram,
-                live_broker=None, paper_broker=bot.paper_broker, strategy_id=sid)
+                live_broker=live_broker, paper_broker=bot.paper_broker, strategy_id=sid)
         else:
             worker = NiftyStWorker(
                 settings, bot.store, bot.paper_broker, bot.telegram,
-                live_broker=None, paper_broker=bot.paper_broker, strategy_id=sid)
+                live_broker=live_broker, paper_broker=bot.paper_broker, strategy_id=sid)
             worker.history_executor = bot._history_executor
             worker.subscribe = bot._on_new_instruments
             worker._can_enter_callback = bot.check_can_enter
         worker.strategy_name = spec["name"]
-        worker.mode = "paper"
+        if live:
+            worker.set_mode("live")   # enforces the service-level live confirmation
+            self._cap_live_lots(worker)
+        else:
+            worker.mode = "paper"
         return worker
+
+    @staticmethod
+    def _cap_live_lots(worker: Any) -> None:
+        if hasattr(worker, "entry_lots_for_order"):
+            sized = worker.entry_lots_for_order
+
+            def capped(side: Any, price: Any) -> int:
+                return min(int(sized(side, price)), MAX_LIVE_LOTS)
+            worker.entry_lots_for_order = capped
+
+    # ------------------------------------------------------ combined entries
+    def combinable_peers(self, strategy_id: str, instrument: Any, side: str, price: float,
+                         leader_lots: int, now: datetime | None = None) -> list[tuple[Any, int]]:
+        """Live N2 deployments that would take this exact entry right now."""
+        leader = self.deployed.get(strategy_id)
+        if leader is None or getattr(leader, "mode", "") != "live" \
+                or not hasattr(leader, "entry_signature"):
+            return []
+        signature = leader.entry_signature()
+        now = now or datetime.now(IST)
+        peers: list[tuple[Any, int]] = []
+        total = int(leader_lots)
+        for sid, worker in self.deployed.items():
+            if sid == strategy_id or not isinstance(worker, NiftyStWorker) or worker.mode != "live":
+                continue
+            try:
+                if worker.entry_signature() != signature:
+                    continue
+                target = worker.order_instrument(side)
+                if target is None or target.security_id != instrument.security_id:
+                    continue
+                if sid in getattr(self.bot, "_restart_paused_strategy_ids", set()):
+                    continue
+                if not worker.would_enter_now(side, now):
+                    continue
+                allowed, _ = self.bot.check_can_enter(sid, side)
+                if not allowed:
+                    continue
+                lots = int(worker.entry_lots_for_order(side, price))
+            except Exception as exc:   # a peer problem only means "not combined"
+                LOG.info("[DEPLOYMENT %s] not combined: %s", sid, exc)
+                continue
+            if lots >= 1 and total + lots <= MAX_COMBINED_LOTS:
+                peers.append((worker, lots))
+                total += lots
+        return peers
 
     def _adopt(self, worker: Any) -> None:
         """Start a new worker paused, behind the restart gate, like every built-in worker."""
@@ -230,6 +426,11 @@ class DeploymentManager:
                     or sid not in self.deployed:
                 return _fail(404, "Unknown or retired deployment")
             worker = self.deployed[sid]
+            if command == "clone":
+                return self._clone(sid, payload)
+            if command == "ladder":
+                return worker.configure_exit_ladder(payload.get("exit_ladder") or [],
+                                                    payload.get("target_percent"))
             if command == "update":
                 return self._update(sid, worker, payload)
             if command in ("start", "resume"):
@@ -249,8 +450,8 @@ class DeploymentManager:
         if kind not in TYPES:
             return _fail(422, "type must be one of " + ", ".join(TYPES))
         mode = str(payload.get("mode", "paper")).lower()
-        if mode != "paper":
-            return _fail(422, "Live deployments are not available yet; deploy to paper")
+        if mode not in MODES:
+            return _fail(422, "mode must be paper or live")
         name = " ".join(str(payload.get("name", "")).split())
         if not 1 <= len(name) <= 40:
             return _fail(422, "name must be 1-40 characters")
@@ -259,11 +460,17 @@ class DeploymentManager:
         if kind == "QS_SENSEX" and not getattr(self.bot.settings, "sensex_enabled", False):
             return _fail(422, "Sensex is disabled in configuration")
         params = self._clean_params(kind, payload.get("params"))
+        if mode == "live":
+            refused = self._live_refusal(payload, params)
+            if refused:
+                return refused
 
         seq = self._next
         sid = f"{TYPES[kind]['prefix']}{seq}{TYPES[kind]['suffix']}"
-        spec = dict(id=sid, seq=seq, name=name, type=kind, params=params, mode="paper",
+        spec = dict(id=sid, seq=seq, name=name, type=kind, params=params, mode=mode,
                     status="active", created_at=datetime.now(IST).isoformat())
+        if payload.get("source"):
+            spec["source"] = str(payload["source"])
         worker = self._build(spec)
         if params:
             result = worker.update_trade_controls(params)   # validates; ValueError -> 422
@@ -276,9 +483,42 @@ class DeploymentManager:
         self._adopt(worker)
         self._save()
         self.bot.store.event("INFO", "DEPLOYMENT_CREATED", strategy_id=sid, type=kind,
-                             name=name, params=params, execution_mode="paper")
-        return {"ok": True, "message": f"{name} deployed to paper (paused). Press Start to run it.",
+                             name=name, params=params, execution_mode=mode)
+        if mode == "live":
+            starter = getattr(self.bot, "_ensure_order_feed_started", None)
+            if starter is not None:
+                starter()
+        return {"ok": True, "message": f"{name} deployed to {mode.upper()} (paused). Press Start to run it.",
                 "deployment": self.describe(sid, self.bot.latest_prices)}
+
+    def _live_refusal(self, payload: dict[str, Any], params: dict[str, Any]) -> dict[str, Any] | None:
+        if str(payload.get("confirm", "")).upper() != LIVE_CONFIRMATION:
+            return _fail(422, 'Live deployments place real orders; send confirm: "LIVE"')
+        if getattr(self.bot.settings, "live_confirmation", "") != "I_UNDERSTAND_REAL_ORDERS":
+            return _fail(422, "Live trading is locked for this service")
+        if self.live_count() >= MAX_LIVE_ACTIVE:
+            return _fail(409, f"At most {MAX_LIVE_ACTIVE} live deployments; retire one first")
+        return self._live_lots_refusal(params)
+
+    @staticmethod
+    def _live_lots_refusal(params: dict[str, Any]) -> dict[str, Any] | None:
+        try:
+            lots = int(float(params.get("entry_lots", 1)))
+        except (TypeError, ValueError):
+            return None   # the worker's own validator reports the bad value
+        if lots > MAX_LIVE_LOTS:
+            return _fail(422, f"Live deployments are capped at {MAX_LIVE_LOTS} lots")
+        return None
+
+    def _clone(self, sid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Run the same setup in the other mode (or a copy in the same mode)."""
+        spec = self.specs[sid]
+        mode = str(payload.get("mode", "paper")).lower()
+        suffix = " (live)" if mode == "live" else " (paper)"
+        name = str(payload.get("name") or (spec["name"][:40 - len(suffix)] + suffix))
+        return self._create({"type": spec["type"], "mode": mode, "name": name,
+                             "params": dict(spec.get("params", {})),
+                             "confirm": payload.get("confirm"), "source": sid})
 
     def _update(self, sid: str, worker: Any, payload: dict[str, Any]) -> dict[str, Any]:
         spec = self.specs[sid]
@@ -289,6 +529,10 @@ class DeploymentManager:
             spec["name"] = worker.strategy_name = name
         if "params" in payload:
             params = self._clean_params(spec["type"], payload["params"])
+            if worker.mode == "live":
+                refused = self._live_lots_refusal(params)
+                if refused:
+                    return refused
             if params:
                 result = worker.update_trade_controls(params)
                 if isinstance(result, dict) and result.get("ok") is False:

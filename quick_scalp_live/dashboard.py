@@ -211,6 +211,30 @@ class DashboardServer:
         def strategy_page():
             return page('strategy.html')
 
+        @self.app.get('/trades', response_class=HTMLResponse, dependencies=[auth])
+        def trades_page():
+            return page('trades.html')
+
+        @self.app.get('/assets/nav.js', dependencies=[auth])
+        def nav_script():
+            from pathlib import Path
+            source = Path(__file__).with_name('static') / 'nav.js'
+            return Response(source.read_bytes(), media_type='application/javascript',
+                            headers={'Cache-Control': 'no-cache'})
+
+        @self.app.get('/api/trades', dependencies=[auth])
+        def trade_log(start: str | None = None, end: str | None = None,
+                      execution_mode: str | None = None, strategy_id: str | None = None,
+                      limit: int = 2000) -> JSONResponse:
+            if self.store is None:
+                return JSONResponse({"ok": False, "error": "Trade store unavailable"}, status_code=503)
+            try:
+                return JSONResponse({"ok": True, "trades": self.store.trade_log(
+                    start=start, end=end, execution_mode=execution_mode,
+                    strategy_id=strategy_id, limit=limit)})
+            except ValueError as exc:
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=422)
+
         @self.app.get('/assets/lightweight-charts.js', dependencies=[auth])
         def chart_library():
             from pathlib import Path
@@ -219,11 +243,12 @@ class DashboardServer:
 
         @self.app.get('/api/deployments', dependencies=[auth])
         def deployments_list():
-            from .deployments import MAX_ACTIVE, TYPES, param_specs
+            from .deployments import MAX_ACTIVE, MAX_LIVE_ACTIVE, MAX_LIVE_LOTS, TYPES, param_specs
             status = self.status_provider() or {}
             return {'ok': True, 'deployments': status.get('deployments', []),
                     'types': {key: dict(value) for key, value in TYPES.items()},
-                    'params': param_specs(), 'max_active': MAX_ACTIVE}
+                    'params': param_specs(), 'max_active': MAX_ACTIVE,
+                    'max_live': MAX_LIVE_ACTIVE, 'max_live_lots': MAX_LIVE_LOTS}
 
         @self.app.post('/api/deployments', dependencies=[auth])
         def deployments_create(request: Request, value: dict[str, Any] = Body(...)):
@@ -238,12 +263,14 @@ class DashboardServer:
                 'deployment_control', {**value, 'command': 'update', 'id': deployment_id}))
 
         @self.app.post('/api/deployments/{deployment_id}/{command}', dependencies=[auth])
-        def deployments_command(deployment_id: str, command: str, request: Request):
+        def deployments_command(deployment_id: str, command: str, request: Request,
+                                body: dict[str, Any] | None = Body(None)):
             self._require_control_header(request)
-            if command not in {'start', 'pause', 'exit', 'retire'}:
+            if command not in {'start', 'pause', 'exit', 'retire', 'clone', 'ladder'}:
                 raise HTTPException(status_code=404, detail='Unknown deployment command')
+            value = dict(body or {}) if command in {'clone', 'ladder'} else {}
             return JSONResponse(self._command(
-                'deployment_control', {'command': command, 'id': deployment_id}))
+                'deployment_control', {**value, 'command': command, 'id': deployment_id}))
 
         @self.app.get('/api/candles', dependencies=[auth])
         def candles(security_id: str, tf: int = 1):

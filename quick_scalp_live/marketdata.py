@@ -201,6 +201,23 @@ class DhanRestClient:
             chain = load_chain()
             return node(call_strike, "ce"), node(put_strike, "pe")
 
+    def fresh_option_chain(self, expiry: date, underlying_security_id: str = "13",
+                           underlying_segment: str = "IDX_I") -> dict[str, Any]:
+        """Uncached option chain with live premiums (paced like every data call)."""
+        body = self.data_post("/optionchain", {
+            "UnderlyingScrip": int(underlying_security_id),
+            "UnderlyingSeg": underlying_segment,
+            "Expiry": expiry.isoformat(),
+        })
+        data = body.get("data", {}) if isinstance(body, dict) else {}
+        chain = data.get("oc", {}) if isinstance(data, dict) else {}
+        if not isinstance(chain, dict) or not chain:
+            raise DhanApiError("Dhan option chain is invalid")
+        # Security ids never change intraday; refresh the id cache as a bonus.
+        self._option_chain_cache[(underlying_security_id, underlying_segment, expiry,
+                                  datetime.now(IST).date())] = chain
+        return chain
+
     def best_bid(self, instrument: Instrument) -> float:
         """Fresh REST depth snapshot for an explicitly requested dashboard buy."""
         import math

@@ -88,6 +88,28 @@ DEPLOYMENTS = [
          contracts={"CALL": dict(security_id="51001", symbol="SENSEX-73000-CE", strike=73000, lot_size=20)}),
 ]
 
+LADDER_PLAN = dict(exit_rule="INDEX_ST_3M", target_percent=0, ladder=[
+    dict(name="T1", price=131.0, trigger="points", value=10, qty="lots", amount=1, done=True, result="Exited 1 lot(s)"),
+    dict(name="T2", price=145.2, trigger="percent", value=20, qty="percent", amount=50, done=False, result=None)])
+SIG = ["NiftyStWorker", "live", "INTRADAY", "ATM", 0, 0, None, None]
+for n, (name, lots) in enumerate((("N2 live · ladder T1/T2", 3), ("N2 live · fixed 10 pts", 2)), start=5):
+    sid = f"NIFTY_N2{n}_INDEX_CONSENSUS"
+    DEPLOYMENTS.append(dict(
+        strategy_id=sid, mode="live", phase="POSITION_OPEN", manual_paused=False, realized_pnl=420.0 * n,
+        message="", entry_signature=SIG,
+        position=dict(trade_id=f"NICL-{n}", symbol="NIFTY-22500-PE", side="PUT", security_id="46002", lots=lots,
+                      quantity=65 * lots, remaining_quantity=65 * lots, entry_price=121.0, last_price=133.5,
+                      highest_price=136.0, hard_stop_price=111.0, target_price=0,
+                      exit_plan=dict(LADDER_PLAN, combined_order_id="NICL-COMBINED", combined_members=["A", "B"])),
+        deployment=dict(id=sid, name=name, type="N2", label="Nifty Supertrend (N2)", mode="live",
+                        created_at=iso(90), params={}, source="NIFTY_N22_INDEX_CONSENSUS" if n == 6 else None),
+        trade_controls=dict(entry_lots=lots, target_points=10 if n == 6 else 0, sl_points=10, exit_rule="INDEX_ST_3M",
+                            exit_ladder=[dict(trigger="points", value=10, qty="lots", amount=1),
+                                         dict(trigger="percent", value=20, qty="percent", amount=50)] if n == 5 else [],
+                            strike_mode="PREMIUM" if n == 6 else "ATM", target_premium=200, premium_use="TRADE",
+                            call_strike_offset=0, put_strike_offset=0),
+        contracts={"PUT": dict(security_id="46002", symbol="NIFTY-22500-PE", strike=22500, lot_size=65)}))
+
 TRADES = [
     trade(1, "EXISTING", "46001", "NIFTY-22650-CE", "CALL", 110, 80, 128.0, 141.5, 65, "live"),
     trade(2, "EXISTING", "46001", "NIFTY-22650-CE", "CALL", 60, 45, 139.0, 133.0, 65, "live"),
@@ -120,7 +142,7 @@ def status():
                                       realized_pnl=715.0, message="",
                                       position=dict(trade_id="T4", symbol="NIFTY-22500-PE", side="PUT", security_id="46002",
                                                     quantity=130, remaining_quantity=130, entry_price=121.0, last_price=118.0,
-                                                    hard_stop_price=112.0, target_price=140.0),
+                                                    hard_stop_price=112.0, target_price=140.0, lots=2, exit_plan=LADDER_PLAN),
                                       trade_controls=dict(entry_lots=2, target_points=0, sl_points=9, exit_rule="INDEX_ST_3M"),
                                       contracts={"PUT": dict(security_id="46002", symbol="NIFTY-22500-PE")}),
         deployments=DEPLOYMENTS)
@@ -152,10 +174,23 @@ def control(action, payload):
         row["trade_controls"].update(payload.get("params", {}))
     elif cmd == "retire":
         row.update(retired=True, position=None)
+    elif cmd == "ladder":
+        return {"ok": True, "message": f"Exit ladder saved: {len(payload.get('exit_ladder') or [])} pending level(s)"}
+    elif cmd == "clone":
+        return {"ok": True, "message": f"{row['deployment']['name']} copy deployed to {payload.get('mode', 'paper').upper()} (paused)."}
     return {"ok": True, "message": "saved"}
 
 
-server = DashboardServer("127.0.0.1", PORT, "op", "pw", status, control, candles_provider=candles)
+import tempfile
+from pathlib import Path
+from quick_scalp_live.models import Position
+from quick_scalp_live.store import StateStore
+STORE = StateStore(Path(tempfile.mkdtemp()) / "preview.sqlite3")
+for i, (sid, mode, days) in enumerate((("NIFTY_INDEX_CONSENSUS", "live", 0), ("NIFTY_N25_INDEX_CONSENSUS", "live", 1),
+                                       ("EXISTING", "live", 2), ("NIFTY_QS1_EXISTING", "paper", 0))):
+    STORE.record_entry(Position(f"LOG{i}", "PUT", "46002", "NIFTY-22500-PE", 22500, 130, 2, 121.0, 140.0, 111.0, 0.05,
+                                NOW - timedelta(days=days, minutes=40), strategy_id=sid), mode)
+server = DashboardServer("127.0.0.1", PORT, "op", "pw", status, control, candles_provider=candles, store=STORE)
 server.start()
 print("READY", PORT, flush=True)
 while True:

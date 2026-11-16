@@ -52,19 +52,27 @@ input:focus,select:focus{outline:2px solid color-mix(in srgb,var(--accent) 50%,t
 .empty{border:1px dashed var(--border);border-radius:14px;padding:24px;text-align:center;color:var(--muted)}
 details.retired{margin-top:10px;color:var(--muted)}details.retired summary{cursor:pointer;font-size:13px}
 details.retired div{padding:6px 0;font-size:13px}
+.pill.live{color:#fff;background:var(--down);border-color:var(--down)}
+.field.wide{grid-column:1/-1}
+.lad{display:grid;gap:6px;margin-top:2px}
+.lad .lr{display:grid;grid-template-columns:22px 1.2fr 1fr 1.1fr 1fr;gap:6px;align-items:center;font-size:12px}
+.lad .lr b{color:var(--muted)}
+.lad select,.lad input{padding:6px 7px!important;font-size:12px!important}
+.group{display:inline-flex;gap:6px;align-items:center;font-size:12px;color:var(--muted);margin-top:4px}
+.mode label.live-on{border-color:var(--down)}
+@media (max-width:520px){.lad .lr{grid-template-columns:20px 1fr 1fr}}
 </style>
 </head>
 <body>
 <div class="top">
-  <div class="brand"><h1>Strategy Deployments</h1><p>Deploy extra instances of your strategies with their own parameters</p></div>
+  <div class="brand"><h1>Strategies</h1><p>Run variations of your strategies side by side, each with its own parameters, in Live or Paper</p></div>
   <nav>
-    <a class="btn primary" href="/updated">Updated Dashboard</a>
-    <a class="btn" href="/">Trading dashboard</a>
+    <a class="btn primary" href="/updated">Dashboard</a>
     <button class="btn" id="theme" type="button">Theme</button>
   </nav>
 </div>
 <main>
-  <div class="notice"><b>Paper only for now.</b> Deployments run on live market data with simulated fills; they never place real orders, never block your three live strategies, and never count toward the live P&amp;L lock. Live deployment arrives in a later release. Entry windows and re-entry rules follow each strategy's built-in rules and cannot be changed per deployment.</div>
+  <div class="notice"><b>Paper</b> variations use live market data with simulated fills and never place orders. <b>Live</b> variations place real orders: they need a confirmation, start paused, count toward the live P&amp;L lock, and are capped (<span id="liveCaps">3 live · 10 lots each</span>). Live N2 variations with identical entry settings share <b>one combined entry order</b> to save brokerage; each still gets its own position, stop and exit plan. Entry windows follow each strategy's built-in rules.</div>
 
   <section class="panel" aria-labelledby="new-h">
     <h2 id="new-h">New deployment</h2>
@@ -73,7 +81,7 @@ details.retired div{padding:6px 0;font-size:13px}
     <label for="name">Name</label>
     <input type="text" id="name" maxlength="40" placeholder="e.g. Nifty scalp · 2 lots · tight stop" autocomplete="off">
     <label>Mode</label>
-    <div class="mode"><label><input type="radio" name="mode" value="paper" checked> Paper</label><label class="off" title="Live deployment is not available yet"><input type="radio" name="mode" value="live" disabled> Live <span class="pill">soon</span></label></div>
+    <div class="mode" id="modeBox"><label><input type="radio" name="mode" value="paper" checked> Paper</label><label><input type="radio" name="mode" value="live"> Live <span class="pill live">real orders</span></label></div>
     <div class="fields" id="newFields"></div>
     <div class="err" id="newErr" role="alert"></div><div class="ok-msg" id="newOk" role="status"></div>
     <div class="actions"><button class="btn primary" id="deploy" type="button">Deploy to paper</button><button class="btn" id="reset" type="button">Reset form</button></div>
@@ -111,8 +119,35 @@ function defaults(kind){
   var out={},base=(status&&status[BASE_KEY[kind]]&&status[BASE_KEY[kind]].trade_controls)||{};
   (DATA.params[kind]||[]).forEach(function(p){out[p.key]=base[p.key]!=null?base[p.key]:p.default});return out;
 }
+function ladderHtml(id,value){
+  var lv=Array.isArray(value)?value:[],h='<div class="lad" id="'+id+'" data-k="exit_ladder" data-kind="ladder">';
+  for(var i=0;i<3;i++){var l=lv[i]||{};
+    h+='<div class="lr" data-row><b>T'+(i+1)+'</b><select data-l="trigger" aria-label="T'+(i+1)+' target type"><option value="points"'+(l.trigger!=='percent'?' selected':'')+'>+ points</option><option value="percent"'+(l.trigger==='percent'?' selected':'')+'>+ % premium</option></select>'+
+      '<input data-l="value" type="number" min="0" step="any" inputmode="decimal" placeholder="target" aria-label="T'+(i+1)+' target" value="'+esc(l.value!=null?l.value:'')+'">'+
+      '<select data-l="qty" aria-label="T'+(i+1)+' quantity type"><option value="lots"'+(l.qty!=='percent'?' selected':'')+'>lots</option><option value="percent"'+(l.qty==='percent'?' selected':'')+'>% of open</option></select>'+
+      '<input data-l="amount" type="number" min="0" step="any" inputmode="decimal" placeholder="exit" aria-label="T'+(i+1)+' quantity" value="'+esc(l.amount!=null?l.amount:'')+'"></div>'}
+  return h+'</div>';
+}
+function readLadder(el){
+  var out=[];
+  Array.prototype.forEach.call(el.querySelectorAll('[data-row]'),function(r,i){
+    var g=function(k){return r.querySelector('[data-l="'+k+'"]').value},v=g('value'),a=g('amount');
+    if(v===''&&a==='')return;
+    if(v===''||a==='')throw new Error('Ladder T'+(i+1)+': enter both the target and the quantity');
+    out.push({trigger:g('trigger'),value:Number(v),qty:g('qty'),amount:Number(a)});
+  });
+  return out;
+}
+function applyShowIf(root){
+  Array.prototype.forEach.call(root.querySelectorAll('[data-show-if]'),function(f){
+    var cond=JSON.parse(f.getAttribute('data-show-if')),ok=Object.keys(cond).every(function(k){var el=root.querySelector('[data-k="'+k+'"]');return el&&String(el.value)===String(cond[k])});
+    f.hidden=!ok;
+  });
+}
 function fieldHtml(prefix,p,value){
-  var id=prefix+'_'+p.key,h='<div class="field"><label for="'+id+'">'+esc(p.label)+'</label>';
+  var id=prefix+'_'+p.key,attrs=p.show_if?' data-show-if="'+esc(JSON.stringify(p.show_if))+'"':'';
+  if(p.kind==='ladder')return '<div class="field wide"'+attrs+'><label for="'+id+'">'+esc(p.label)+'</label>'+ladderHtml(id,value)+(p.help?'<small>'+esc(p.help)+'</small>':'')+'</div>';
+  var h='<div class="field"'+attrs+'><label for="'+id+'">'+esc(p.label)+'</label>';
   if(p.kind==='select'){h+='<select id="'+id+'" data-k="'+p.key+'" data-kind="select">'+p.options.map(function(o){return '<option value="'+esc(o)+'"'+(String(o)===String(value)?' selected':'')+'>'+esc(o)+'</option>'}).join('')+'</select>'}
   else{h+='<input type="number" id="'+id+'" data-k="'+p.key+'" data-kind="'+p.kind+'" value="'+esc(value)+'"'+(p.min!=null?' min="'+p.min+'"':'')+(p.max!=null?' max="'+p.max+'"':'')+' step="'+(p.kind==='int'?'1':'any')+'" inputmode="decimal">'}
   return h+(p.help?'<small>'+esc(p.help)+'</small>':'')+'</div>';
@@ -121,6 +156,8 @@ function readFields(root){
   var out={};
   Array.prototype.forEach.call(root.querySelectorAll('[data-k]'),function(el){
     var k=el.getAttribute('data-k'),kind=el.getAttribute('data-kind');
+    if(kind==='ladder'){out[k]=readLadder(el);return}
+    if(el.closest('[data-show-if]')&&el.closest('[data-show-if]').hidden)return;
     if(kind==='select'){var o=el.value;out[k]=/^-?\d+(\.\d+)?$/.test(o)?Number(o):o}
     else{if(el.value==='')throw new Error('Enter a value for '+el.previousSibling.textContent);out[k]=Number(el.value)}
   });
@@ -134,7 +171,13 @@ function renderTypes(){
 function renderNewFields(keepValues){
   var vals=keepValues?safeRead($('newFields')):defaults(selected);
   $('newFields').innerHTML=(DATA.params[selected]||[]).map(function(p){return fieldHtml('new',p,vals[p.key]!=null?vals[p.key]:p.default)}).join('');
+  applyShowIf($('newFields'));
 }
+document.addEventListener('change',function(e){var root=e.target.closest&&e.target.closest('.fields');if(root)applyShowIf(root)});
+function currentMode(){var r=document.querySelector('input[name=mode]:checked');return r?r.value:'paper'}
+function syncMode(){var live=currentMode()==='live';$('deploy').textContent=live?'Deploy to LIVE':'Deploy to paper';$('deploy').className='btn '+(live?'armed':'primary');
+  Array.prototype.forEach.call($('modeBox').children,function(l){l.className=(live&&l.querySelector('input').value==='live')?'live-on':''})}
+$('modeBox').addEventListener('change',syncMode);
 function safeRead(root){try{return readFields(root)}catch(e){return defaults(selected)}}
 $('types').addEventListener('change',function(e){if(e.target.name==='type'){selected=e.target.value;renderTypes()}});
 $('reset').addEventListener('click',function(){$('name').value='';renderNewFields(false);msg('newErr','');msg('newOk','')});
@@ -144,8 +187,10 @@ $('deploy').addEventListener('click',function(){
   var params,name=$('name').value.trim();
   if(!name){msg('newErr','Give the deployment a name');return}
   try{params=readFields($('newFields'))}catch(e){msg('newErr',e.message);return}
+  var mode=currentMode(),body={type:selected,name:name,mode:mode,params:params};
+  if(mode==='live'){if(!window.confirm('Deploy "'+name+'" to LIVE? It places real orders once you press Start.'))return;body.confirm='LIVE'}
   var b=$('deploy');b.disabled=true;
-  call('POST','/api/deployments',{type:selected,name:name,mode:'paper',params:params}).then(function(r){
+  call('POST','/api/deployments',body).then(function(r){
     msg('newOk',r.message||'Deployed');$('name').value='';return load();
   }).catch(function(e){msg('newErr',e.message)}).then(function(){b.disabled=false});
 });
@@ -161,32 +206,45 @@ function depHtml(row){
   var d=row.deployment,id=row.strategy_id,st=stateOf(row),p=row.position,open=!!p,tc=row.trade_controls||{},paused=!!row.manual_paused;
   var specs=DATA.params[d.type]||[];
   var vals={};specs.forEach(function(s){vals[s.key]=tc[s.key]!=null?tc[s.key]:s.default});
-  var h='<article class="dep" data-id="'+esc(id)+'"><header><div><h3>'+esc(d.name)+'</h3><div class="sub">'+esc(d.label)+' · '+esc(id)+'</div></div><div class="tags"><span class="pill paper">PAPER</span><span class="pill '+st[1]+'"><i></i>'+esc(st[0])+'</span></div></header>';
+  var mode=String(row.mode||d.mode||'paper').toLowerCase(),other=mode==='live'?'paper':'live';
+  var h='<article class="dep" data-id="'+esc(id)+'"><header><div><h3>'+esc(d.name)+'</h3><div class="sub">'+esc(d.label)+' · '+esc(id)+(d.source?' · copy of '+esc(d.source):'')+'</div></div><div class="tags"><span class="pill '+mode+'">'+mode.toUpperCase()+'</span><span class="pill '+st[1]+'"><i></i>'+esc(st[0])+'</span></div></header>';
+  var grp=GROUPS[id];if(grp&&grp.length>1)h+='<div class="group">Shares one entry order with: '+esc(grp.filter(function(x){return x!==id}).map(function(x){return NAMES[x]||x}).join(', '))+'</div>';
   h+='<div class="kv"><div><span>Booked </span><b class="'+cls(row.realized_pnl)+'">'+esc(inr(row.realized_pnl))+'</b></div>';
-  h+='<div><span>Lots </span><b>'+esc(tc.entry_lots!=null?tc.entry_lots:'—')+'</b></div><div><span>Target </span><b>'+esc(tc.target_points!=null?tc.target_points:'—')+'</b></div><div><span>SL </span><b>'+esc(tc.sl_points!=null?tc.sl_points:'—')+'</b></div>';
+  var tgt=Number(tc.target_percent)>0?tc.target_percent+'%':(tc.target_points!=null?tc.target_points+' pts':'—');
+  var strike=tc.strike_mode==='PREMIUM'?'≈₹'+tc.target_premium+(tc.premium_use==='TRADE'?' (order only)':' (signal + order)'):(tc.call_strike_offset!=null?'ATM'+(tc.call_strike_offset||tc.put_strike_offset?' ±offset':''):'');
+  var lad=(tc.exit_ladder||[]).map(function(l){return '+'+l.value+(l.trigger==='percent'?'%':'')+'→'+l.amount+(l.qty==='percent'?'%':'L')}).join(' ');
+  h+='<div><span>Lots </span><b>'+esc(tc.entry_lots!=null?tc.entry_lots:'—')+'</b></div><div><span>Target </span><b>'+esc(tgt)+'</b></div><div><span>SL </span><b>'+esc(tc.sl_points!=null?tc.sl_points:'—')+'</b></div>'+
+     (lad?'<div><span>Ladder </span><b>'+esc(lad)+'</b></div>':'')+(tc.exit_rule?'<div><span>Trail </span><b>'+esc(tc.exit_rule)+'</b></div>':'')+(strike?'<div><span>Strike </span><b>'+esc(strike)+'</b></div>':'');
   h+='<div><span>Position </span><b>'+(open?esc((p.symbol||'')+' @ '+Number(p.entry_price).toFixed(2)):'flat')+'</b></div></div>';
   if(row.message)h+='<div class="sub">'+esc(row.message)+'</div>';
   h+='<div class="actions">';
   h+=paused?'<button class="btn primary" data-a="start">Start</button>':'<button class="btn" data-a="pause">Pause</button>';
   h+='<button class="btn" data-a="edit">'+(editOpen[id]?'Close':'Edit parameters')+'</button>';
   if(open)h+=armBtn(id,'exit','Exit position','Confirm exit');
+  h+='<button class="btn" data-a="clone" data-mode="'+other+'">Run copy in '+other.toUpperCase()+'</button>';
   h+=armBtn(id,'retire','Retire','Confirm retire',open);
   h+='<a class="btn" href="/updated">View on dashboard</a></div>';
-  h+='<div class="edit'+(editOpen[id]?' on':'')+'" data-edit="'+esc(id)+'"><p class="hint">Saved settings apply to the next entry; an open position keeps its own exit plan.</p><div class="fields">'+specs.map(function(s){return fieldHtml('e'+id,s,vals[s.key])}).join('')+'</div><div class="err" data-err></div><div class="actions"><button class="btn primary" data-a="save">Save parameters</button></div></div>';
+  h+='<div class="edit'+(editOpen[id]?' on':'')+'" data-edit="'+esc(id)+'"><p class="hint">Saved settings apply to the next entry; an open position keeps its own exit plan (edit that on the Dashboard).</p><div class="fields">'+specs.map(function(s){return fieldHtml('e'+id,s,vals[s.key])}).join('')+'</div><div class="err" data-err></div><div class="actions"><button class="btn primary" data-a="save">Save parameters</button></div></div>';
   return h+'</article>';
 }
 function armBtn(id,action,label,confirmLabel,disabled){
   var on=armed[id+':'+action];
   return '<button class="btn danger'+(on?' armed':'')+'" data-a="'+action+'"'+(disabled?' disabled title="Exit the open position first"':'')+'>'+esc(on?confirmLabel:label)+'</button>';
 }
+var GROUPS={},NAMES={};
 function renderList(){
   var live=DATA.deployments.filter(function(r){return !r.retired}),gone=DATA.deployments.filter(function(r){return r.retired});
-  $('cap').textContent=live.length+' of '+DATA.max+' active';$('cap').className='pill '+(live.length>=DATA.max?'warn':'ok');
+  var bySig={};GROUPS={};NAMES={};
+  live.forEach(function(r){NAMES[r.strategy_id]=r.deployment.name;if(r.entry_signature&&String(r.mode)==='live'&&r.deployment.type==='N2'){var k=JSON.stringify(r.entry_signature);(bySig[k]=bySig[k]||[]).push(r.strategy_id)}});
+  Object.keys(bySig).forEach(function(k){bySig[k].forEach(function(id){GROUPS[id]=bySig[k]})});
+  var liveCount=live.filter(function(r){return String(r.mode)==='live'}).length;
+  $('cap').textContent=live.length+' of '+DATA.max+' active · '+liveCount+' of '+(DATA.maxLive||3)+' live';$('cap').className='pill '+(live.length>=DATA.max?'warn':'ok');
   $('deploy').title=live.length>=DATA.max?'Retire a deployment first':'';
   var ae=document.activeElement;
   // Never rebuild the list while someone is typing in an edit form (buttons must not block it).
   if(ae&&ae.matches&&ae.matches('input,select')&&ae.closest('[data-edit]'))return;
   $('list').innerHTML=live.length?live.map(depHtml).join(''):'<div class="empty">No deployments yet. Create one on the left — it will start paused.</div>';
+  Array.prototype.forEach.call($('list').querySelectorAll('.fields'),applyShowIf);
   $('retiredBox').hidden=!gone.length;$('retiredSum').textContent='Retired ('+gone.length+')';
   $('retired').innerHTML=gone.map(function(r){return '<div>'+esc(r.deployment.name)+' · '+esc(r.deployment.label)+' · '+esc(r.strategy_id)+' <span class="pill">history kept</span></div>'}).join('');
 }
@@ -199,6 +257,11 @@ $('list').addEventListener('click',function(e){
     err.className='err';
     try{params=readFields(box)}catch(x){err.textContent=x.message;err.className='err on';return}
     call('PUT','/api/deployments/'+encodeURIComponent(id),{params:params}).then(function(){editOpen[id]=false;return load()}).catch(function(x){err.textContent=x.message;err.className='err on'});return;
+  }
+  if(a==='clone'){
+    var mode=btn.getAttribute('data-mode'),body={mode:mode};
+    if(mode==='live'){if(!window.confirm('Create a LIVE copy with the same parameters? It places real orders once you press Start.'))return;body.confirm='LIVE'}
+    call('POST','/api/deployments/'+encodeURIComponent(id)+'/clone',body).then(load).catch(function(x){alert2(art,x.message)});return;
   }
   if(a==='exit'||a==='retire'){
     var key=id+':'+a;
@@ -213,8 +276,9 @@ function alert2(art,text){var el=art.querySelector('[data-err]');if(el){el.textC
 function load(){
   return Promise.all([fetch('/api/deployments',{cache:'no-store'}).then(function(r){if(!r.ok)throw new Error(r.status);return r.json()}),
                       fetch('/api/status',{cache:'no-store'}).then(function(r){return r.ok?r.json():null}).catch(function(){return null})]).then(function(res){
-    var d=res[0];status=res[1]||status;DATA.types=d.types;DATA.params=d.params;DATA.max=d.max_active;DATA.deployments=d.deployments||[];
-    if(!$('types').children.length)renderTypes();
+    var d=res[0];status=res[1]||status;DATA.types=d.types;DATA.params=d.params;DATA.max=d.max_active;DATA.maxLive=d.max_live;DATA.deployments=d.deployments||[];
+    if(d.max_live)$('liveCaps').textContent=d.max_live+' live · '+d.max_live_lots+' lots each';
+    if(!$('types').children.length){renderTypes();syncMode()}
     renderList();
   }).catch(function(){});
 }
@@ -223,5 +287,6 @@ load();setInterval(function(){if(!document.hidden)load()},3000);
 window.__strategy={load:load,DATA:DATA};
 })();
 </script>
+<script src="/assets/nav.js"></script>
 </body>
 </html>

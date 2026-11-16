@@ -33,25 +33,25 @@ const until = async (page, fn, arg, timeout = 10000) => {
 
       // ---------------- Updated Dashboard ----------------
       await page.goto(`${BASE}/updated`);
+      await page.evaluate(() => localStorage.removeItem('dash-view'));
+      await page.reload();
       await page.waitForSelector('.card .pnl .main');
-      await until(page, () => document.querySelectorAll('.card').length === 6);
-      await until(page, () => document.querySelectorAll('.chart canvas').length >= 4, null, 15000);
+      assert(await page.evaluate(() => !!document.getElementById('app-nav')), 'left navigation is mounted');
+      // Live is the default view: only live strategies and live deployments
+      assert.equal(await page.textContent('#viewSwitch .on'), 'Live');
+      await until(page, () => document.querySelectorAll('.card').length === 3);
+      await until(page, () => document.querySelectorAll('.chart canvas').length >= 2, null, 15000);
       assert.equal(await page.evaluate(() => typeof window.LightweightCharts), 'object', 'vendored chart library loaded');
-      const titles = await page.$$eval('.card h2', els => els.map(e => e.textContent));
-      assert.deepEqual(titles, ['Nifty Quick Scalp', 'Sensex Quick Scalp', 'Nifty Supertrend (N2)',
-                                'Nifty scalp · 2 lots', 'N2 · 5m exit', 'Sensex slow chart']);
-      const summary = await page.textContent('#summary');
-      assert(/Today · all strategies/.test(summary) && /Paper P&L/.test(summary) && /Live P&L/.test(summary));
-      // the open N2 position renders its block; flat cards say so
-      assert(/NIFTY-22500-PE/.test(await page.textContent('.card:nth-child(3) .posbox')));
-      assert(/Flat|Paused/.test(await page.textContent('.card:nth-child(1) .posbox')));
-      // booked + floating: N2 booked 715, floating (118-121)*130 = -390  => +325
-      assert(/\+₹325/.test(await page.textContent('.card:nth-child(3) .pnl .main')), 'net P&L = booked + floating');
-      // the pending (202) chart explains itself instead of looking broken
-      assert(/Loading (candles|chart)/.test(await page.textContent('.card:nth-child(6) .chart')));
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${label}: horizontal scroll`);
+      assert.deepEqual(await page.$$eval('.card h2', els => els.map(e => e.textContent)),
+                       ['Nifty Quick Scalp', 'N2 live · ladder T1/T2', 'N2 live · fixed 10 pts']);
+      assert(/Today · LIVE/.test(await page.textContent('#summary')));
+      assert.equal(await page.locator('.lvl').count(), 4, 'ladder levels shown on live positions');
+      assert(/✓ T1/.test(await page.textContent('.card:nth-child(2) .posbox')), 'fired ladder level is ticked');
+      assert(/Combined order/.test(await page.textContent('.card:nth-child(2) .posbox')));
+      assert.equal(await page.locator('.card:nth-child(2) details.exitplan').count(), 1, 'open position has an exit-plan editor');
+      assert.equal(await page.locator('.card:nth-child(2) [data-a=clone]').textContent(), 'Run copy in PAPER');
 
-      // view + timeframe switching refetches the right series
+      // view + timeframe switching refetches the right series (first live card: Nifty Quick Scalp)
       const first = page.locator('.card').first();
       const before = requests.length;
       await first.locator('[data-v="index"]').click();
@@ -61,6 +61,25 @@ const until = async (page, fn, arg, timeout = 10000) => {
       assert((await first.locator('[data-t="3"]').getAttribute('class')) === 'on');
       await first.locator('details.trades summary').click();
       assert((await first.locator('tbody tr').count()) >= 2, 'today trades listed');
+
+      // Paper view
+      await page.click('#viewSwitch [data-view="paper"]');
+      await until(page, () => document.querySelectorAll('.card').length === 5);
+      assert.deepEqual(await page.$$eval('.card h2', els => els.map(e => e.textContent)),
+                       ['Sensex Quick Scalp', 'Nifty Supertrend (N2)', 'Nifty scalp · 2 lots', 'N2 · 5m exit', 'Sensex slow chart']);
+      assert(/Today · PAPER/.test(await page.textContent('#summary')));
+      // the open N2 position renders its block; flat cards say so
+      assert(/NIFTY-22500-PE/.test(await page.textContent('.card:nth-child(2) .posbox')));
+      assert(/Flat|Paused/.test(await page.textContent('.card:nth-child(1) .posbox')));
+      // booked + floating: N2 booked 715, floating (118-121)*130 = -390  => +325
+      assert(/\+₹325/.test(await page.textContent('.card:nth-child(2) .pnl .main')), 'net P&L = booked + floating');
+      // the pending (202) chart explains itself instead of looking broken
+      await until(page, () => /Loading (candles|chart)/.test(document.querySelector('.card:nth-child(5) .chart').textContent));
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${label}: horizontal scroll`);
+      // the view choice is remembered
+      await page.reload();
+      await until(page, () => document.querySelector('#viewSwitch .on')?.textContent === 'Paper');
+      await page.click('#viewSwitch [data-view="live"]');
 
       // theme toggle flips the palette without errors
       await page.click('#theme');
@@ -77,15 +96,22 @@ const until = async (page, fn, arg, timeout = 10000) => {
       page.on('console', m => { if (m.type() === 'error' && !/status of 422|status of 40/.test(m.text())) problems.push(`strategy ${label} console: ${m.text()}`); });
       await page.goto(`${BASE}/strategy`);
       await page.waitForSelector('.dep');
-      assert.equal(await page.locator('.dep').count(), label === 'desktop' ? 3 : 3);
-      assert(/3 of 6 active/.test(await page.textContent('#cap')));
+      assert.equal(await page.locator('.dep').count(), 5);
+      assert(/5 of 6 active · 2 of 3 live/.test(await page.textContent('#cap')));
+      assert(/Shares one entry order with: N2 live · fixed 10 pts/.test(
+        await page.locator('.dep[data-id=NIFTY_N25_INDEX_CONSENSUS]').textContent()), 'combined-entry group shown');
       // parameter form is generated from the server schema and prefilled from the live strategy
-      assert.equal(await page.locator('#newFields [data-k]').count(), 7);        // Quick Scalp fields
+      assert.equal(await page.locator('#newFields [data-k]').count(), 9);        // Quick Scalp fields
       assert.equal(await page.inputValue('#new_entry_lots'), '3');                // from existing_strategy.trade_controls
       await page.check('input[name=type][value=N2]');
-      assert.equal(await page.locator('#newFields [data-k]').count(), 12);        // N2 fields
+      assert.equal(await page.locator('#newFields [data-k]').count(), 17);        // N2 fields
+      assert(await page.locator('#newFields [data-k=target_premium]').evaluate(e => e.closest('.field').hidden), 'premium fields hidden for ATM');
+      await page.selectOption('#newFields [data-k=strike_mode]', 'PREMIUM');
+      assert(!(await page.locator('#newFields [data-k=target_premium]').evaluate(e => e.closest('.field').hidden)), 'premium fields shown');
       await page.check('input[name=type][value=QS_NIFTY]');
-      assert(await page.locator('input[name=mode][value=live]').isDisabled(), 'live is disabled in release 1');
+      await page.check('input[name=mode][value=live]');
+      assert.equal(await page.textContent('#deploy'), 'Deploy to LIVE');
+      await page.check('input[name=mode][value=paper]');
 
       // validation errors from the server are shown, not swallowed
       await page.fill('#name', 'Bad lots');
@@ -103,7 +129,7 @@ const until = async (page, fn, arg, timeout = 10000) => {
       await page.fill('#new_entry_lots', '2');
       await page.click('#deploy');
       await page.waitForSelector('#newOk.on');
-      await until(page, () => document.querySelectorAll('.dep').length === 4);
+      await until(page, () => document.querySelectorAll('.dep').length === 6);
       const fresh = page.locator('.dep', { hasText: 'My new scalp' });
       assert(/PAUSED/.test(await fresh.textContent()));
       await fresh.locator('[data-a=start]').click();
@@ -117,10 +143,10 @@ const until = async (page, fn, arg, timeout = 10000) => {
 
       // retire needs a second, explicit click
       await fresh.locator('[data-a=retire]').click();
-      assert.equal(await page.locator('.dep').count(), 4, 'first click only arms the button');
+      assert.equal(await page.locator('.dep').count(), 6, 'first click only arms the button');
       assert(/Confirm retire/.test(await fresh.locator('[data-a=retire]').textContent()));
       await fresh.locator('[data-a=retire]').click();
-      await until(page, () => document.querySelectorAll('.dep').length === 3);
+      await until(page, () => document.querySelectorAll('.dep').length === 5);
       assert(/Retired \([1-9]\)/.test(await page.textContent('#retiredSum')));
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `strategy ${label}: horizontal scroll`);
       await page.screenshot({ path: path.join(OUT, `strategy-${label}.png`), fullPage: true });

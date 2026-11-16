@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Updated Dashboard</title>
+<title>Dashboard</title>
 <style>
 :root{--bg:#f4f6fb;--panel:#fff;--soft:#f0f3fa;--text:#16213a;--muted:#6b7794;--border:#e1e6f2;--up:#16a34a;--down:#dc2626;--accent:#4f46e5;--nifty:#2563eb;--sensex:#d97706;--dep:#7c3aed;--warn:#b45309;--shadow:0 1px 2px rgba(20,30,60,.06),0 6px 20px rgba(20,30,60,.06);color-scheme:light}
 :root[data-theme="dark"],:root[data-theme="midnight"]{--bg:#0d1220;--panel:#151c2f;--soft:#1b2440;--text:#e6ebf7;--muted:#8f9bb8;--border:#263050;--up:#34d399;--down:#f87171;--accent:#818cf8;--nifty:#60a5fa;--sensex:#fbbf24;--dep:#a78bfa;--warn:#fbbf24;--shadow:0 1px 2px rgba(0,0,0,.4),0 8px 24px rgba(0,0,0,.35);color-scheme:dark}
@@ -62,26 +62,55 @@ td.r,th.r{text-align:right}
 .empty{background:var(--panel);border:1px dashed var(--border);border-radius:16px;padding:28px;text-align:center;color:var(--muted)}
 .banner{display:none;margin:0 0 12px;padding:8px 12px;border-radius:10px;background:color-mix(in srgb,var(--down) 14%,var(--panel));border:1px solid var(--down);font-size:13px}
 .banner.on{display:block}
+.viewbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin:4px 0 10px}
+.viewseg{display:inline-flex;border:1px solid var(--border);border-radius:12px;overflow:hidden;background:var(--panel);box-shadow:var(--shadow)}
+.viewseg button{border:0;background:transparent;color:var(--muted);padding:9px 22px;font:inherit;font-size:14px;font-weight:700;cursor:pointer;min-width:96px}
+.viewseg button.on[data-view="live"]{background:var(--down);color:#fff}
+.viewseg button.on[data-view="paper"]{background:var(--accent);color:#fff}
+.viewnote{color:var(--muted);font-size:12px}
+.ladder{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.lvl{border:1px solid var(--border);border-radius:8px;padding:2px 8px;font-size:12px;background:var(--panel);font-variant-numeric:tabular-nums}
+.lvl.done{color:var(--up);border-color:color-mix(in srgb,var(--up) 45%,var(--border))}
+.acts{display:flex;flex-wrap:wrap;gap:6px;padding:10px 14px 0}
+.acts .btn{padding:5px 10px;font-size:12px}
+.btn.danger{color:var(--down);border-color:color-mix(in srgb,var(--down) 50%,var(--border))}
+.btn.armed{background:var(--down);border-color:var(--down);color:#fff}
+details.exitplan{margin:8px 14px 0;border:1px solid var(--border);border-radius:12px;background:var(--panel)}
+details.exitplan>summary{cursor:pointer;padding:8px 12px;font-size:13px;font-weight:600}
+.lform{padding:4px 12px 12px;display:grid;gap:8px}
+.lrow{display:grid;grid-template-columns:28px minmax(70px,1fr) minmax(64px,1fr) minmax(86px,1fr) minmax(64px,1fr);gap:6px;align-items:center;font-size:12px}
+.lrow b{color:var(--muted)}
+.lform input,.lform select{width:100%;border:1px solid var(--border);background:var(--soft);color:var(--text);border-radius:8px;padding:6px 7px;font:inherit;font-size:12px;min-width:0}
+.lform .foot{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between}
+.lform .foot label{display:flex;gap:6px;align-items:center;font-size:12px;color:var(--muted)}
+.lform .foot input{width:80px}
+.lmsg{font-size:12px}.lmsg.bad{color:var(--down)}.lmsg.good{color:var(--up)}
+@media (max-width:520px){.lrow{grid-template-columns:24px 1fr 1fr;}.lrow .q{grid-column:2}}
 footer{max-width:1500px;margin:8px auto 28px;color:var(--muted);font-size:12px;display:flex;flex-wrap:wrap;gap:6px 16px;justify-content:space-between}
 </style>
 </head>
 <body>
 <div class="top">
-  <div class="brand"><h1>Updated Dashboard</h1><p id="clock">Connecting…</p></div>
+  <div class="brand"><h1>Dashboard</h1><p id="clock">Connecting…</p></div>
   <nav>
     <span class="pill" id="feed"><i></i><span>Feed</span></span>
     <a class="btn primary" href="/strategy">+ Deploy strategy</a>
-    <a class="btn" href="/">Trading dashboard</a>
     <button class="btn" id="theme" type="button" aria-label="Toggle theme">Theme</button>
   </nav>
 </div>
 <main>
+  <div class="viewbar">
+    <div class="viewseg" id="viewSwitch" role="tablist" aria-label="Execution mode">
+      <button type="button" role="tab" data-view="live">Live</button><button type="button" role="tab" data-view="paper">Paper</button>
+    </div>
+    <span class="viewnote" id="viewNote"></span>
+  </div>
   <div class="banner" id="banner" role="alert"></div>
   <section class="summary" id="summary" aria-label="Day summary"></section>
   <section class="grid" id="cards" aria-label="Strategies"></section>
 </main>
 <footer>
-  <span>Paper and live P&amp;L are shown separately. Charts are 1-minute data from the bot's own feed.</span>
+  <span>Live and paper are separate views; every deployment is its own card and position. Charts are 1-minute data from the bot's own feed.</span>
   <span>Charts by <a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">TradingView Lightweight Charts™</a></span>
 </footer>
 <script src="/assets/lightweight-charts.js"></script>
@@ -89,11 +118,13 @@ footer{max-width:1500px;margin:8px auto 28px;color:var(--muted);font-size:12px;d
 (function(){
 'use strict';
 var BASE=[
- {key:'EXISTING',statusKey:'existing_strategy',title:'Nifty Quick Scalp',kind:'Quick Scalp',tone:'nifty',indexId:'13',indexName:'NIFTY'},
- {key:'SENSEX_EXISTING',statusKey:'sensex_existing_strategy',title:'Sensex Quick Scalp',kind:'Quick Scalp',tone:'sensex',indexId:'51',indexName:'SENSEX'},
- {key:'NIFTY_INDEX_CONSENSUS',statusKey:'index_consensus_strategy',title:'Nifty Supertrend (N2)',kind:'Supertrend',tone:'nifty',indexId:'13',indexName:'NIFTY'}
+ {key:'EXISTING',statusKey:'existing_strategy',title:'Nifty Quick Scalp',kind:'Quick Scalp',tone:'nifty',indexId:'13',indexName:'NIFTY',ladderUrl:'/strategies/existing/modify-position'},
+ {key:'SENSEX_EXISTING',statusKey:'sensex_existing_strategy',title:'Sensex Quick Scalp',kind:'Quick Scalp',tone:'sensex',indexId:'51',indexName:'SENSEX',ladderUrl:'/strategies/sensex/s1/modify_position'},
+ {key:'NIFTY_INDEX_CONSENSUS',statusKey:'index_consensus_strategy',title:'Nifty Supertrend (N2)',kind:'Supertrend',tone:'nifty',indexId:'13',indexName:'NIFTY',ladderUrl:'/strategies/index-consensus/modify-position'}
 ];
-var cards={}, lastStatus=null, failures=0, polling=false;
+var cards={}, lastStatus=null, failures=0, polling=false, armed={};
+var view='live';
+try{var savedView=localStorage.getItem('dash-view');if(savedView==='live'||savedView==='paper')view=savedView}catch(e){}
 function $(id){return document.getElementById(id)}
 function esc(v){return String(v==null?'':v).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
 function num(v){var n=Number(v);return Number.isFinite(n)?n:null}
@@ -134,18 +165,19 @@ function collect(status){
     if(row.retired||!row.deployment)return;
     var dep=row.deployment, sensex=dep.type==='QS_SENSEX';
     out.push(modelOf({key:row.strategy_id,statusKey:null,title:dep.name,kind:dep.label,tone:'dep',
-      indexId:sensex?'51':'13',indexName:sensex?'SENSEX':'NIFTY',deployment:true},row,trades));
+      indexId:sensex?'51':'13',indexName:sensex?'SENSEX':'NIFTY',deployment:true,type:dep.type,
+      ladderUrl:'/api/deployments/'+encodeURIComponent(row.strategy_id)+'/ladder'},row,trades));
   });
   return out;
 }
 
 /* ---------- summary ---------- */
 function renderSummary(models,status){
-  var net=0,booked=0,floating=0,paper=0,live=0,open=0;
-  models.forEach(function(m){net+=m.net;booked+=m.booked;floating+=m.floating;if(m.mode==='live')live+=m.net;else paper+=m.net;if(m.pos)open++});
+  var net=0,booked=0,floating=0,open=0,lots=0;
+  models.forEach(function(m){net+=m.net;booked+=m.booked;floating+=m.floating;if(m.pos){open++;lots+=num(m.pos.lots)||0}});
   var running=models.filter(function(m){return m.state[0]==='RUNNING'||m.state[0]==='IN TRADE'}).length;
-  var items=[['big','Today · all strategies',sgn(net),cls(net)],['','Booked',sgn(booked),cls(booked)],['','Floating',sgn(floating),cls(floating)],
-    ['','Paper P&L',sgn(paper),cls(paper)],['','Live P&L',sgn(live),cls(live)],['','Open positions',String(open),''],['','Running',running+' / '+models.length,'']];
+  var items=[['big','Today · '+view.toUpperCase(),sgn(net),cls(net)],['','Booked',sgn(booked),cls(booked)],['','Floating',sgn(floating),cls(floating)],
+    ['','Open positions',String(open)+(open?' · '+lots+' lots':''),''],['','Running',running+' / '+models.length,'']];
   $('summary').innerHTML=items.map(function(i){return '<div class="stat '+i[0]+'"><div class="k">'+esc(i[1])+'</div><div class="v '+i[3]+'">'+esc(i[2])+'</div></div>'}).join('');
   var feed=$('feed'), ok=!!status.market_feed_connected&&!!status.feed_safe_for_entries;
   feed.className='pill '+(status.market_feed_connected?(ok?'ok':'warn'):'bad');
@@ -162,6 +194,8 @@ function cardHtml(m){
   '<div class="seg" data-f="tf"><button type="button" data-t="1">1m</button><button type="button" data-t="3">3m</button><button type="button" data-t="5">5m</button></div></div>'+
   '<div class="chart" data-f="chart"><div class="msg" data-f="msg">Loading chart…</div></div>'+
   '<div class="posbox flat" data-f="pos"></div>'+
+  '<div data-f="plan"></div>'+
+  '<div class="acts" data-f="acts"></div>'+
   '<details class="trades"><summary data-f="tsum">Today\'s trades</summary><div class="tw"><table><thead><tr><th>Time</th><th>Side</th><th>Contract</th><th class="r">Qty</th><th class="r">In</th><th class="r">Out</th><th class="r">P&amp;L</th><th>Mode</th></tr></thead><tbody data-f="rows"></tbody></table></div></details>';
 }
 function f(card,name){return card.el.querySelector('[data-f="'+name+'"]')}
@@ -185,7 +219,7 @@ function updateCard(m){
   var st=f(c,'state');st.className='pill '+m.state[1];st.lastChild.textContent=m.state[0];st.title=m.s.message||m.s.phase||'';
   var net=f(c,'net');net.textContent=sgn(m.net);net.className='main '+cls(m.net);
   f(c,'meta').innerHTML='<span>Booked <b class="'+cls(m.booked)+'">'+esc(sgn(m.booked))+'</b></span><span>Floating <b class="'+cls(m.floating)+'">'+esc(sgn(m.floating))+'</b></span><span>'+m.closedCount+' closed · '+m.wins+'W/'+m.losses+'L</span>';
-  syncToggles(c);renderPosition(c,m);renderTrades(c,m);
+  syncToggles(c);renderPosition(c,m);renderPlan(c,m);renderActions(c,m);renderTrades(c,m);
 }
 function syncToggles(c){
   Array.prototype.forEach.call(f(c,'view').children,function(b){b.className=b.getAttribute('data-v')===c.view?'on':''});
@@ -200,8 +234,91 @@ function renderPosition(c,m){
   box.className='posbox';
   box.innerHTML='<div class="row"><b>'+esc(p.symbol||'')+' <span class="pill">'+esc(p.side||'')+'</span></b><span>Qty <b>'+esc(qty)+'</b></span><span class="'+cls(m.floating)+'"><b>'+esc(sgn(m.floating))+'</b></span></div>'+
    '<div class="row dim"><span>In <b>'+px(entry)+'</b></span><span>LTP <b>'+px(ltp)+'</b></span><span>SL <b>'+(sl?px(sl):'—')+'</b></span><span>Target <b>'+(tg?px(tg):'—')+'</b></span></div>'+
-   '<div class="meter"><span style="left:'+pct+'%"></span></div><div class="meter-l"><span>'+(sl?'SL '+px(sl):'')+'</span><span>'+(tg?'Target '+px(tg):'')+'</span></div>';
+   '<div class="meter"><span style="left:'+pct+'%"></span></div><div class="meter-l"><span>'+(sl?'SL '+px(sl):'')+'</span><span>'+(tg?'Target '+px(tg):'')+'</span></div>'+
+   ladderChips(p)+trailNote(p);
 }
+function ladderChips(p){
+  var lv=(p.exit_plan&&p.exit_plan.ladder)||[];if(!lv.length)return '';
+  return '<div class="ladder">'+lv.map(function(l){var q=l.qty==='percent'?l.amount+'% open':l.amount+' lot'+(Number(l.amount)===1?'':'s');
+    return '<span class="lvl'+(l.done?' done':'')+'" title="'+esc(l.result||'')+'">'+(l.done?'✓ ':'')+esc(l.name||'T')+' @ '+px(l.price)+' · '+esc(q)+'</span>'}).join('')+'</div>';
+}
+function trailNote(p){
+  var plan=p.exit_plan||{},bits=[];
+  if(plan.exit_rule)bits.push('Trail: '+String(plan.exit_rule).replace(/_/g,' '));
+  else if(plan.trailing_mode&&plan.trailing_mode!=='OFF')bits.push('Trail: '+String(plan.trailing_mode).replace(/_/g,' '));
+  if(plan.combined_order_id&&plan.combined_members)bits.push('Combined order · '+plan.combined_members.length+' deployments');
+  if(plan.trade_instrument)bits.push('Signal strike '+esc(plan.signal_strike));
+  return bits.length?'<div class="row dim" style="margin-top:6px"><span>'+esc(bits.join(' · '))+'</span></div>':'';
+}
+
+/* ---------- open-position exit plan editor ---------- */
+function planHtml(m){
+  var p=m.pos,plan=p.exit_plan||{},pending=(plan.ladder||[]).filter(function(l){return !l.done}),rows='';
+  for(var i=0;i<3;i++){var l=pending[i]||{};
+    rows+='<div class="lrow" data-row><b>'+(i+1)+'</b>'+
+      '<select data-k="trigger" aria-label="Target type"><option value="points"'+(l.trigger!=='percent'?' selected':'')+'>+ points</option><option value="percent"'+(l.trigger==='percent'?' selected':'')+'>+ % premium</option></select>'+
+      '<input data-k="value" type="number" min="0" step="any" inputmode="decimal" placeholder="target" aria-label="Target" value="'+esc(l.value!=null?l.value:'')+'">'+
+      '<select data-k="qty" class="q" aria-label="Quantity type"><option value="lots"'+(l.qty!=='percent'?' selected':'')+'>lots</option><option value="percent"'+(l.qty==='percent'?' selected':'')+'>% of open</option></select>'+
+      '<input data-k="amount" type="number" min="0" step="any" inputmode="decimal" placeholder="exit" aria-label="Quantity" value="'+esc(l.amount!=null?l.amount:'')+'"></div>';}
+  return '<details class="exitplan" data-open-key="'+esc(m.def.key)+'"><summary>Exit plan · profit-booking ladder</summary><form class="lform">'+
+    '<div class="viewnote">Each level books profit when the option reaches entry + target. Leave a row blank to skip it. The remaining lots keep the trail rule'+(m.def.key.indexOf('INDEX_CONSENSUS')>=0||m.def.type==='N2'?' (Nifty Supertrend reversal)':'')+'.</div>'+rows+
+    '<div class="foot"><label>Final target % <input data-final type="number" min="0" step="any" value="'+esc(plan.target_percent||'')+'" placeholder="off"></label>'+
+    '<button class="btn primary" type="submit">Save exit plan</button></div><div class="lmsg" data-msg></div></form></details>';
+}
+function renderPlan(c,m){
+  var host=f(c,'plan');
+  if(!m.pos||!m.def.ladderUrl){host.innerHTML='';c.planSig='';return}
+  var sig=m.pos.trade_id+'|'+JSON.stringify((m.pos.exit_plan||{}).ladder||[])+'|'+((m.pos.exit_plan||{}).target_percent||'');
+  var ae=document.activeElement;
+  if(sig===c.planSig||(ae&&host.contains(ae)))return;
+  var wasOpen=!!host.querySelector('details[open]');c.planSig=sig;host.innerHTML=planHtml(m);
+  if(wasOpen)host.querySelector('details').open=true;
+  if(c.planMsg&&Date.now()<c.planMsg.until){var pm=host.querySelector('[data-msg]');pm.className='lmsg '+c.planMsg.cls;pm.textContent=c.planMsg.text;host.querySelector('details').open=true}
+  host.querySelector('form').addEventListener('submit',function(e){e.preventDefault();saveLadder(c,host)});
+}
+function saveLadder(c,host){
+  var levels=[],msg=host.querySelector('[data-msg]'),bad=null;
+  host.querySelectorAll('[data-row]').forEach(function(r,i){
+    var get=function(k){return r.querySelector('[data-k="'+k+'"]').value},v=get('value'),a=get('amount');
+    if(v===''&&a==='')return;
+    if(v===''||a===''){bad='Row '+(i+1)+': enter both the target and the quantity';return}
+    levels.push({trigger:get('trigger'),value:Number(v),qty:get('qty'),amount:Number(a)});
+  });
+  function say(cls,text){msg.className='lmsg '+cls;msg.textContent=text;c.planMsg={cls:cls,text:text,until:Date.now()+8000}}
+  if(bad){say('bad',bad);return}
+  var fin=host.querySelector('[data-final]').value;
+  msg.className='lmsg';msg.textContent='Saving…';
+  post(c.model.def.ladderUrl,{exit_ladder:levels,target_percent:fin===''?null:Number(fin)}).then(function(r){
+    say('good',r.message||'Saved');poll();
+  }).catch(function(e){say('bad',e.message)});
+}
+function post(url,body){
+  return fetch(url,{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json','X-Requested-With':'quick-scalp-dashboard'},body:JSON.stringify(body||{})})
+    .then(function(r){return r.json().catch(function(){return {}}).then(function(j){if(!r.ok||j.ok===false)throw new Error(j.detail||j.error||('Request failed ('+r.status+')'));return j})});
+}
+
+/* ---------- deployment card actions ---------- */
+function renderActions(c,m){
+  var host=f(c,'acts');
+  if(!m.def.deployment){host.innerHTML=m.pos?'<a class="btn" href="/">More controls</a>':'';return}
+  var id=m.def.key,paused=!!m.s.manual_paused,other=m.mode==='live'?'paper':'live';
+  var sig=[paused,!!m.pos,armed[id+':exit'],m.mode].join('|');
+  if(sig===c.actSig)return;c.actSig=sig;
+  host.innerHTML=(paused?'<button class="btn primary" data-a="start" type="button">Start</button>':'<button class="btn" data-a="pause" type="button">Pause</button>')+
+    (m.pos?'<button class="btn danger'+(armed[id+':exit']?' armed':'')+'" data-a="exit" type="button">'+(armed[id+':exit']?'Confirm exit':'Exit position')+'</button>':'')+
+    '<button class="btn" data-a="clone" data-mode="'+other+'" type="button">Run copy in '+other.toUpperCase()+'</button>'+
+    '<a class="btn" href="/strategy">Edit</a>';
+  host.onclick=function(e){
+    var b=e.target.closest('button[data-a]');if(!b)return;var a=b.getAttribute('data-a'),body=null;
+    if(a==='exit'&&!armed[id+':exit']){armed[id+':exit']=true;c.actSig='';renderActions(c,m);setTimeout(function(){delete armed[id+':exit'];c.actSig='';if(c.model)renderActions(c,c.model)},5000);return}
+    if(a==='exit')delete armed[id+':exit'];
+    if(a==='clone'){var mode=b.getAttribute('data-mode');body={mode:mode};
+      if(mode==='live'){if(!window.confirm('Create a LIVE copy of "'+m.def.title+'"? It places real orders once you press Start.'))return;body.confirm='LIVE'}}
+    b.disabled=true;
+    post('/api/deployments/'+encodeURIComponent(id)+'/'+a,body).then(function(r){banner('');if(a==='clone')showNote(r.message)}).catch(function(err){banner(err.message)}).then(function(){b.disabled=false;c.actSig='';poll()});
+  };
+}
+function showNote(text){var n=$('viewNote');n.textContent=text||'';setTimeout(function(){syncView()},6000)}
 function renderTrades(c,m){
   var sig=JSON.stringify(m.trades.map(function(t){return [t.trade_id,t.status,t.exit_price,t.profit_loss,t.remaining_quantity]}));
   f(c,'tsum').textContent='Today\'s trades ('+m.trades.length+')';
@@ -274,15 +391,22 @@ function decorate(c,sec,tf){
 }
 
 /* ---------- polling ---------- */
+function syncView(){
+  Array.prototype.forEach.call($('viewSwitch').children,function(b){var on=b.getAttribute('data-view')===view;b.className=on?'on':'';b.setAttribute('aria-selected',on?'true':'false')});
+  $('viewNote').textContent=view==='live'?'Real orders · broker positions':'Simulated fills on live market data';
+}
+$('viewSwitch').addEventListener('click',function(e){var v=e.target.getAttribute('data-view');if(!v||v===view)return;view=v;try{localStorage.setItem('dash-view',v)}catch(x){}syncView();if(lastStatus)render(lastStatus)});
+syncView();
 function render(status){
-  var models=collect(status),keep={};
+  var models=collect(status).filter(function(m){return m.mode===view}),keep={};
   models.forEach(function(m){keep[m.def.key]=1;updateCard(m)});
   Object.keys(cards).forEach(function(k){if(!keep[k]){if(cards[k].chart){try{cards[k].chart.remove()}catch(e){}}cards[k].el.remove();delete cards[k]}});
   // order: base strategies first, then deployments in creation order
   models.forEach(function(m){$('cards').appendChild(cards[m.def.key].el)});
   var empty=document.getElementById('empty');
   if(!models.some(function(m){return m.def.deployment})){
-    if(!empty){empty=document.createElement('div');empty.id='empty';empty.className='empty';empty.innerHTML='No deployments yet. <a href="/strategy">Deploy a strategy</a> to paper and it will appear here with its own chart.';$('cards').appendChild(empty)}
+    if(!empty){empty=document.createElement('div');empty.id='empty';empty.className='empty';$('cards').appendChild(empty)}
+    empty.innerHTML=(models.length?'No '+view+' deployments. ':'Nothing is running in '+view.toUpperCase()+' right now. ')+'<a href="/strategy">Deploy a strategy variation</a> to '+view+' and it appears here as its own card and position.';
   }else if(empty)empty.remove();
   renderSummary(models,status);
   models.forEach(function(m){refreshChart(cards[m.def.key],false)});
@@ -300,5 +424,6 @@ setInterval(function(){Object.keys(cards).forEach(function(k){refreshChart(cards
 window.__updated={render:render,collect:collect,cards:cards};
 })();
 </script>
+<script src="/assets/nav.js"></script>
 </body>
 </html>

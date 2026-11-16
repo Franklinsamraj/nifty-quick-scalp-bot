@@ -12,6 +12,7 @@ from uuid import uuid4
 from .models import Instrument
 from .trade_controls import integer, nonnegative, positive
 from .marketdata import DhanRestClient, aggregate_1m_to_3m, aggregate_1m_to_5m
+from . import exit_ladder
 
 
 class IndexConsensusWorker(MaCrossoverWorker):
@@ -61,7 +62,9 @@ class IndexConsensusWorker(MaCrossoverWorker):
                     partial_exit_lots=saved.get('partial_exit_lots', 0),
                     partial_exit_price=saved.get('partial_exit_price', 0),
                     partial_exit_rule=saved.get('partial_exit_rule', 'OFF'),
-                    retrace_points=saved.get('retrace_points', 0), retrace_percent=saved.get('retrace_percent', 0))
+                    retrace_points=saved.get('retrace_points', 0), retrace_percent=saved.get('retrace_percent', 0),
+                    target_percent=saved.get('target_percent', 0),
+                    exit_ladder=list(saved.get('exit_ladder') or []))
 
     def update_trade_controls(self, values):
         current = self.trade_controls()
@@ -85,6 +88,14 @@ class IndexConsensusWorker(MaCrossoverWorker):
         if partial_rule not in self.PARTIAL_ST_RULES:
             raise ValueError('Invalid partial Supertrend rule')
         current['partial_exit_rule'] = partial_rule
+        current['target_percent'] = nonnegative(
+            values.get('target_percent', current.get('target_percent', 0)) or 0, 'Target percent')
+        if current['target_percent'] > 1000:
+            raise ValueError('Target percent must be 0-1000')
+        current['exit_ladder'] = exit_ladder.normalize(
+            values.get('exit_ladder', current.get('exit_ladder', [])))
+        if current['exit_ladder'] and current['partial_exit_lots']:
+            raise ValueError('Use either the exit ladder or the single partial exit, not both')
         if current['partial_exit_lots']:
             if not current.get('funds_percent') and current['partial_exit_lots'] >= current['entry_lots']:
                 raise ValueError('Partial exit lots must leave at least one lot open')
@@ -860,6 +871,7 @@ class IndexConsensusWorker(MaCrossoverWorker):
     def on_tick(self, tick):
         relevant = {i.security_id for i in self.indices.values()}
         relevant.update(i.security_id for i in (self.call, self.put) if i)
+        relevant.update(self._extra_tick_ids())
         if tick.security_id not in relevant:
             return
         self._quotes[tick.security_id] = tick
@@ -901,6 +913,8 @@ class IndexConsensusWorker(MaCrossoverWorker):
                 self.close('Fixed Target Hit', tick.price)
             elif self._retrace_hit(p, tick.price):
                 self.close('Retrace Exit', tick.price)
+            elif self._ladder_tick(p, tick):
+                pass
             elif self._partial_reentry_exit_hit(p, tick):
                 pass
             elif (p.exit_plan.get('partial_exit_lots', 0) > 0
@@ -949,6 +963,59 @@ class IndexConsensusWorker(MaCrossoverWorker):
                 finally:
                     self._entering_reentry = False
 
+    def _ladder_tick(self, p, tick):
+        """Fire at most one due ladder level. Returns True when a level fired."""
+        if p.execution_pending or p.exit_plan.get('pending'):
+            return False
+        level = exit_ladder.due(p.exit_plan.get('ladder'), tick.price)
+        if level is None:
+            return False
+        open_lots = int(p.remaining_quantity or 0) // self._lot_size(p)
+        lots = exit_ladder.lots_for(level, open_lots)
+        # Persist consumption before submitting: an uncertain order must never
+        # be re-submitted on every following tick.
+        level['done'] = True
+        self.save_day()
+        reason = f"Ladder {level.get('name', 'T')} Target"
+        if lots >= open_lots:
+            level['result'] = f'Closed all {open_lots} lot(s)'
+            self.close(reason, tick.price)
+            return True
+        # MaCrossoverWorker.partial_close on purpose: a ladder exit is final
+        # profit booking and must not schedule N2's partial re-entry.
+        result = MaCrossoverWorker.partial_close(self, lots, reason, tick.price)
+        level['result'] = result.get('message') or result.get('error')
+        if result.get('ok'):
+            p.highest_price = max(p.highest_price or p.entry_price,
+                                  float(result.get('exit_price') or tick.price))
+        self.save_day()
+        return True
+
+    def configure_exit_ladder(self, levels, target_percent=None):
+        """Edit the open position's pending ladder levels (fired levels are kept)."""
+        with self.lock:
+            p = self._editable_position()
+            clean = exit_ladder.normalize(levels)
+            if clean and int(p.exit_plan.get('partial_exit_lots') or 0) and not p.exit_plan.get('partial_done'):
+                raise ValueError('Disable the single partial exit before using the ladder')
+            p.exit_plan['ladder'] = exit_ladder.replace_pending(
+                p.exit_plan.get('ladder'), clean, p.entry_price, p.tick_size)
+            if target_percent is not None:
+                percent = nonnegative(target_percent or 0, 'Target percent')
+                if percent > 0:
+                    p.target_price = exit_ladder.percent_target(p.entry_price, percent, p.tick_size)
+                    p.exit_plan['target_enabled'] = True
+                p.exit_plan['target_percent'] = percent
+            self.save_day()
+            pending = [level for level in p.exit_plan['ladder'] if not level['done']]
+            return {'ok': True, 'message': (f'Exit ladder saved: {len(pending)} pending level(s)'
+                                            if pending else 'Exit ladder cleared'),
+                    'ladder': exit_ladder.summary(p.exit_plan['ladder'])}
+
+    def _extra_tick_ids(self):
+        """Securities beyond the monitored CE/PE pair whose ticks this worker needs."""
+        return {self.position.security_id} if self.position else set()
+
     @staticmethod
     def _retrace_hit(position, price):
         plan = position.exit_plan
@@ -973,6 +1040,12 @@ class IndexConsensusWorker(MaCrossoverWorker):
                                    if controls.get('partial_exit_lots') and partial_points else 0),
             'target_enabled': self.runtime_target_points > 0,
         }
+        percent = float(controls.get('target_percent') or 0)
+        if percent > 0:
+            pos.target_price = exit_ladder.percent_target(pos.entry_price, percent, pos.tick_size)
+            pos.exit_plan['target_enabled'] = True
+        pos.exit_plan['ladder'] = exit_ladder.arm(controls.get('exit_ladder') or [],
+                                                  pos.entry_price, pos.tick_size)
         if pos.exit_plan['exit_rule'] == 'HELD_OPTION':
             pos.exit_plan['option_seen_green'] = self._option_trend(pos.security_id) == 'UP'
 
@@ -1635,6 +1708,29 @@ class IndexConsensusWorker(MaCrossoverWorker):
                 self._pause_after_live_entry_failure(side, str(exc), corr)
             self.save_day()
             self.set_phase("ENTRY_FAILED", str(exc)); return
+        self._after_entry_fill(pos, side, corr, inst, signal, cycle)
+
+    def adopt_combined_entry(self, side, now, pos, signal):
+        """Book this worker's share of a combined order placed by a peer deployment.
+
+        The order is already filled; only this worker's own bookkeeping runs.
+        """
+        self.load_trade_controls()
+        cycle = self._entry_cycle()
+        cycle_stage = int(cycle['fills']) if cycle.get('side') == side else 0
+        pos.is_reentry = cycle_stage > 0
+        pos.entry_stage = cycle_stage
+        self.entry_attempts_today += 1
+        inst = self.call if side == "CALL" else self.put
+        self.store.record_intent(pos.trade_id, "ENTRY", {
+            "side": side, "security_id": pos.security_id, "lots": pos.lots,
+            "trigger": signal.trigger_price, "combined_order_id": pos.broker_order_id,
+            "combined_leader": pos.exit_plan.get('combined_leader')},
+            strategy_id=self.strategy_id, product_type=self.product_type, execution_mode=self.mode)
+        self._after_entry_fill(pos, side, pos.trade_id, inst, signal, cycle)
+
+    def _after_entry_fill(self, pos, side, corr, inst, signal, cycle):
+        combined = dict(pos.exit_plan) if pos.exit_plan else {}
         self.store.update_order_intent(corr, "FILLED", broker_order_id=pos.broker_order_id)
         self.trailing_ma_mode = None
         self.supertrend_trail = {"lots": 0, "target_exited": False, "seen_green": False}
@@ -1646,6 +1742,8 @@ class IndexConsensusWorker(MaCrossoverWorker):
         state.update(option_reset_pair=None, option_reset_bar=None)
         self._save_entry_cycle(state)
         self.start_exit_plan(pos)
+        if combined.get('combined_order_id'):
+            pos.exit_plan.update({k: v for k, v in combined.items() if k.startswith('combined_')})
         self.trades_today += 1
         self.store.record_entry(pos, self.mode)
         self.set_phase("POSITION_OPEN", pos.symbol)

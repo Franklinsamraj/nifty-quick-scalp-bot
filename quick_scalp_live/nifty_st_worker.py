@@ -1,10 +1,31 @@
 """N2: aligned completed Nifty 5m/3m arm, then option 1m confirmation."""
-from datetime import datetime, time, timedelta
+from dataclasses import asdict
+from datetime import date, datetime, time, timedelta
 from types import SimpleNamespace
 import math
+import time as time_module
 from .index_consensus_worker import IndexConsensusWorker
-from .trade_controls import integer
+from .models import Instrument
+from .trade_controls import integer, positive
 from .ma_worker import IST
+from . import premium_strikes
+
+STRIKE_MODES = ('ATM', 'PREMIUM')
+PREMIUM_USES = ('TRADE', 'BOTH')
+PREMIUM_REFRESH_SECONDS = 60
+
+
+def instrument_to_dict(inst):
+    value = asdict(inst)
+    value['expiry'] = inst.expiry.isoformat() if inst.expiry else None
+    return value
+
+
+def instrument_from_dict(value):
+    payload = dict(value)
+    if payload.get('expiry'):
+        payload['expiry'] = date.fromisoformat(str(payload['expiry']))
+    return Instrument(**payload)
 
 
 def funds_lots(available, percent, premium, lot_size):
@@ -40,6 +61,12 @@ class NiftyStWorker(IndexConsensusWorker):
         self.strategy_name = 'Nifty ST'
         # Keep the existing strategy ID so settings, trades and risk state persist.
         self.indices = {'NIFTY': self.nifty}
+        self._premium_picks = {}
+        self._premium_future = None
+        self._premium_key = None
+        self._premium_checked = 0.0
+        self._premium_error = None
+        self._trade_contracts = {}
 
     def trade_controls(self):
         controls = super().trade_controls()
@@ -50,7 +77,17 @@ class NiftyStWorker(IndexConsensusWorker):
         legacy_offset = int(saved.get('strike_offset', 0))
         controls['call_strike_offset'] = int(saved.get('call_strike_offset', legacy_offset))
         controls['put_strike_offset'] = int(saved.get('put_strike_offset', legacy_offset))
+        mode = str(saved.get('strike_mode', 'ATM')).upper()
+        controls['strike_mode'] = mode if mode in STRIKE_MODES else 'ATM'
+        controls['target_premium'] = float(saved.get('target_premium', 200) or 200)
+        use = str(saved.get('premium_use', 'TRADE')).upper()
+        controls['premium_use'] = use if use in PREMIUM_USES else 'TRADE'
         return controls
+
+    def _premium_mode(self, controls=None):
+        """None, 'TRADE' (ATM/offset signal, premium-strike order) or 'BOTH'."""
+        controls = controls or self.trade_controls()
+        return controls['premium_use'] if controls['strike_mode'] == 'PREMIUM' else None
 
     def update_trade_controls(self, values):
         previous = self.trade_controls()
@@ -60,8 +97,26 @@ class NiftyStWorker(IndexConsensusWorker):
                               'CE strike offset', -1, 1)
         put_offset = integer(values.get('put_strike_offset', previous['put_strike_offset']),
                              'PE strike offset', -1, 1)
+        strike_mode = str(values.get('strike_mode', previous['strike_mode'])).upper()
+        if strike_mode not in STRIKE_MODES:
+            raise ValueError('Strike selection must be ATM or PREMIUM')
+        target_premium = positive(values.get('target_premium', previous['target_premium']),
+                                  'Target premium')
+        if not 5 <= target_premium <= 5000:
+            raise ValueError('Target premium must be between 5 and 5000 rupees')
+        premium_use = str(values.get('premium_use', previous['premium_use'])).upper()
+        if premium_use not in PREMIUM_USES:
+            raise ValueError('Premium strike use must be TRADE or BOTH')
+        if strike_mode == 'PREMIUM' and premium_use == 'TRADE':
+            rules = (str(values.get('exit_rule', previous['exit_rule'])).upper(),
+                     str(values.get('partial_exit_rule', previous['partial_exit_rule'])).upper())
+            if any(rule.startswith(('HELD_', 'OPPOSITE_')) for rule in rules):
+                raise ValueError('With the premium strike used only for the order, exits must follow '
+                                 'the Nifty index Supertrend (INDEX_ST_*), not held/opposite option rules')
+        premium_changed = (strike_mode, target_premium, premium_use) != (
+            previous['strike_mode'], previous['target_premium'], previous['premium_use'])
         offset_changed = (call_offset != previous['call_strike_offset'] or
-                          put_offset != previous['put_strike_offset'])
+                          put_offset != previous['put_strike_offset'] or premium_changed)
         self._updating_sizing = percent != previous['funds_percent'] or offset_changed
         try:
             result = super().update_trade_controls(values)
@@ -72,7 +127,11 @@ class NiftyStWorker(IndexConsensusWorker):
         saved['nifty_st_exit_default_version'] = 2
         saved.pop('strike_offset', None)
         saved.update(funds_percent=percent, call_strike_offset=call_offset,
-                     put_strike_offset=put_offset)
+                     put_strike_offset=put_offset, strike_mode=strike_mode,
+                     target_premium=target_premium, premium_use=premium_use)
+        if premium_changed:
+            self._premium_picks, self._trade_contracts = {}, {}
+            self._premium_checked, self._premium_future = 0.0, None
         self.store.save_runtime_settings(self.mode, saved, key)
         self.load_trade_controls()
         # Re-evaluate the selected offsets on the next flat refresh.
@@ -99,11 +158,182 @@ class NiftyStWorker(IndexConsensusWorker):
     update_runtime_settings = update_trade_controls
 
     def _selected_strikes(self, spot):
+        picks = self._premium_picks
+        if (self._premium_mode() == 'BOTH' and picks.get('CALL') is not None
+                and picks.get('PUT') is not None):
+            return picks['CALL'], picks['PUT']
         step = self.settings.strike_step
         atm = math.floor((spot + step / 2) / step) * step
         controls = self.trade_controls()
         return (atm - controls['call_strike_offset'] * step,
                 atm + controls['put_strike_offset'] * step)
+
+    # ------------------------------------------------------ premium strikes
+    def _extra_tick_ids(self):
+        ids = super()._extra_tick_ids()
+        ids.update(inst.security_id for inst in self._trade_contracts.values())
+        return ids
+
+    def check_dynamic_strike_switch(self, spot, now, rest, add):
+        try:
+            self._premium_maintain(now, rest, add)
+        except Exception as exc:   # premium lookup must never break the ATM path
+            self._premium_error = str(exc)
+        return super().check_dynamic_strike_switch(spot, now, rest, add)
+
+    def _premium_maintain(self, now, rest, add):
+        controls = self.trade_controls()
+        use = self._premium_mode(controls)
+        if use is None or self.position is not None or self.expiry is None or not self.prepared:
+            return
+        future = self._premium_future
+        if future is not None:
+            if not future.done():
+                return
+            self._premium_future = None
+            try:
+                picks, contracts = future.result()
+            except Exception as exc:
+                self._premium_error = str(exc)
+                self.store.event('WARNING', 'PREMIUM_STRIKE_REFRESH_FAILED',
+                                 strategy_id=self.strategy_id, error=str(exc))
+                return
+            if self._premium_key != (controls['target_premium'], use):
+                return     # settings changed while the lookup ran
+            self._apply_premium(picks, contracts, use, add)
+            return
+        mono = time_module.monotonic()
+        if self._premium_checked and mono - self._premium_checked < PREMIUM_REFRESH_SECONDS:
+            return
+        self._premium_checked = mono
+        target, current = controls['target_premium'], dict(self._premium_picks)
+        expiry, nifty = self.expiry, self.nifty
+
+        def lookup():
+            chain = rest.fresh_option_chain(expiry, nifty.security_id, nifty.exchange_segment)
+            picks = premium_strikes.pick_pair(chain, target, current)
+            if picks.get('CALL') is None or picks.get('PUT') is None:
+                raise ValueError('Option chain has no priced CE/PE strikes')
+            contracts = None
+            if use == 'TRADE':
+                call, put = super(IndexConsensusWorker, self)._contracts(
+                    rest, 0, now, (picks['CALL'], picks['PUT']))
+                contracts = {'CALL': call, 'PUT': put}
+            return picks, contracts
+
+        self._premium_key = (target, use)
+        executor = getattr(self, 'history_executor', None)
+        if executor is not None:
+            self._premium_future = executor.submit(lookup)
+            return
+        picks, contracts = lookup()
+        self._apply_premium(picks, contracts, use, add)
+
+    def _apply_premium(self, picks, contracts, use, add):
+        self._premium_error = None
+        self._premium_picks = dict(picks)
+        if use == 'TRADE' and contracts:
+            if {k: v.security_id for k, v in contracts.items()} != {
+                    k: v.security_id for k, v in self._trade_contracts.items()}:
+                self._trade_contracts = dict(contracts)
+                add(list(contracts.values()))
+        elif use == 'BOTH' and self.call and self.put and (
+                self.call.strike, self.put.strike) != (picks['CALL'], picks['PUT']):
+            self._force_strike_refresh = True
+
+    def enter(self, side, now, reference_price=None):
+        use = self._premium_mode()
+        if use is None:
+            return super().enter(side, now, reference_price)
+        picks = self._premium_picks
+        if use == 'BOTH':
+            held = self.call if side == 'CALL' else self.put
+            if held is None or picks.get(side) is None or held.strike != picks[side]:
+                self.entry_gate_reason = 'PREMIUM_STRIKE_NOT_READY'
+                self.set_phase('ENTRY_BLOCKED', 'Waiting for the premium strike to be monitored')
+                return
+            return super().enter(side, now, reference_price)
+        trade = self._trade_contracts.get(side)
+        quote = self._quotes.get(trade.security_id) if trade else None
+        if quote is None or not -5 <= (now - quote.timestamp).total_seconds() <= 10:
+            self.entry_gate_reason = 'PREMIUM_STRIKE_QUOTE_STALE'
+            self.set_phase('ENTRY_BLOCKED', 'Premium strike has no fresh quote; entry skipped')
+            self.store.event('WARNING', 'PREMIUM_STRIKE_ENTRY_SKIPPED', strategy_id=self.strategy_id,
+                             side=side, security_id=getattr(trade, 'security_id', None))
+            return
+        attr = 'call' if side == 'CALL' else 'put'
+        signal_inst = getattr(self, attr)
+        setattr(self, attr, trade)       # enter() orders self.call / self.put
+        try:
+            super().enter(side, now, quote.price)
+        finally:
+            setattr(self, attr, signal_inst)
+        p = self.position
+        if p is not None and p.security_id == trade.security_id:
+            p.exit_plan['trade_instrument'] = instrument_to_dict(trade)
+            p.exit_plan['signal_strike'] = getattr(signal_inst, 'strike', None)
+            self.save_day()
+
+    def adopt_combined_entry(self, side, now, pos, signal):
+        super().adopt_combined_entry(side, now, pos, signal)
+        monitored = self.call if side == 'CALL' else self.put
+        trade = self._trade_contracts.get(side)
+        p = self.position
+        if (p is not None and trade is not None and monitored is not None
+                and p.security_id == trade.security_id != monitored.security_id):
+            p.exit_plan['trade_instrument'] = instrument_to_dict(trade)
+            p.exit_plan['signal_strike'] = monitored.strike
+            self.save_day()
+
+    def entry_signature(self):
+        """Deployments with equal signatures take identical entries (same signal,
+        same strikes), so their entry orders may be combined."""
+        c = self.trade_controls()
+        return (type(self).__name__, self.mode, self.product_type, c['strike_mode'],
+                c['call_strike_offset'], c['put_strike_offset'],
+                c['target_premium'] if c['strike_mode'] == 'PREMIUM' else None,
+                c['premium_use'] if c['strike_mode'] == 'PREMIUM' else None)
+
+    def would_enter_now(self, side, now):
+        """Side-effect-free copy of this worker's entry gate for ``side``.
+
+        Used before combining this worker into a peer's entry order: it must
+        only join an entry it would have taken itself at this moment.
+        """
+        if not self.prepared or self.position is not None or self.manual_paused:
+            return False
+        if getattr(self, '_strike_refresh_future', None) is not None:
+            return False
+        if not self._entry_time_allowed(now) or self._signal(now).entry_side != side:
+            return False
+        selected = self.call if side == 'CALL' else self.put
+        opposite = self.put if side == 'CALL' else self.call
+        if selected is None or opposite is None:
+            return False
+        if (self._option_entry_trend(selected.security_id) != 'UP'
+                or self._option_entry_trend(opposite.security_id) != 'DOWN'):
+            return False
+        if self.last_exit_at and (now.replace(second=0, microsecond=0)
+                                  <= self.last_exit_at.replace(second=0, microsecond=0)):
+            return False
+        return True
+
+    def order_instrument(self, side):
+        """The contract an entry on ``side`` would buy right now."""
+        if self._premium_mode() == 'TRADE':
+            return self._trade_contracts.get(side)
+        return self.call if side == 'CALL' else self.put
+
+    def prepare(self, now, rest, started_at):
+        instruments = super().prepare(now, rest, started_at)
+        p = self.position
+        saved = p.exit_plan.get('trade_instrument') if p else None
+        if saved:
+            # Restart with a premium-strike position: keep receiving its ticks.
+            trade = instrument_from_dict(saved)
+            self._trade_contracts = {**self._trade_contracts, p.side: trade}
+            instruments = list(instruments) + [trade]
+        return instruments
 
     def cycle_allows_entry(self, side, valid=True):
         # N2 may start a new position whenever its full entry gate is valid.
@@ -245,6 +475,13 @@ class NiftyStWorker(IndexConsensusWorker):
         result['strike_refresh_pending'] = bool(getattr(self, '_force_strike_refresh', False)
                                                  or getattr(self, '_strike_refresh_future', None))
         result['strategy_name'] = self.strategy_name
+        result['premium_strikes'] = dict(
+            mode=self._premium_mode(), picks=dict(self._premium_picks),
+            trade_contracts={side: dict(symbol=inst.symbol, strike=inst.strike,
+                                        security_id=inst.security_id,
+                                        ltp=getattr(self._quotes.get(inst.security_id), 'price', None))
+                             for side, inst in self._trade_contracts.items()},
+            error=self._premium_error)
         result['index_signals']['index_timeframes_minutes'] = [5, 3]
         result['index_signals']['entry_timeframe'] = 'INDEX_5M_3M_ARM_OPTION_1M_ENTRY'
         if result.get('position'):

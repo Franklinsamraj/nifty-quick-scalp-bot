@@ -220,6 +220,7 @@ class TradingBot:
             or getattr(self.existing_worker, "mode", settings.mode) == "live"
             or getattr(self.ma_worker, "mode", settings.mode) == "live"
             or any(worker.mode == "live" for worker in self.sensex_workers)
+            or any(worker.mode == "live" for worker in self.deployments.workers())
         )
         self.order_feed = (DhanOrderFeed(
             settings.client_id, settings.access_token, settings.order_feed_url,
@@ -610,11 +611,13 @@ class TradingBot:
 
     def _algo_running_pnl(self) -> float:
         from .deployments import is_deployment_id
-        # Paper deployments must never feed the live global P/L lock.
+        # Paper deployments must never feed the live global P/L lock; live
+        # deployments trade real money and always do.
         return sum(float(worker.realized_pnl)
                    + (worker.position.unrealized_pnl if worker.position else 0.0)
                    for worker in self._all_workers()
-                   if not is_deployment_id(worker.strategy_id))
+                   if not is_deployment_id(worker.strategy_id)
+                   or getattr(worker, "mode", "paper") == "live")
 
     def _persist_global_policy(self) -> None:
         values = {
@@ -1707,6 +1710,8 @@ class TradingBot:
                     worker.close("Dashboard Emergency Exit", worker.position.last_price or worker.position.entry_price)
                     return {"ok": worker.position is None, "message": "Supertrend position exit requested"}
                 elif command == "modify_position":
+                    if "exit_ladder" in payload and hasattr(worker, "configure_exit_ladder"):
+                        return worker.configure_exit_ladder(payload["exit_ladder"], payload.get("target_percent"))
                     if "partial_exit_lots" in payload and isinstance(worker, IndexConsensusWorker):
                         return worker.configure_partial_exit(payload["partial_exit_lots"], payload.get("partial_exit_price"), payload.get("partial_exit_rule"))
                     if payload.get("retrace_points") is not None:
@@ -1785,6 +1790,8 @@ class TradingBot:
                 if command == "partial_exit":
                     return {"ok": False, "status_code": 410, "error": "Partial exits are disabled"}
                 if command == "modify_position":
+                    if "exit_ladder" in payload and hasattr(worker, "configure_exit_ladder"):
+                        return worker.configure_exit_ladder(payload["exit_ladder"], payload.get("target_percent"))
                     if "partial_exit_lots" in payload and isinstance(worker, IndexConsensusWorker):
                         return worker.configure_partial_exit(payload["partial_exit_lots"], payload.get("partial_exit_price"), payload.get("partial_exit_rule"))
                     if payload.get("retrace_points") is not None:
@@ -2003,6 +2010,8 @@ class TradingBot:
         if action == "existing_trail_supertrend":
             return self.existing_worker.enable_supertrend_trailing(payload.get("lots", 1))
         if action == "existing_modify_position":
+            if "exit_ladder" in payload:
+                return self.existing_worker.configure_exit_ladder(payload["exit_ladder"], payload.get("target_percent"))
             if payload.get("retrace_points") is not None:
                 return self.existing_worker.modify_retrace_points(payload.get("retrace_points"), payload.get("retrace_percent", 0))
             return self.existing_worker.modify_position(payload.get("target_price"), payload.get("stop_price"))

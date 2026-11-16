@@ -182,7 +182,8 @@ def test_settings_recover_and_remain_separate_by_mode(cls, tmp_path, monkeypatch
         "target_multiplier": 1.5,
         "retrace_multiplier": 1.5,
     }
-    assert recovered.trade_controls() == {**expected, 'retrace_percent': 0}
+    assert recovered.trade_controls() == {**expected, 'retrace_percent': 0,
+                                          'target_percent': 0, 'exit_ladder': []}
     recovered.mode = "live"
     assert recovered.trade_controls()["trailing_mode"] == ("VWAP_1M" if cls is ExistingStrategyWorker else "OFF")
     recovered.mode = "paper"

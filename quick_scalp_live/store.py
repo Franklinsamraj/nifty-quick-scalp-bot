@@ -850,6 +850,38 @@ class StateStore:
                 "trades": [dict(row) for row in trades],
                 "trade_actions": self.trade_actions(date_filter) if date_filter else []}
 
+    def trade_log(self, *, start: str | None = None, end: str | None = None,
+                  execution_mode: str | None = None, strategy_id: str | None = None,
+                  limit: int = 2000) -> list[dict[str, Any]]:
+        """Trades (open and closed) by trading date, newest first, for the Trade log page."""
+        try:
+            start_day = date.fromisoformat(start).isoformat() if start else None
+            end_day = date.fromisoformat(end).isoformat() if end else None
+        except ValueError as exc:
+            raise ValueError("Dates must use YYYY-MM-DD") from exc
+        mode = str(execution_mode or "").strip().lower()
+        if mode and mode not in {"live", "paper"}:
+            raise ValueError("Mode must be live or paper")
+        clauses, values = [], []
+        if start_day:
+            clauses.append("trading_date >= ?"); values.append(start_day)
+        if end_day:
+            clauses.append("trading_date <= ?"); values.append(end_day)
+        if mode:
+            clauses.append("lower(execution_mode) = ?"); values.append(mode)
+        if strategy_id:
+            clauses.append("strategy_id = ?"); values.append(str(strategy_id))
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        values.append(max(1, min(int(limit), 5000)))
+        with self._lock, self._connect() as db:
+            return [dict(row) for row in db.execute(f"""
+                SELECT trade_id,trading_date,execution_mode,strategy_id,side,security_id,symbol,
+                       strike,lots,quantity,remaining_quantity,entry_time,entry_price,exit_time,
+                       exit_price,exit_reason,profit_loss,status,broker_order_id,entry_stage
+                FROM trades {where}
+                ORDER BY trading_date DESC, entry_time DESC LIMIT ?
+            """, values).fetchall()]
+
     def performance_analytics(self, *, start: str | None = None,
                               end: str | None = None,
                               strategy_id: str | None = None,

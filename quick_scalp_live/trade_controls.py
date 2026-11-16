@@ -6,6 +6,7 @@ from datetime import timedelta
 
 from .indicators import calculate_supertrend
 from .session_exits import late_session, option_pair_exit, LATE_EXIT_RULE
+from . import exit_ladder
 
 
 def integer(value, label, minimum=0, maximum=100):
@@ -224,6 +225,7 @@ class TradeControls:
             "trailing_mode": "VWAP_1M" if self.is_s1 else "OFF", "trailing_lots": 0,
             "partial_exit_lots": 0, "partial_target_points": 5.0,
             "retrace_multiplier": 1.5, "retrace_percent": 0,
+            "target_percent": 0, "exit_ladder": [],
         }
         if not self.is_s1:
             defaults["target_multiplier"] = 1.5
@@ -295,6 +297,11 @@ class TradeControls:
                             partial_exit_lots=0, partial_target_points=partial_target,
                             retrace_multiplier=retrace_multiplier,
                             retrace_percent=nonnegative(candidate.get("retrace_percent", 0), "Retrace percent"))
+            target_percent = nonnegative(candidate.get("target_percent", 0) or 0, "Target percent")
+            if target_percent > 1000:
+                raise ValueError("Target percent must be 0-1000")
+            controls.update(target_percent=target_percent,
+                            exit_ladder=exit_ladder.normalize(candidate.get("exit_ladder") or []))
             if target_multiplier is not None:
                 controls["target_multiplier"] = target_multiplier
             # The complete validated document is saved in one database operation.
@@ -340,6 +347,11 @@ class TradeControls:
         pos.exit_plan = {**controls, "trade_id": pos.trade_id, "trail_remaining": controls["trailing_lots"],
                          "partial_done": False, "last_bar": None, "trend": "NEUTRAL", "pending": None}
         pos.exit_plan['original_stop_price'] = pos.hard_stop_price
+        if float(controls.get('target_percent') or 0) > 0:
+            pos.target_price = exit_ladder.percent_target(
+                pos.entry_price, controls['target_percent'], pos.tick_size)
+        pos.exit_plan['ladder'] = exit_ladder.arm(controls.get('exit_ladder') or [],
+                                                  pos.entry_price, pos.tick_size)
         pos.exit_plan['retrace_sl_points'] = (
             max(0.0, float(controls['sl_points'])) if self.is_s1 else
             max(0.0, pos.entry_price - pos.hard_stop_price))
@@ -459,7 +471,8 @@ class TradeControls:
         self.save_day()
         reason = {"partial": "Configured Partial Target", "target": "Fixed Target Hit",
                   "trail": plan.get("trail_reason", "Indicator Trailing Exit"),
-                  "stop": "Fixed SL Hit"}[kind]
+                  "stop": "Fixed SL Hit",
+                  "ladder": plan.get("ladder_reason", "Ladder Target")}[kind]
         if qty == pos.remaining_quantity:
             self._plan_close(reason, price, timestamp)
         else:
@@ -519,6 +532,17 @@ class TradeControls:
         if pos.hard_stop_price > 0 and tick.price <= pos.hard_stop_price:
             self._plan_sell(pos.remaining_quantity // self._lot_size(pos), "stop", tick.price, tick.timestamp)
             return True
+        level = exit_ladder.due(plan.get("ladder"), tick.price)
+        if level is not None:
+            # Ladder levels sell from the open lots first; trailing and the final
+            # target then manage whatever remains. Consumed before submission.
+            open_lots = pos.remaining_quantity // self._lot_size(pos)
+            lots = exit_ladder.lots_for(level, open_lots)
+            level["done"] = True
+            level["result"] = f"Sold {lots} of {open_lots} lot(s)"
+            plan["ladder_reason"] = f"Ladder {level.get('name', 'T')} Target"
+            self._plan_sell(lots, "ladder", tick.price, tick.timestamp)
+            return True
         trail = min(plan["trail_remaining"], pos.remaining_quantity // self._lot_size(pos))
         fixed = pos.remaining_quantity // self._lot_size(pos) - trail
         if fixed and tick.price >= pos.target_price and not plan.get("bypass_fixed_target"):
@@ -569,6 +593,30 @@ class TradeControls:
                       if trailing_stop is not None and pos.hard_stop_price == trailing_stop
                       else "")
             return {"ok": True, "message": f"{mode} enabled for {count} lot(s){detail}"}
+
+    def configure_exit_ladder(self, levels, target_percent=None):
+        """Replace the open position's pending ladder levels (fired ones are kept)."""
+        with self.lock:
+            pos = self.position
+            if pos is None:
+                raise ValueError("No open position")
+            if not pos.exit_plan:
+                self.start_exit_plan(pos)
+            if pos.execution_pending or pos.exit_plan.get("pending"):
+                raise ValueError("Reconcile the pending exit before changing the ladder")
+            plan = pos.exit_plan
+            plan["ladder"] = exit_ladder.replace_pending(
+                plan.get("ladder"), exit_ladder.normalize(levels), pos.entry_price, pos.tick_size)
+            if target_percent is not None:
+                percent = nonnegative(target_percent or 0, "Target percent")
+                if percent > 0:
+                    pos.target_price = exit_ladder.percent_target(pos.entry_price, percent, pos.tick_size)
+                plan["target_percent"] = percent
+            self.save_day()
+            pending = [level for level in plan["ladder"] if not level["done"]]
+            return {"ok": True, "message": (f"Exit ladder saved: {len(pending)} pending level(s)"
+                                            if pending else "Exit ladder cleared"),
+                    "ladder": exit_ladder.summary(plan["ladder"])}
 
     def modify_retrace_points(self, value, retrace_percent=0):
         with self.lock:

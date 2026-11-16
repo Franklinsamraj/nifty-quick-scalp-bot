@@ -94,9 +94,9 @@ def test_invalid_input_registers_and_persists_nothing(tmp_path):
     assert create(bot)["deployment"]["strategy_id"] == "NIFTY_QS1_EXISTING"
 
 
-def test_live_is_refused_with_a_clear_message(tmp_path):
+def test_live_requires_explicit_confirmation(tmp_path):
     result = create(make_bot(tmp_path), mode="live")
-    assert result["ok"] is False and "not available yet" in result["error"]
+    assert result["ok"] is False and 'confirm: "LIVE"' in result["error"]
 
 
 def test_active_cap_and_retire_frees_a_slot(tmp_path):

@@ -49,4 +49,5 @@ function tick(){if(advance())timer=setTimeout(tick,Number($('speed').value))}
 $('play').onclick=()=>{if(timer){pause();return}if(cursor>=result.results[0].frames.length-1)cursor=-1;$('play').textContent='❚❚ Pause';timer=setTimeout(tick,Number($('speed').value))};
 $('step').onclick=()=>{pause();advance()};$('event').onclick=()=>{pause();while(cursor<result.results[0].frames.length-1){cursor++;if(newEvents(cursor).length)break}renderPlayback()};$('reset').onclick=()=>{pause();cursor=-1;renderPlayback()};$('seek').oninput=()=>{pause();cursor=Number($('seek').value);renderPlayback()};
 cards=[defaultCard()];renderCards();
-</script></body></html>
+</script><script src="/assets/nav.js"></script>
+</body></html>

@@ -149,3 +149,22 @@ def test_performance_analytics_reconciles_partial_parent_and_daily_curve(tmp_pat
     assert result["metrics"]["maximum_drawdown"] == 400
     assert result["daily"][-1]["cumulative"] == sum(day["pnl"] for day in result["daily"])
     assert store.performance_analytics(execution_mode="live")["metrics"]["trade_count"] == 2
+
+
+def test_trade_log_filters_by_date_and_mode(tmp_path):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from quick_scalp_live.models import Position
+    from quick_scalp_live.store import StateStore
+    store = StateStore(tmp_path / "s.sqlite3")
+    ist = ZoneInfo("Asia/Kolkata")
+    for trade_id, day, mode in (("A", 10, "live"), ("B", 11, "paper"), ("C", 12, "live")):
+        pos = Position(trade_id, "CALL", "1", "NIFTY CE", 25000, 65, 1, 100, 110, 90, 0.05,
+                       datetime(2026, 11, day, 10, 0, tzinfo=ist), strategy_id="NIFTY_N21_INDEX_CONSENSUS")
+        store.record_entry(pos, mode)
+    assert [t["trade_id"] for t in store.trade_log()] == ["C", "B", "A"]
+    assert [t["trade_id"] for t in store.trade_log(execution_mode="live")] == ["C", "A"]
+    assert [t["trade_id"] for t in store.trade_log(start="2026-11-11", end="2026-11-11")] == ["B"]
+    import pytest
+    with pytest.raises(ValueError):
+        store.trade_log(execution_mode="demo")

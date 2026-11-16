@@ -28,15 +28,22 @@ def server(candles=None, status=None):
 
 def test_new_pages_and_chart_library_require_auth_and_are_served_locally():
     client, _ = server()
-    for path in ("/updated", "/strategy", "/assets/lightweight-charts.js"):
+    for path in ("/updated", "/strategy", "/trades", "/assets/lightweight-charts.js",
+                 "/assets/nav.js", "/api/trades"):
         assert client.get(path).status_code == 401
     updated = client.get("/updated", auth=AUTH)
-    assert updated.status_code == 200 and "Updated Dashboard" in updated.text
+    assert updated.status_code == 200 and "<title>Dashboard</title>" in updated.text
+    assert 'data-view="live"' in updated.text                 # Live / Paper views
+    for page in ("/updated", "/strategy", "/trades", "/simulation", "/admin", "/"):
+        assert '<script src="/assets/nav.js"></script>' in client.get(page, auth=AUTH).text, page
+    nav = client.get("/assets/nav.js", auth=AUTH)
+    assert nav.status_code == 200 and "Trade log" in nav.text and "Simulator" in nav.text
     # Same-origin script only: the CSP forbids CDNs, so the page must not use one.
     assert '<script src="/assets/lightweight-charts.js">' in updated.text
     assert "cdn.jsdelivr" not in updated.text and "unpkg" not in updated.text
     assert "TradingView" in updated.text                      # licence attribution
-    assert "Strategy Deployments" in client.get("/strategy", auth=AUTH).text
+    assert "<title>Strategy Deployments</title>" in client.get("/strategy", auth=AUTH).text
+    assert "<title>Trade Log</title>" in client.get("/trades", auth=AUTH).text
     library = client.get("/assets/lightweight-charts.js", auth=AUTH)
     assert library.status_code == 200
     assert library.headers["content-type"].startswith("application/javascript")
@@ -92,7 +99,7 @@ def test_deployment_list_comes_from_status_and_carries_the_form_schema():
     assert {"entry_lots", "target_points", "sl_points", "exit_rule", "funds_percent"} <= keys
     for specs in param_specs().values():                     # every field is self-describing
         for spec in specs:
-            assert spec["kind"] in {"int", "number", "select"} and "default" in spec
+            assert spec["kind"] in {"int", "number", "select", "ladder"} and "default" in spec
 
 
 def test_candles_endpoint_maps_provider_results_to_http():
@@ -179,3 +186,19 @@ def test_bot_candles_cache_protects_the_history_service_from_polling():
     bot = bot_with(rest)
     first, second = bot.candles("13", 1), bot.candles("13", 1)
     assert first is second and rest.calls == 1
+
+
+def test_clone_and_ladder_commands_forward_their_body():
+    client, calls = server()
+    headers = {"X-Requested-With": "quick-scalp-dashboard"}
+    ladder = [{"trigger": "points", "value": 10, "qty": "lots", "amount": 1}]
+    assert client.post("/api/deployments/NIFTY_N21_INDEX_CONSENSUS/ladder", auth=AUTH, headers=headers,
+                       json={"exit_ladder": ladder, "target_percent": 30}).status_code == 200
+    assert client.post("/api/deployments/NIFTY_N21_INDEX_CONSENSUS/clone", auth=AUTH, headers=headers,
+                       json={"mode": "live", "confirm": "LIVE"}).status_code == 200
+    assert client.post("/api/deployments/NIFTY_N21_INDEX_CONSENSUS/start", auth=AUTH,
+                       headers=headers).status_code == 200
+    assert calls[0] == ("deployment_control", {"exit_ladder": ladder, "target_percent": 30,
+                                               "command": "ladder", "id": "NIFTY_N21_INDEX_CONSENSUS"})
+    assert calls[1][1]["confirm"] == "LIVE" and calls[1][1]["command"] == "clone"
+    assert calls[2][1] == {"command": "start", "id": "NIFTY_N21_INDEX_CONSENSUS"}
