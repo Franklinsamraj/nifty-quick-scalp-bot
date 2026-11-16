@@ -91,7 +91,13 @@ def param_specs() -> dict[str, list[dict[str, Any]]]:
         dict(key="retrace_percent", label="Retrace %", kind="select", default=0, options=[0, 10, 20]),
     ]
     n2 = [
-        dict(key="entry_lots", label="Lots", kind="int", min=1, max=100, default=1),
+        dict(key="entry_lots", label="Lots", kind="int", min=0, max=100, default=1,
+             help="0 = size each entry from available funds"),
+        dict(key="funds_percent", label="% of available funds", kind="int", min=1, max=100, default=50,
+             show_if=dict(entry_lots=0),
+             help="Whole lots that fit in this share of available funds at the entry premium "
+                  "(Rs 50 + 1% kept aside). E.g. 26k funds, premium 100, lot 65: "
+                  "100% = 3 lots, 60% = 2 lots"),
         dict(key="target_points", label="Final target (points)", kind="number", min=0, default=0,
              help="0 = no fixed target; the remainder trails on the exit rule"),
         dict(key="target_percent", label="Final target (% of premium)", kind="number", min=0, default=0,
@@ -110,7 +116,6 @@ def param_specs() -> dict[str, list[dict[str, Any]]]:
              options=sorted(IndexConsensusWorker.PARTIAL_ST_RULES)),
         dict(key="retrace_points", label="Retrace points", kind="number", min=0, default=0),
         dict(key="retrace_percent", label="Retrace %", kind="select", default=0, options=[0, 10, 20]),
-        dict(key="funds_percent", label="Funds % (0 = fixed lots)", kind="int", min=0, max=100, default=0),
         dict(key="strike_mode", label="Strike selection", kind="select", default="ATM",
              options=["ATM", "PREMIUM"],
              help="ATM = ATM/ITM offsets below; PREMIUM = strike whose premium is nearest the target"),
@@ -413,7 +418,26 @@ class DeploymentManager:
         if unknown:
             raise ValueError("Unsupported parameter(s): " + ", ".join(unknown)
                              + ". Allowed: " + ", ".join(allowed))
-        return dict(params)
+        clean = dict(params)
+        if kind == "N2" and "entry_lots" in clean:
+            # Lots 0 means "size from available funds"; any fixed lot count
+            # switches funds sizing off.
+            try:
+                lots = float(clean["entry_lots"])
+            except (TypeError, ValueError):
+                return clean     # the worker's validator reports the bad value
+            if lots == 0:
+                try:
+                    percent = float(clean.get("funds_percent") or 0)
+                except (TypeError, ValueError):
+                    percent = 0
+                if not 1 <= percent <= 100:
+                    raise ValueError("With 0 lots, set the % of available funds (1-100) "
+                                     "used to size each entry")
+                clean.pop("entry_lots")
+            else:
+                clean["funds_percent"] = 0
+        return clean
 
     # ------------------------------------------------------- control actions
     def handle(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -537,7 +561,10 @@ class DeploymentManager:
                 result = worker.update_trade_controls(params)
                 if isinstance(result, dict) and result.get("ok") is False:
                     return result
-                spec["params"] = {**spec.get("params", {}), **params}
+                merged = {**spec.get("params", {}), **params}
+                if "entry_lots" not in params and float(params.get("funds_percent") or 0) > 0:
+                    merged.pop("entry_lots", None)    # switched to funds-based sizing
+                spec["params"] = merged
         self._save()
         return {"ok": True, "message": "Saved for the next entry; an open position keeps its own exit plan",
                 "deployment": self.describe(sid, self.bot.latest_prices)}

@@ -117,7 +117,8 @@ var DESC={QS_NIFTY:'Buys the strike that clears the 09:15 high and VWAP on Nifty
 /* ---------- form generation from the server schema ---------- */
 function defaults(kind){
   var out={},base=(status&&status[BASE_KEY[kind]]&&status[BASE_KEY[kind]].trade_controls)||{};
-  (DATA.params[kind]||[]).forEach(function(p){out[p.key]=base[p.key]!=null?base[p.key]:p.default});return out;
+  (DATA.params[kind]||[]).forEach(function(p){out[p.key]=base[p.key]!=null?base[p.key]:p.default});
+  return fundsView(out,base.funds_percent);
 }
 function ladderHtml(id,value){
   var lv=Array.isArray(value)?value:[],h='<div class="lad" id="'+id+'" data-k="exit_ladder" data-kind="ladder">';
@@ -173,7 +174,9 @@ function renderNewFields(keepValues){
   $('newFields').innerHTML=(DATA.params[selected]||[]).map(function(p){return fieldHtml('new',p,vals[p.key]!=null?vals[p.key]:p.default)}).join('');
   applyShowIf($('newFields'));
 }
-document.addEventListener('change',function(e){var root=e.target.closest&&e.target.closest('.fields');if(root)applyShowIf(root)});
+['change','input'].forEach(function(t){document.addEventListener(t,function(e){var root=e.target.closest&&e.target.closest('.fields');if(root)applyShowIf(root)})});
+// Funds mode is decided by the SAVED setting only; the hidden field keeps a sensible starting %.
+function fundsView(vals,saved){if(!('funds_percent' in vals))return vals;if(Number(saved)>0){vals.entry_lots=0;vals.funds_percent=Number(saved)}else vals.funds_percent=50;return vals}
 function currentMode(){var r=document.querySelector('input[name=mode]:checked');return r?r.value:'paper'}
 function syncMode(){var live=currentMode()==='live';$('deploy').textContent=live?'Deploy to LIVE':'Deploy to paper';$('deploy').className='btn '+(live?'armed':'primary');
   Array.prototype.forEach.call($('modeBox').children,function(l){l.className=(live&&l.querySelector('input').value==='live')?'live-on':''})}
@@ -206,6 +209,7 @@ function depHtml(row){
   var d=row.deployment,id=row.strategy_id,st=stateOf(row),p=row.position,open=!!p,tc=row.trade_controls||{},paused=!!row.manual_paused;
   var specs=DATA.params[d.type]||[];
   var vals={};specs.forEach(function(s){vals[s.key]=tc[s.key]!=null?tc[s.key]:s.default});
+  fundsView(vals,tc.funds_percent);
   var mode=String(row.mode||d.mode||'paper').toLowerCase(),other=mode==='live'?'paper':'live';
   var h='<article class="dep" data-id="'+esc(id)+'"><header><div><h3>'+esc(d.name)+'</h3><div class="sub">'+esc(d.label)+' · '+esc(id)+(d.source?' · copy of '+esc(d.source):'')+'</div></div><div class="tags"><span class="pill '+mode+'">'+mode.toUpperCase()+'</span><span class="pill '+st[1]+'"><i></i>'+esc(st[0])+'</span></div></header>';
   var grp=GROUPS[id];if(grp&&grp.length>1)h+='<div class="group">Shares one entry order with: '+esc(grp.filter(function(x){return x!==id}).map(function(x){return NAMES[x]||x}).join(', '))+'</div>';
@@ -213,7 +217,7 @@ function depHtml(row){
   var tgt=Number(tc.target_percent)>0?tc.target_percent+'%':(tc.target_points!=null?tc.target_points+' pts':'—');
   var strike=tc.strike_mode==='PREMIUM'?'≈₹'+tc.target_premium+(tc.premium_use==='TRADE'?' (order only)':' (signal + order)'):(tc.call_strike_offset!=null?'ATM'+(tc.call_strike_offset||tc.put_strike_offset?' ±offset':''):'');
   var lad=(tc.exit_ladder||[]).map(function(l){return '+'+l.value+(l.trigger==='percent'?'%':'')+'→'+l.amount+(l.qty==='percent'?'%':'L')}).join(' ');
-  h+='<div><span>Lots </span><b>'+esc(tc.entry_lots!=null?tc.entry_lots:'—')+'</b></div><div><span>Target </span><b>'+esc(tgt)+'</b></div><div><span>SL </span><b>'+esc(tc.sl_points!=null?tc.sl_points:'—')+'</b></div>'+
+  h+='<div><span>Lots </span><b>'+esc(Number(tc.funds_percent)>0?tc.funds_percent+'% of funds':(tc.entry_lots!=null?tc.entry_lots:'—'))+'</b></div><div><span>Target </span><b>'+esc(tgt)+'</b></div><div><span>SL </span><b>'+esc(tc.sl_points!=null?tc.sl_points:'—')+'</b></div>'+
      (lad?'<div><span>Ladder </span><b>'+esc(lad)+'</b></div>':'')+(tc.exit_rule?'<div><span>Trail </span><b>'+esc(tc.exit_rule)+'</b></div>':'')+(strike?'<div><span>Strike </span><b>'+esc(strike)+'</b></div>':'');
   h+='<div><span>Position </span><b>'+(open?esc((p.symbol||'')+' @ '+Number(p.entry_price).toFixed(2)):'flat')+'</b></div></div>';
   if(row.message)h+='<div class="sub">'+esc(row.message)+'</div>';

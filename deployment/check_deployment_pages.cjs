@@ -106,6 +106,11 @@ const until = async (page, fn, arg, timeout = 10000) => {
       await page.check('input[name=type][value=N2]');
       assert.equal(await page.locator('#newFields [data-k]').count(), 17);        // N2 fields
       assert(await page.locator('#newFields [data-k=target_premium]').evaluate(e => e.closest('.field').hidden), 'premium fields hidden for ATM');
+      // lots 0 = size from available funds: the % field appears only then
+      assert(await page.locator('#newFields [data-k=funds_percent]').evaluate(e => e.closest('.field').hidden), 'funds % hidden for fixed lots');
+      await page.fill('#new_entry_lots', '0');
+      assert(!(await page.locator('#newFields [data-k=funds_percent]').evaluate(e => e.closest('.field').hidden)), 'funds % shown for 0 lots');
+      await page.fill('#new_entry_lots', '2');
       await page.selectOption('#newFields [data-k=strike_mode]', 'PREMIUM');
       assert(!(await page.locator('#newFields [data-k=target_premium]').evaluate(e => e.closest('.field').hidden)), 'premium fields shown');
       await page.check('input[name=type][value=QS_NIFTY]');

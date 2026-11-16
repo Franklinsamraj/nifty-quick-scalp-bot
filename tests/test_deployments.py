@@ -214,3 +214,31 @@ def test_deployments_do_not_block_or_get_blocked_by_opposite_positions(tmp_path)
     deployed.strategy.position = SimpleNamespace(side="PUT")
     bot.existing_worker.position = SimpleNamespace(side="CALL")
     assert bot.check_can_enter("EXISTING", "CALL") == (True, "OK")
+
+
+def test_n2_zero_lots_means_size_from_available_funds(tmp_path):
+    bot = make_bot(tmp_path)
+    refused = create(bot, kind="N2", name="Funds", params={"entry_lots": 0})
+    assert refused["ok"] is False and "% of available funds" in refused["error"]
+    result = create(bot, kind="N2", name="Funds", params={"entry_lots": 0, "funds_percent": 40})
+    assert result["ok"], result
+    sid = result["deployment"]["deployment"]["id"]
+    worker = bot.deployments.deployed[sid]
+    assert worker.trade_controls()["funds_percent"] == 40
+    assert "entry_lots" not in bot.deployments.specs[sid]["params"]
+    # a fixed lot count switches funds sizing off again
+    bot.deployments.handle(dict(command="update", id=sid, params={"entry_lots": 2}))
+    assert worker.trade_controls()["funds_percent"] == 0 and worker.trade_controls()["entry_lots"] == 2
+    # and back to funds: the stale lot count is dropped so a clone keeps funds sizing
+    bot.deployments.handle(dict(command="update", id=sid, params={"entry_lots": 0, "funds_percent": 25}))
+    clone = bot.deployments.handle(dict(command="clone", id=sid, mode="paper"))
+    copy = bot.deployments.deployed[clone["deployment"]["deployment"]["id"]]
+    assert copy.trade_controls()["funds_percent"] == 25
+
+
+def test_funds_sizing_example_from_the_dashboard_help():
+    from quick_scalp_live.nifty_st_worker import funds_lots
+    # 26k available, premium 100, lot 65 (6,500 per lot + 1% buffer, Rs 50 reserve)
+    assert funds_lots(26000, 100, 100, 65) == 3
+    assert funds_lots(26000, 60, 100, 65) == 2
+    assert funds_lots(26000, 50, 100, 65) == 1
