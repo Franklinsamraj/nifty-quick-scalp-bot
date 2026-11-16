@@ -1,4 +1,5 @@
 .env
+backups/
 .venv/
 .venv-old/
 __pycache__/
@@ -12,3 +13,6 @@ review_artifacts/
 *.egg-info/
 *.tar.gz
 *.exe
+
+.test-deps/
+.test-retrace-tmp*/

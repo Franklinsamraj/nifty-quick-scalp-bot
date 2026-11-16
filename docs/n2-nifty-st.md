@@ -1,0 +1,60 @@
+# N2 — Nifty ST
+
+From 28 October 2026, N2 replaces the Nifty Three-Index Supertrend entry gate
+with staged Nifty Supertrends (21,1): **5-minute direction, 3-minute arm, and
+1-minute entry confirmation**. Bank Nifty and
+Sensex have no role in this strategy. The short name remains N2 and the
+internal strategy ID remains NIFTY_INDEX_CONSENSUS to preserve trade history,
+saved settings and risk state.
+
+- Nifty 5m green selects CALL direction and red selects PUT direction. Matching
+  Nifty 3m arms it; mixed or stale readings block arming.
+- The expandable entry table shows CALL/PUT rows for Nifty 5m direction, Nifty
+  3m arm, Nifty 1m entry, selected-option 1m and opposite-option 1m: five checks.
+- Entry requires the matching completed Nifty 1m plus selected-option green and
+  opposite-option red on completed 1m candles.
+- A valid 1m confirmation break followed by restoration on a later completed
+  candle remains a fresh re-entry signal while the 5m direction and 3m arm stay aligned.
+- First 5m bar spans 09:15–09:20. Incomplete or gapped groups are excluded;
+  prior-session signals cannot arm today's entries before a fresh bar closes.
+- The exit selector contains only Supertrend (21,1): Nifty index, held strike,
+  or opposite strike, each on 1m, 3m, or 5m. Nifty index 3m is the default.
+  Index exits oppose the position (CALL red, PUT green); held-strike exits use
+  red for either long option; opposite-strike exits use green. A choice exits
+  all remaining lots on its first fresh completed adverse candle. Removed
+  legacy choices migrate to Nifty index 3m. Existing open legacy plans migrate
+  when evaluated; newly saved choices persist.
+- SL, target, retrace, partials, lots and account risk checks remain in force.
+- Retrace uses the high since the latest confirmed entry/add/reentry fill.
+  A partial exit alone preserves that high. Fixed points or 10%/20% of that
+  high remain active alongside the selected exit rule; the first observed
+  full-exit trigger closes the remaining position, before reentry-leg exits.
+  A new flat entry may proceed when entry conditions are met without requiring
+  a signal break/restoration; entry windows, quote and account risk gates remain.
+
+Sensex S2 now requires all three indices on both 5m and 3m. N4 retains its Nifty 3m arm.
+The session simulator's N2 preset uses Nifty 5m direction, Nifty 3m arming, and Nifty 1m plus the option-pair 1m confirmation; its documented
+approximate fill and re-entry limitations still apply.
+
+## Available-funds sizing and strike offsets
+
+N2 entry settings support fixed lots (the existing default), or maximum whole
+lots within any whole percentage from 1% to 100% of the execution broker's
+current available funds. Enter 0 to use fixed lots.
+CALL and PUT use their own premiums and lot sizes. The estimate reserves Rs.50
+per order plus a 1% premium buffer; insufficient budget blocks the entry rather
+than forcing one lot. Live orders still pass the broker's existing balance and
+ownership checks. Missing/stale funds or prices block percentage sizing.
+
+After a partial exit, percentage mode restores at most the original filled lot
+count. Each add is capped by the selected percentage of funds currently
+available. A full-close reentry sizes a new position from current funds. Fixed
+mode continues to restore the latest configured fixed entry lots. Automatic
+reentries still require the existing entry window and signal conditions.
+
+Strike offset 0 selects the nearest dynamic ATM for both legs. +1 ITM moves
+the CALL down one strike step and PUT up one step from ATM. -1 moves the CALL
+up and PUT down one step from ATM. While flat, the pair follows completed Nifty
+1m closes, including while the index entry is armed, with the existing 10-point
+boundary buffer. Offsets apply only when flat; an open position keeps
+its exact contract and exit data. These sizing/offset settings apply only to N2.
