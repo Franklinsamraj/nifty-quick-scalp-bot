@@ -60,7 +60,7 @@ ID_PATTERN = re.compile(r"^(NIFTY_QS|SENSEX_QS|NIFTY_N2)\d{1,5}(_EXISTING|_INDEX
 
 # Parameters accepted from the UI. Values are validated by the workers' own
 # update_trade_controls(), the single source of truth for ranges and rules.
-QS_PARAMS = ("entry_lots", "target_points", "target_percent", "sl_points", "trailing_mode",
+QS_PARAMS = ("entry_lots", "funds_percent", "target_points", "target_percent", "sl_points", "trailing_mode",
              "trailing_lots", "retrace_multiplier", "retrace_percent", "exit_ladder")
 N2_PARAMS = ("entry_lots", "target_points", "target_percent", "sl_points", "exit_rule",
              "exit_ladder", "partial_exit_lots", "partial_exit_price", "partial_exit_rule",
@@ -74,8 +74,15 @@ def param_specs() -> dict[str, list[dict[str, Any]]]:
 
     Ranges mirror the workers' own validators (which remain the real gate).
     """
+    funds = dict(key="funds_percent", label="% of available funds", kind="int", min=1, max=100, default=50,
+                 show_if=dict(entry_lots=0),
+                 help="Whole lots that fit in this share of available funds at the entry premium "
+                      "(Rs 50 + 1% kept aside). E.g. 26k funds, premium 100, lot 65: "
+                      "100% = 3 lots, 60% = 2 lots")
     qs = [
-        dict(key="entry_lots", label="Lots", kind="int", min=1, max=100, default=1),
+        dict(key="entry_lots", label="Lots", kind="int", min=0, max=100, default=1,
+             help="0 = size each entry from available funds"),
+        funds,
         dict(key="target_points", label="Final target (points)", kind="number", min=0.05, default=10),
         dict(key="target_percent", label="Final target (% of premium)", kind="number", min=0, default=0,
              help="0 = use points; e.g. 30 = entry premium + 30%"),
@@ -93,11 +100,7 @@ def param_specs() -> dict[str, list[dict[str, Any]]]:
     n2 = [
         dict(key="entry_lots", label="Lots", kind="int", min=0, max=100, default=1,
              help="0 = size each entry from available funds"),
-        dict(key="funds_percent", label="% of available funds", kind="int", min=1, max=100, default=50,
-             show_if=dict(entry_lots=0),
-             help="Whole lots that fit in this share of available funds at the entry premium "
-                  "(Rs 50 + 1% kept aside). E.g. 26k funds, premium 100, lot 65: "
-                  "100% = 3 lots, 60% = 2 lots"),
+        funds,
         dict(key="target_points", label="Final target (points)", kind="number", min=0, default=0,
              help="0 = no fixed target; the remainder trails on the exit rule"),
         dict(key="target_percent", label="Final target (% of premium)", kind="number", min=0, default=0,
@@ -344,6 +347,10 @@ class DeploymentManager:
             worker.subscribe = bot._on_new_instruments
             worker._can_enter_callback = bot.check_can_enter
         worker.strategy_name = spec["name"]
+        live_funds = getattr(getattr(bot, "live_broker", None), "available_entry_funds", None)
+        if live_funds is not None:
+            # Read-only: lets paper variations size from real available funds.
+            worker.funds_provider = live_funds
         if live:
             worker.set_mode("live")   # enforces the service-level live confirmation
             self._cap_live_lots(worker)
@@ -419,7 +426,7 @@ class DeploymentManager:
             raise ValueError("Unsupported parameter(s): " + ", ".join(unknown)
                              + ". Allowed: " + ", ".join(allowed))
         clean = dict(params)
-        if kind == "N2" and "entry_lots" in clean:
+        if "entry_lots" in clean:
             # Lots 0 means "size from available funds"; any fixed lot count
             # switches funds sizing off.
             try:

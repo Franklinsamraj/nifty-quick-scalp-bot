@@ -342,6 +342,12 @@ class NiftyStWorker(IndexConsensusWorker):
         return bool(side and valid)
 
     def _available_entry_funds(self):
+        provider = getattr(self, 'funds_provider', None)
+        if self.mode != 'live' and provider is not None:
+            try:
+                return float(provider())
+            except Exception as exc:
+                raise ValueError('Fresh execution-broker funds are unavailable') from exc
         try:
             broker = self.broker
             if getattr(broker, 'execution_budget', None) is not None:

@@ -62,6 +62,8 @@ class ExistingStrategyWorker(TradeControls):
         saved_runtime = self.store.load_runtime_settings(settings.mode, self.strategy_id) or {}
         self.runtime_lots = self._valid_lots(
             saved_runtime.get("lots", saved_defaults.get("lots", settings.lots)))
+        self.runtime_funds_percent = 0     # >0: size entries from available funds
+        self.funds_provider = None         # read-only funds source for paper variations
         # Strategy 1 uses its configurable protective stop as the sole
         # per-trade risk limit. Older persisted rupee and trade-count limits
         # are intentionally ignored.
@@ -128,7 +130,7 @@ class ExistingStrategyWorker(TradeControls):
         """
         before = (self.runtime_lots, self.runtime_target_points, self.runtime_trailing_sl_points,
                   self.strategy.trailing_sl_points, self.strategy.reentry_vwap_gap,
-                  self.risk.trailing_sl_points)
+                  self.risk.trailing_sl_points, self.runtime_funds_percent)
         try:
             self.load_trade_controls()
             self._valid_lots(self.runtime_lots)
@@ -137,7 +139,7 @@ class ExistingStrategyWorker(TradeControls):
             # All-or-nothing: a corrupt document must never leave a half-applied state.
             (self.runtime_lots, self.runtime_target_points, self.runtime_trailing_sl_points,
              self.strategy.trailing_sl_points, self.strategy.reentry_vwap_gap,
-             self.risk.trailing_sl_points) = before
+             self.risk.trailing_sl_points, self.runtime_funds_percent) = before
             LOG.warning("[%s] Saved trade controls ignored: %s", self.strategy_id, exc)
 
     @staticmethod
@@ -669,8 +671,42 @@ class ExistingStrategyWorker(TradeControls):
         if not force and now - stamps.get(side, 0.0) < 4.0:
             return
         stamps[side] = now
-        warm(self.contracts[side], self.runtime_lots, max(trigger, float(price)),
-             self.product_type)
+        lots = self.runtime_lots
+        if self.runtime_funds_percent:
+            try:
+                lots = self._funds_entry_lots(self.contracts[side], max(trigger, float(price)))
+            except ValueError:
+                return
+        warm(self.contracts[side], lots, max(trigger, float(price)), self.product_type)
+
+    def _available_entry_funds(self) -> float:
+        """Available funds from the broker's in-memory snapshot (no request on the tick path)."""
+        sources = [self.broker if self.mode == "live" else None, self._live_broker,
+                   self.funds_provider]
+        for source in sources:
+            if source is None:
+                continue
+            reader = source if callable(source) else getattr(source, "available_entry_funds", None)
+            if reader is None:
+                continue
+            try:
+                available = float(reader())
+            except Exception as exc:
+                raise ValueError("Fresh funds are unavailable") from exc
+            if not math.isfinite(available) or available < 0:
+                raise ValueError("Available funds are invalid")
+            return available
+        raise ValueError("No funds source is available for funds-based sizing")
+
+    def _funds_entry_lots(self, instrument: Instrument, price: float) -> int:
+        from .nifty_st_worker import funds_lots
+        percent = self.runtime_funds_percent
+        available = self._available_entry_funds()
+        lots = funds_lots(available, percent, price, instrument.lot_size)
+        if self.mode == "live" and hasattr(self.broker, "affordable_lots"):
+            lots = self.broker.affordable_lots(instrument, lots, price, self.product_type,
+                                               available * percent / 100)
+        return int(lots)
 
     def _entry_correlation(self, side: Side, count: int = 1, attempt: int = 1) -> str:
         assert self.trading_date is not None
@@ -698,11 +734,32 @@ class ExistingStrategyWorker(TradeControls):
             self.entry_attempts[signal.side] = self.entry_attempts.get(signal.side, 0) + 1
             attempt = self.entry_attempts[signal.side]
             count = leg.trade_count + 1
+            lots = self.runtime_lots
+            if self.runtime_funds_percent:
+                try:
+                    lots = self._funds_entry_lots(instrument, float(signal.trigger_price))
+                except ValueError as exc:
+                    lots, reason = 0, str(exc)
+                else:
+                    reason = "Selected funds budget cannot cover one complete lot"
+                if lots < 1:
+                    # Skip this signal without pausing; log at most once a minute.
+                    self.entry_attempts[signal.side] -= 1
+                    self.strategy.entry_failed(signal.side)
+                    stamp = time_module.monotonic()
+                    if stamp - self.__dict__.get("_funds_block_logged", 0.0) > 60:
+                        self._funds_block_logged = stamp
+                        self.store.event("WARNING", "ENTRY_BLOCKED_FUNDS", side=signal.side,
+                                         reason=reason, funds_percent=self.runtime_funds_percent,
+                                         strategy_id=self.strategy_id)
+                    self.set_phase("ENTRY_BLOCKED", f"Funds sizing: {reason}")
+                    return
             correlation = self._entry_correlation(signal.side, count=count, attempt=attempt)
             self.store.record_intent(
                 correlation, "ENTRY", {
                     "side": signal.side, "security_id": instrument.security_id,
-                    "lots": self.runtime_lots, "trigger": signal.trigger_price,
+                    "lots": lots, "funds_percent": self.runtime_funds_percent,
+                    "trigger": signal.trigger_price,
                     "running_vwap": signal.running_vwap},
                 strategy_id=self.strategy_id, product_type=self.product_type,
                 execution_mode=self.mode)
@@ -710,7 +767,7 @@ class ExistingStrategyWorker(TradeControls):
             try:
                 has_fixed_stop = self.runtime_trailing_sl_points > 0
                 pos = self.broker.enter(
-                    instrument, signal, lots=self.runtime_lots,
+                    instrument, signal, lots=lots,
                     target_points=self.runtime_target_points,
                     risk=self.risk if has_fixed_stop else None,
                     correlation_id=correlation, product_type=self.product_type,

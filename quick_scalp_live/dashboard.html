@@ -1023,5 +1023,8 @@ setPerformanceRange(30,false);loadPerformance();
 }
 @media(max-width:560px){#open-positions-panel{padding:12px}.panel .position-command-summary>.position-stat:not(.pnl-stat){flex:1 1 50%}.panel .position-stat.pnl-stat strong{font-size:20px}}
 </style>
+<script>
+{for(const id of ['n1','s1']){const form=document.querySelector('#'+id+' .settings');if(!form||form.elements.funds_percent||!form.elements.entry_lots)continue;form.elements.entry_lots.closest('label').insertAdjacentHTML('afterend','<label>Available funds % (1–100; 0 = fixed lots)<input name="funds_percent" type="number" min="0" max="100" step="1" value="0" required aria-label="Quick Scalp entry sizing percentage"></label>');const note=document.createElement('p');note.className='muted';note.textContent='Funds sizing buys whole lots within that share of available funds at the entry premium (1% buffer, ₹50 reserve). Example: ₹26k, premium 100, lot 65 → 100% = 3 lots, 60% = 2 lots.';form.append(note);form.elements.funds_percent.addEventListener('input',()=>{form.elements.entry_lots.disabled=Number(form.elements.funds_percent.value)>0})}const fillBeforeQsSizing=fillSettings;fillSettings=function(d,worker){fillBeforeQsSizing(d,worker);if(d.id==='n1'||d.id==='s1'){const form=document.querySelector('#'+d.id+' .settings');if(form&&form.elements.funds_percent)form.elements.entry_lots.disabled=Number(form.elements.funds_percent.value)>0}}}
+</script>
 <script src="/assets/nav.js"></script>
 </body></html>

@@ -101,7 +101,7 @@ const until = async (page, fn, arg, timeout = 10000) => {
       assert(/Shares one entry order with: N2 live · fixed 10 pts/.test(
         await page.locator('.dep[data-id=NIFTY_N25_INDEX_CONSENSUS]').textContent()), 'combined-entry group shown');
       // parameter form is generated from the server schema and prefilled from the live strategy
-      assert.equal(await page.locator('#newFields [data-k]').count(), 9);        // Quick Scalp fields
+      assert.equal(await page.locator('#newFields [data-k]').count(), 10);       // Quick Scalp fields
       assert.equal(await page.inputValue('#new_entry_lots'), '3');                // from existing_strategy.trade_controls
       await page.check('input[name=type][value=N2]');
       assert.equal(await page.locator('#newFields [data-k]').count(), 17);        // N2 fields

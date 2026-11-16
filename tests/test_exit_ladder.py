@@ -213,3 +213,47 @@ def test_premium_lookup_is_throttled(tmp_path, monkeypatch):
     rest = FakeRest()
     w._premium_maintain(NOW, rest, lambda items: None)
     assert rest.chain_calls == 0
+
+
+# ------------------------------------------------- Quick Scalp funds sizing
+def qs_funds_worker(tmp_path, monkeypatch, available, percent):
+    w = make_worker(ExistingStrategyWorker, tmp_path, monkeypatch)
+    w.update_trade_controls(dict(entry_lots=1, funds_percent=percent))
+    w.funds_provider = lambda: available
+    return w
+
+
+def test_qs_funds_percent_sizes_the_entry(tmp_path, monkeypatch):
+    w = qs_funds_worker(tmp_path, monkeypatch, 26000, 100)
+    assert w.trade_controls()["funds_percent"] == 100 and w.runtime_funds_percent == 100
+    enter(w)                                   # premium 100, lot 65 -> 3 lots
+    assert w.position.lots == 3 and w.position.quantity == 195
+
+
+def test_qs_funds_below_one_lot_skips_without_pausing(tmp_path, monkeypatch):
+    w = qs_funds_worker(tmp_path, monkeypatch, 5000, 100)
+    from quick_scalp_live.models import EntrySignal
+    w.enter(EntrySignal("CALL", NOW, 100, 99))
+    assert w.position is None and not w.manual_paused
+    assert w.phase == "ENTRY_BLOCKED" and "cannot cover one complete lot" in w.message
+    assert not w.strategy.legs["CALL"].pending
+
+
+def test_qs_funds_unavailable_blocks_the_entry(tmp_path, monkeypatch):
+    w = qs_funds_worker(tmp_path, monkeypatch, 0, 50)
+    def stale():
+        raise RuntimeError("snapshot stale")
+    w.funds_provider = stale
+    from quick_scalp_live.models import EntrySignal
+    w.enter(EntrySignal("CALL", NOW, 100, 99))
+    assert w.position is None and "Fresh funds are unavailable" in w.message
+
+
+def test_qs_funds_percent_survives_restart_and_fixed_lots_turn_it_off(tmp_path, monkeypatch):
+    w = qs_funds_worker(tmp_path, monkeypatch, 26000, 40)
+    again = make_worker(ExistingStrategyWorker, tmp_path, monkeypatch)
+    assert again.runtime_funds_percent == 40
+    again.update_trade_controls(dict(entry_lots=2, funds_percent=0))
+    assert again.runtime_funds_percent == 0 and again.runtime_lots == 2
+    with pytest.raises(ValueError):
+        again.update_trade_controls(dict(funds_percent=101))

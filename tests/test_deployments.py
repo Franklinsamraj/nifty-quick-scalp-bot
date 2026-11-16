@@ -242,3 +242,15 @@ def test_funds_sizing_example_from_the_dashboard_help():
     assert funds_lots(26000, 100, 100, 65) == 3
     assert funds_lots(26000, 60, 100, 65) == 2
     assert funds_lots(26000, 50, 100, 65) == 1
+
+
+def test_quick_scalp_zero_lots_uses_funds_and_paper_reads_live_funds(tmp_path):
+    bot = make_bot(tmp_path)
+    bot.live_broker = SimpleNamespace(available_entry_funds=lambda: 26000.0)
+    result = create(bot, kind="QS_NIFTY", name="QS funds", params={"entry_lots": 0, "funds_percent": 60})
+    assert result["ok"], result
+    worker = bot.deployments.deployed[result["deployment"]["deployment"]["id"]]
+    assert worker.mode == "paper" and worker.broker is bot.paper_broker
+    assert worker.runtime_funds_percent == 60
+    assert worker._available_entry_funds() == 26000.0       # read-only funds, paper fills
+    assert create(bot, kind="QS_NIFTY", name="bad", params={"entry_lots": 0})["ok"] is False

@@ -227,6 +227,8 @@ class TradeControls:
             "retrace_multiplier": 1.5, "retrace_percent": 0,
             "target_percent": 0, "exit_ladder": [],
         }
+        if self.is_s1:
+            defaults["funds_percent"] = 0
         if not self.is_s1:
             defaults["target_multiplier"] = 1.5
         result = {**defaults, **saved}
@@ -302,6 +304,11 @@ class TradeControls:
                 raise ValueError("Target percent must be 0-1000")
             controls.update(target_percent=target_percent,
                             exit_ladder=exit_ladder.normalize(candidate.get("exit_ladder") or []))
+            if self.is_s1:
+                # 1-100 sizes each entry from that share of available funds;
+                # 0 uses the fixed entry lots.
+                controls["funds_percent"] = integer(candidate.get("funds_percent", 0) or 0,
+                                                    "Funds percent", 0, 100)
             if target_multiplier is not None:
                 controls["target_multiplier"] = target_multiplier
             # The complete validated document is saved in one database operation.
@@ -318,6 +325,7 @@ class TradeControls:
             return
         if self.is_s1:
             self.runtime_lots = saved["entry_lots"]
+            self.runtime_funds_percent = int(saved.get("funds_percent", 0) or 0)
             self.runtime_target_points = saved["target_points"]
             sl = nonnegative(saved["sl_points"], "Fixed SL points")
             self.runtime_trailing_sl_points = sl
