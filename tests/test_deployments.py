@@ -254,3 +254,16 @@ def test_quick_scalp_zero_lots_uses_funds_and_paper_reads_live_funds(tmp_path):
     assert worker.runtime_funds_percent == 60
     assert worker._available_entry_funds() == 26000.0       # read-only funds, paper fills
     assert create(bot, kind="QS_NIFTY", name="bad", params={"entry_lots": 0})["ok"] is False
+
+
+def test_deployment_status_reports_monitored_strikes_with_ltp_and_security_id(tmp_path):
+    bot = make_bot(tmp_path)
+    sid = create(bot, kind="N2", name="Mon")["deployment"]["deployment"]["id"]
+    worker = bot.deployments.deployed[sid]
+    worker.call = Instrument("1001", "NSE_FNO", "OPTIDX", "NIFTY-25000-CE", 25000, "CALL", NOW.date(), 65, 0.05)
+    worker.put = Instrument("1002", "NSE_FNO", "OPTIDX", "NIFTY-25000-PE", 25000, "PUT", NOW.date(), 65, 0.05)
+    row = bot.deployments.describe(sid, {"1001": 151.5, "1002": 98.0})
+    assert row["contracts"]["CALL"] == dict(security_id="1001", symbol="NIFTY-25000-CE", strike=25000,
+                                            lot_size=65, ltp=151.5)
+    assert row["contracts"]["PUT"]["ltp"] == 98.0
+    assert "checks" in row["index_signals"] and "option_signals" in row["index_signals"]

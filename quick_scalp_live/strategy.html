@@ -52,6 +52,31 @@ input:focus,select:focus{outline:2px solid color-mix(in srgb,var(--accent) 50%,t
 .empty{border:1px dashed var(--border);border-radius:14px;padding:24px;text-align:center;color:var(--muted)}
 details.retired{margin-top:10px;color:var(--muted)}details.retired summary{cursor:pointer;font-size:13px}
 details.retired div{padding:6px 0;font-size:13px}
+/* ---- page layout: portrait (two columns) or landscape (full width, card grid) ---- */
+.layout{display:inline-flex;border:1px solid var(--border);border-radius:10px;overflow:hidden;background:var(--panel)}
+.layout button{border:0;background:transparent;color:var(--muted);padding:7px 12px;font:inherit;font-size:13px;font-weight:600;cursor:pointer;display:inline-flex;gap:7px;align-items:center}
+.layout button+button{border-left:1px solid var(--border)}
+.layout button.on{background:var(--accent);color:#fff}
+.layout svg{width:14px;height:14px}
+.phead{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px}
+.phead h2{margin:0}
+#newToggle{display:none}
+.nm{display:block}
+body.landscape .top,body.landscape main{max-width:none}
+body.landscape main{grid-template-columns:1fr}
+body.landscape #newToggle{display:inline-flex}
+body.landscape #newPanel.collapsed{padding:10px 16px}
+body.landscape #newPanel.collapsed>:not(.phead){display:none}
+body.landscape #newPanel.collapsed .phead{margin:0}
+body.landscape .types{grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}
+body.landscape .nm{display:grid;grid-template-columns:minmax(220px,2fr) minmax(260px,1fr);gap:0 16px;align-items:end}
+body.landscape #newFields{grid-template-columns:repeat(auto-fill,minmax(180px,1fr))}
+body.landscape #list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,480px),1fr));gap:12px;align-items:start}
+body.landscape .dep{margin-bottom:0}
+body.landscape .lad{max-width:760px}
+body.landscape .dep .actions{gap:6px;margin-top:10px}
+body.landscape .dep .actions .btn{padding:5px 9px;font-size:12.5px;border-radius:9px}
+@media (max-width:640px){body.landscape .nm{grid-template-columns:1fr}}
 .pill.live{color:#fff;background:var(--down);border-color:var(--down)}
 .field.wide{grid-column:1/-1}
 .lad{display:grid;gap:6px;margin-top:2px}
@@ -67,6 +92,10 @@ details.retired div{padding:6px 0;font-size:13px}
 <div class="top">
   <div class="brand"><h1>Strategies</h1><p>Run variations of your strategies side by side, each with its own parameters, in Live or Paper</p></div>
   <nav>
+    <div class="layout" id="layout" role="group" aria-label="Page layout">
+      <button type="button" data-l="portrait" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="6" y="3" width="12" height="18" rx="2"/></svg>Portrait</button>
+      <button type="button" data-l="landscape" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"/></svg>Landscape</button>
+    </div>
     <a class="btn primary" href="/updated">Dashboard</a>
     <button class="btn" id="theme" type="button">Theme</button>
   </nav>
@@ -74,14 +103,14 @@ details.retired div{padding:6px 0;font-size:13px}
 <main>
   <div class="notice"><b>Paper</b> variations use live market data with simulated fills and never place orders. <b>Live</b> variations place real orders: they need a confirmation, start paused, count toward the live P&amp;L lock, and are capped (<span id="liveCaps">3 live · 10 lots each</span>). Live N2 variations with identical entry settings share <b>one combined entry order</b> to save brokerage; each still gets its own position, stop and exit plan. Entry windows follow each strategy's built-in rules.</div>
 
-  <section class="panel" aria-labelledby="new-h">
-    <h2 id="new-h">New deployment</h2>
+  <section class="panel" id="newPanel" aria-labelledby="new-h">
+    <div class="phead"><h2 id="new-h">New deployment</h2><button class="btn" id="newToggle" type="button" aria-controls="newPanel" aria-expanded="true">Hide form</button></div>
     <p class="hint">Pick a strategy, name it and set its parameters. It starts paused so you can check it first.</p>
     <div class="types" id="types" role="radiogroup" aria-label="Strategy type"></div>
-    <label for="name">Name</label>
-    <input type="text" id="name" maxlength="40" placeholder="e.g. Nifty scalp · 2 lots · tight stop" autocomplete="off">
-    <label>Mode</label>
-    <div class="mode" id="modeBox"><label><input type="radio" name="mode" value="paper" checked> Paper</label><label><input type="radio" name="mode" value="live"> Live <span class="pill live">real orders</span></label></div>
+    <div class="nm"><div><label for="name">Name</label>
+    <input type="text" id="name" maxlength="40" placeholder="e.g. Nifty scalp · 2 lots · tight stop" autocomplete="off"></div>
+    <div><label>Mode</label>
+    <div class="mode" id="modeBox"><label><input type="radio" name="mode" value="paper" checked> Paper</label><label><input type="radio" name="mode" value="live"> Live <span class="pill live">real orders</span></label></div></div></div>
     <div class="fields" id="newFields"></div>
     <div class="err" id="newErr" role="alert"></div><div class="ok-msg" id="newOk" role="status"></div>
     <div class="actions"><button class="btn primary" id="deploy" type="button">Deploy to paper</button><button class="btn" id="reset" type="button">Reset form</button></div>
@@ -102,6 +131,21 @@ function esc(v){return String(v==null?'':v).replace(/[&<>"']/g,function(c){retur
 function num(v){var n=Number(v);return Number.isFinite(n)?n:null}
 function inr(v){var n=num(v);if(n===null)return '—';return (n>0?'+':n<0?'-':'')+'₹'+Math.abs(n).toLocaleString('en-IN',{maximumFractionDigits:0})}
 function cls(v){var n=num(v);return !n?'':(n>0?'pos':'neg')}
+/* ---------- page layout (per-viewer preference) ---------- */
+var layout='portrait',newCollapsed=true;
+try{var savedLayout=localStorage.getItem('strategy-layout');if(savedLayout==='landscape'||savedLayout==='portrait')layout=savedLayout;
+    newCollapsed=localStorage.getItem('strategy-new-collapsed')!=='0'}catch(e){}
+function applyLayout(){
+  document.body.classList.toggle('landscape',layout==='landscape');
+  Array.prototype.forEach.call($('layout').children,function(b){var on=b.getAttribute('data-l')===layout;b.className=on?'on':'';b.setAttribute('aria-pressed',on?'true':'false')});
+  var collapsed=layout==='landscape'&&newCollapsed;
+  $('newPanel').classList.toggle('collapsed',collapsed);
+  $('newToggle').textContent=collapsed?'+ New deployment':'Hide form';
+  $('newToggle').setAttribute('aria-expanded',collapsed?'false':'true');
+}
+$('layout').addEventListener('click',function(e){var b=e.target.closest('button[data-l]');if(!b)return;layout=b.getAttribute('data-l');try{localStorage.setItem('strategy-layout',layout)}catch(x){}applyLayout()});
+$('newToggle').addEventListener('click',function(){newCollapsed=!newCollapsed;try{localStorage.setItem('strategy-new-collapsed',newCollapsed?'1':'0')}catch(x){}applyLayout();if(!newCollapsed)$('name').focus()});
+applyLayout();
 function getTheme(){try{return localStorage.getItem('algo-theme')}catch(e){return null}}
 function applyTheme(t){var r=document.documentElement;if(t==='light'||t==='dark'||t==='midnight')r.setAttribute('data-theme',t);else r.removeAttribute('data-theme')}
 $('theme').addEventListener('click',function(){var cur=document.documentElement.getAttribute('data-theme')||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light');var n=cur==='light'?'dark':'light';try{localStorage.setItem('algo-theme',n)}catch(e){}applyTheme(n)});
@@ -220,6 +264,8 @@ function depHtml(row){
   h+='<div><span>Lots </span><b>'+esc(Number(tc.funds_percent)>0?tc.funds_percent+'% of funds':(tc.entry_lots!=null?tc.entry_lots:'—'))+'</b></div><div><span>Target </span><b>'+esc(tgt)+'</b></div><div><span>SL </span><b>'+esc(tc.sl_points!=null?tc.sl_points:'—')+'</b></div>'+
      (lad?'<div><span>Ladder </span><b>'+esc(lad)+'</b></div>':'')+(tc.exit_rule?'<div><span>Trail </span><b>'+esc(tc.exit_rule)+'</b></div>':'')+(strike?'<div><span>Strike </span><b>'+esc(strike)+'</b></div>':'');
   h+='<div><span>Position </span><b>'+(open?esc((p.symbol||'')+' @ '+Number(p.entry_price).toFixed(2)):'flat')+'</b></div></div>';
+  var mon=['CALL','PUT'].map(function(side){var c=(row.legs||{})[side]||(row.contracts||{})[side],ltp=c?(c.last_price!=null?c.last_price:c.ltp):null;return c&&c.symbol?(side==='CALL'?'CE ':'PE ')+String(c.symbol).replace(/^(NIFTY|SENSEX)-/,'').replace(/-/g,' ')+(ltp!=null?' ₹'+Number(ltp).toFixed(2):''):null}).filter(Boolean);
+  h+='<div class="sub">Monitoring: '+(mon.length?esc(mon.join(' · ')):'strikes appear once it is started and prepared')+'</div>';
   if(row.message)h+='<div class="sub">'+esc(row.message)+'</div>';
   h+='<div class="actions">';
   h+=paused?'<button class="btn primary" data-a="start">Start</button>':'<button class="btn" data-a="pause">Pause</button>';

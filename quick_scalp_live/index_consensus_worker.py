@@ -1663,6 +1663,7 @@ class IndexConsensusWorker(MaCrossoverWorker):
                     quote_health=quote_health,
                     conditions={'blocking_reason': blocking_reason},
                     contracts={side: dict(symbol=inst.symbol if inst else None,
+                                          security_id=inst.security_id if inst else None,
                                           strike=inst.strike if inst else None,
                                           lot_size=inst.lot_size if inst else None,
                                           ltp=prices.get(inst.security_id) if inst else None)

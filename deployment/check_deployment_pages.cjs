@@ -98,6 +98,15 @@ const until = async (page, fn, arg, timeout = 10000) => {
       await page.waitForSelector('.dep');
       assert.equal(await page.locator('.dep').count(), 5);
       assert(/5 of 6 active · 2 of 3 live/.test(await page.textContent('#cap')));
+      // Landscape view: full width, deployments in a grid, new-deployment form collapsed
+      await page.evaluate(() => { localStorage.removeItem('strategy-layout'); localStorage.removeItem('strategy-new-collapsed'); });
+      await page.click('#layout [data-l=landscape]');
+      const cols = await page.evaluate(() => getComputedStyle(document.getElementById('list')).gridTemplateColumns.split(' ').length);
+      assert(label === 'desktop' ? cols >= 2 : cols === 1, `${label}: landscape grid columns ${cols}`);
+      assert(await page.evaluate(() => document.getElementById('newPanel').classList.contains('collapsed')), 'form collapsed in landscape');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `strategy ${label}: landscape horizontal scroll`);
+      await page.click('#layout [data-l=portrait]');
+      assert.equal(await page.evaluate(() => document.body.classList.contains('landscape')), false);
       assert(/Shares one entry order with: N2 live · fixed 10 pts/.test(
         await page.locator('.dep[data-id=NIFTY_N25_INDEX_CONSENSUS]').textContent()), 'combined-entry group shown');
       // parameter form is generated from the server schema and prefilled from the live strategy

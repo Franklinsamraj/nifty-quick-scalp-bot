@@ -110,6 +110,39 @@ for n, (name, lots) in enumerate((("N2 live · ladder T1/T2", 3), ("N2 live · f
                             call_strike_offset=0, put_strike_offset=0),
         contracts={"PUT": dict(security_id="46002", symbol="NIFTY-22500-PE", strike=22500, lot_size=65)}))
 
+def qs_legs(call_sid, put_sid, prefix, strike, ltp_call, ltp_put):
+    def leg(side, sid, ltp, high, vwap, checks):
+        return dict(symbol=f"{prefix}-{strike}-{'CE' if side == 'CALL' else 'PE'}", strike=strike, security_id=sid,
+                    lot_size=65, opening_high=high, vwap=vwap, projected_vwap=vwap, last_price=ltp, trade_count=0,
+                    entry_checks=checks)
+    base = dict(daily_entry_available=True, reentry_debounce=True, reentry_vwap_gap=True,
+                within_entry_window=True, feed_safe=True, entry_feed_ready=True)
+    return {"CALL": leg("CALL", call_sid, ltp_call, 150.0, 141.2,
+                        dict(base, option_above_opening_high=True, option_above_projected_vwap=True, nifty_vwap_bias=True)),
+            "PUT": leg("PUT", put_sid, ltp_put, 131.0, 126.4,
+                       dict(base, option_above_opening_high=False, option_above_projected_vwap=False, nifty_vwap_bias=False))}
+
+
+def n2_signals(call_symbol, put_symbol):
+    return dict(valid=True, required_count=2,
+                checks={"CALL": {"NIFTY_5M": True, "NIFTY_3M": True}, "PUT": {"NIFTY_5M": False, "NIFTY_3M": False}},
+                values={"NIFTY_5M": {"trend": "UP", "fresh": True}, "NIFTY_3M": {"trend": "UP", "fresh": True}},
+                option_signals={"CALL": dict(symbol=call_symbol, trend="DOWN", fresh=True, green=False),
+                                "PUT": dict(symbol=put_symbol, trend="DOWN", fresh=True, green=False)})
+
+
+for row in DEPLOYMENTS:
+    if row["deployment"]["type"] == "N2":
+        row["index_signals"] = n2_signals("NIFTY-22550-CE", "NIFTY-22500-PE")
+        row["conditions"] = {"blocking_reason": "WAITING_FOR_SELECTED_OPTION_GREEN"}
+        row["contracts"] = {"CALL": dict(security_id="46001", symbol="NIFTY-22550-CE", strike=22550, ltp=150.5),
+                            "PUT": dict(security_id="46002", symbol="NIFTY-22500-PE", strike=22500, ltp=133.5)}
+    elif row["deployment"]["type"] == "QS_NIFTY":
+        row["legs"] = qs_legs("46001", "46002", "NIFTY", 22650, 150.5, 118.0)
+        row["nifty_spot"], row["nifty_vwap"] = 22561.0, 22540.5
+DEPLOYMENTS[-1]["premium_strikes"] = dict(mode="TRADE", picks={"CALL": 22600, "PUT": 22450},
+    trade_contracts={"CALL": dict(symbol="NIFTY-22600-CE", strike=22600, security_id="46003", ltp=96.0)}, error=None)
+
 TRADES = [
     trade(1, "EXISTING", "46001", "NIFTY-22650-CE", "CALL", 110, 80, 128.0, 141.5, 65, "live"),
     trade(2, "EXISTING", "46001", "NIFTY-22650-CE", "CALL", 60, 45, 139.0, 133.0, 65, "live"),
@@ -133,7 +166,8 @@ def status():
         existing_strategy=dict(strategy_id="EXISTING", mode="live", phase="MONITORING", manual_paused=False,
                                realized_pnl=7660.0, position=None, message="Flat — waiting for a signal",
                                trade_controls=dict(entry_lots=3, target_points=15, sl_points=10, trailing_mode="VWAP_1M", trailing_lots=0),
-                               legs={"CALL": dict(security_id="46001", symbol="NIFTY-22650-CE")}),
+                               legs=qs_legs("46001", "46002", "NIFTY", 22650, 150.5, 118.0), nifty_spot=22561.0, nifty_vwap=22540.5,
+                               conditions={"blocking_reason": ""}),
         sensex_existing_strategy=dict(strategy_id="SENSEX_EXISTING", mode="paper", phase="MONITORING", manual_paused=True,
                                       realized_pnl=0, position=None, message="Paused",
                                       trade_controls=dict(entry_lots=1, target_points=20, sl_points=0, trailing_mode="VWAP_1M", trailing_lots=0),
@@ -144,7 +178,10 @@ def status():
                                                     quantity=130, remaining_quantity=130, entry_price=121.0, last_price=118.0,
                                                     hard_stop_price=112.0, target_price=140.0, lots=2, exit_plan=LADDER_PLAN),
                                       trade_controls=dict(entry_lots=2, target_points=0, sl_points=9, exit_rule="INDEX_ST_3M"),
-                                      contracts={"PUT": dict(security_id="46002", symbol="NIFTY-22500-PE")}),
+                                      index_signals=n2_signals("NIFTY-22550-CE", "NIFTY-22500-PE"),
+                                      conditions={"blocking_reason": "IN_TRADE"},
+                                      contracts={"CALL": dict(security_id="46001", symbol="NIFTY-22550-CE", strike=22550, ltp=150.5),
+                                                 "PUT": dict(security_id="46002", symbol="NIFTY-22500-PE", strike=22500, ltp=118.0)}),
         deployments=DEPLOYMENTS)
 
 

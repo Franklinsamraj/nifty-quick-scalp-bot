@@ -298,7 +298,8 @@ class DeploymentManager:
             restart_paused=strategy_id in getattr(self.bot, "_restart_paused_strategy_ids", set()),
             trade_controls=worker.trade_controls(),
             exit_plan=worker.position.exit_plan if worker.position else None,
-            contracts=self._contracts(worker))
+            contracts={side: {**(result.get("contracts") or {}).get(side, {}), **info}
+                       for side, info in self._contracts(worker).items()})
         return result
 
     @staticmethod
