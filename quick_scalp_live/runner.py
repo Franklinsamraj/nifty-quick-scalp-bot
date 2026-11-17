@@ -117,6 +117,10 @@ class TradingBot:
         self._option_greeks: dict[str, dict[str, Any]] = {}
         self._greeks_future = None
         self._greeks_checked = 0.0
+        # trade_id -> {'sec', 'low', 'high', ...}: the option's low and high since entry,
+        # for the dashboard. Display only; exits keep using each position's own state.
+        self._extremes: dict[str, dict[str, Any]] = {}
+        self._extreme_by_sec: dict[str, list[dict[str, Any]]] = {}
         self._published_status = None
         self._last_status_publish = 0.0
         self.control_events: queue.Queue[tuple[str, dict[str, Any],
@@ -1529,7 +1533,10 @@ class TradingBot:
                 return
             try:
                 try:
+                    before = self._exit_settings_snapshot()
                     result = self._handle_control(action, payload)
+                    if result.get('ok', True) is not False:
+                        self._record_exit_edits(before, action, payload)
                     if result.get('ok'):
                         self.store.save_runtime_settings('system', {
                             worker.strategy_id: worker.mode for worker in self._all_workers()
@@ -2393,6 +2400,10 @@ class TradingBot:
             self._market_data_watchdog(now)
             self._prune_subscriptions()
             try:
+                self._track_position_extremes(now)
+            except Exception as exc:          # display data only; never stop the timer
+                LOG.warning('Position high/low tracking skipped: %s', exc)
+            try:
                 self._refresh_option_greeks()
             except Exception as exc:          # display/analysis data only; never stop the timer
                 LOG.warning('Option greeks refresh skipped: %s', exc)
@@ -2467,6 +2478,161 @@ class TradingBot:
         # Session times stop new entries but no longer force-close positions at
         # 15:15. Targets, stops, retrace and configured signal exits remain live.
         # VWMA's separate 15:10 policy remains in its strategy implementation.
+
+    # ------------------------------------------------------------ exit-edit audit
+    EXIT_EDIT_PLAN_FIELDS = ('exit_rule', 'trailing_mode', 'trailing_lots', 'retrace_points',
+                             'retrace_percent', 'partial_exit_lots', 'partial_exit_price',
+                             'partial_exit_rule', 'target_enabled', 'target_percent')
+
+    def _exit_settings_snapshot(self) -> dict[str, tuple[str, dict[str, Any]]]:
+        """Every open position's exit settings, to diff around a control command."""
+        out: dict[str, tuple[str, dict[str, Any]]] = {}
+        try:
+            for worker in self._all_workers():
+                position = getattr(worker, 'position', None)
+                if position is None or not getattr(position, 'trade_id', None):
+                    continue
+                plan = position.exit_plan or {}
+                values: dict[str, Any] = {'target_price': position.target_price,
+                                          'stop_price': position.hard_stop_price}
+                for key in self.EXIT_EDIT_PLAN_FIELDS:
+                    values[key] = plan.get(key)
+                values['ladder'] = [[level.get('name'), level.get('price'), level.get('qty'), level.get('amount')]
+                                    for level in plan.get('ladder') or [] if not level.get('done')]
+                out[position.trade_id] = (worker.strategy_id, values)
+        except Exception as exc:          # auditing must never block a command
+            LOG.warning('Exit settings snapshot skipped: %s', exc)
+        return out
+
+    def _record_exit_edits(self, before: dict[str, tuple[str, dict[str, Any]]], action: str,
+                           payload: dict[str, Any]) -> None:
+        """Log POSITION_EXIT_EDITED (old -> new) for open positions a command changed."""
+        try:
+            if not before:
+                return
+            detail = payload.get('command') or payload.get('action') or payload.get('strategy')
+            label = f'{action}:{detail}' if detail else action
+            stamp = datetime.now(IST).isoformat(timespec='seconds')
+            log = self.__dict__.setdefault('_exit_edit_log', {})
+            for trade_id, (strategy_id, new) in self._exit_settings_snapshot().items():
+                old = before.get(trade_id)
+                if old is None:
+                    continue                      # a new position, not an edit
+                changes = {key: [old[1].get(key), value] for key, value in new.items()
+                           if old[1].get(key) != value}
+                if not changes:
+                    continue
+                self.store.event('INFO', 'POSITION_EXIT_EDITED', strategy_id=strategy_id,
+                                 trade_id=trade_id, action=label, changes=changes)
+                log.setdefault(trade_id, []).append({'at': stamp, 'action': label, 'changes': changes})
+        except Exception as exc:
+            LOG.warning('Exit edit audit skipped: %s', exc)
+
+    def _open_position_edits(self) -> dict[str, list[dict[str, Any]]]:
+        """Edits of the open positions for the status (seeded from the event log once per trade)."""
+        log = self.__dict__.setdefault('_exit_edit_log', {})
+        seeded = self.__dict__.setdefault('_exit_edit_seeded', set())
+        open_ids = {}
+        for worker in self._all_workers():
+            position = getattr(worker, 'position', None)
+            if position is not None and getattr(position, 'trade_id', None):
+                open_ids[position.trade_id] = position
+        missing = [trade_id for trade_id in open_ids if trade_id not in seeded]
+        if missing:
+            try:
+                day = min(open_ids[trade_id].opened_at.date() for trade_id in missing).isoformat()
+                stored = self.store.exit_edits(start_day=day, trade_ids=set(missing))
+                for trade_id in missing:
+                    known = {(item['at'][:19], item['action']) for item in log.get(trade_id, [])}
+                    extra = [item for item in stored.get(trade_id, [])
+                             if (item['at'][:19], item['action']) not in known]
+                    log[trade_id] = sorted(extra + log.get(trade_id, []), key=lambda item: item['at'])
+                seeded.update(missing)
+            except Exception as exc:
+                LOG.warning('Exit edit history unavailable: %s', exc)
+        return {trade_id: log.get(trade_id, []) for trade_id in open_ids if log.get(trade_id)}
+
+    # ------------------------------------------------------------ floating peak
+    def _track_floating_peaks(self, trading_date: date, pnl_by_mode: dict[str, dict[str, Any]]) -> None:
+        """Highest floating (open) P/L reached today per mode, shown on the dashboard.
+
+        Only moments with an open position count. Saved at most every 30 s (and on a new
+        day) so a restart keeps the day's peak; display only, never used by any rule.
+        """
+        day = trading_date.isoformat()
+        state = self.__dict__.get('_floating_peaks')
+        if state is None or state.get('day') != day:
+            saved = {}
+            try:
+                saved = self.store.load_runtime_settings('global', strategy_id='GLOBAL_FLOATING_PEAK') or {}
+            except Exception:
+                saved = {}
+            state = {'day': day, 'peaks': dict(saved.get('peaks') or {}) if saved.get('day') == day else {},
+                     'saved_at': 0.0, 'dirty': False}
+            self._floating_peaks = state
+        peaks = state['peaks']
+        for mode, values in pnl_by_mode.items():
+            if int(values.get('open_count') or 0) > 0:
+                current = float(values.get('open_pnl') or 0.0)
+                if mode not in peaks or current > peaks[mode]:
+                    peaks[mode] = round(current, 2)
+                    state['dirty'] = True
+            values['open_pnl_peak'] = peaks.get(mode)
+        mono = time_module.monotonic()
+        if state['dirty'] and mono - state['saved_at'] >= 30:
+            state['saved_at'], state['dirty'] = mono, False
+            try:
+                self.store.save_runtime_settings('global', {'day': day, 'peaks': peaks},
+                                                 strategy_id='GLOBAL_FLOATING_PEAK')
+            except Exception as exc:
+                LOG.warning('Floating peak not saved: %s', exc)
+
+    # ------------------------------------------------------------ position high / low
+    def _track_position_extremes(self, now: datetime) -> None:
+        """Follow every open position's option low and high since entry.
+
+        Ticks update the values (``_handle_tick``); after a restart they are re-seeded
+        from the 1m history after the entry minute, read from the history cache.
+        """
+        extremes = self.__dict__.setdefault('_extremes', {})
+        open_positions = {}
+        for worker in self._all_workers():
+            position = getattr(worker, 'position', None)
+            if position is not None and getattr(position, 'trade_id', None):
+                open_positions[position.trade_id] = position
+        for trade_id in [key for key in extremes if key not in open_positions]:
+            extremes.pop(trade_id, None)
+        mono = time_module.monotonic()
+        for trade_id, position in open_positions.items():
+            record = extremes.get(trade_id)
+            price = position.last_price or position.entry_price
+            if record is None or record['sec'] != str(position.security_id):
+                record = extremes[trade_id] = {
+                    'sec': str(position.security_id), 'low': min(position.entry_price, price),
+                    'high': max(position.entry_price, price, position.highest_price or 0),
+                    'seeded': False, 'seed_at': float('-inf')}
+            record['high'] = max(record['high'], position.highest_price or 0)
+            if not record['seeded'] and mono - record['seed_at'] >= 5:
+                record['seed_at'] = mono
+                instrument = getattr(self, '_subscribed_instruments', {}).get(record['sec'])
+                rest = getattr(self, 'rest', None)
+                if instrument is None or getattr(rest, '_history_service', None) is None:
+                    continue
+                # Bars after the entry minute are wholly after the entry.
+                start = position.opened_at.replace(second=0, microsecond=0) + timedelta(minutes=1)
+                if start < now:
+                    try:
+                        bars = rest.cached_intraday(instrument, start, now)
+                    except DhanApiError:
+                        continue                  # history is refreshing; try again shortly
+                    for bar in bars:
+                        record['low'] = min(record['low'], bar.low)
+                        record['high'] = max(record['high'], bar.high)
+                record['seeded'] = True
+        by_security: dict[str, list[dict[str, Any]]] = {}
+        for record in extremes.values():
+            by_security.setdefault(record['sec'], []).append(record)
+        self._extreme_by_sec = by_security
 
     # ------------------------------------------------------------ option greeks
     def _refresh_option_greeks(self) -> None:
@@ -2909,6 +3075,11 @@ class TradingBot:
             self.tick_directions[tick.security_id] = (
                 1 if tick.price > previous else -1 if tick.price < previous else 0)
         self.latest_prices[tick.security_id] = tick.price
+        for extreme in self.__dict__.get('_extreme_by_sec', {}).get(tick.security_id, ()):
+            if tick.price < extreme['low']:
+                extreme['low'] = tick.price
+            if tick.price > extreme['high']:
+                extreme['high'] = tick.price
         # Ingest tick into 1-minute candle builder
         completed = self.builder.ingest(tick)
         for candle in completed:
@@ -3062,6 +3233,7 @@ class TradingBot:
         for values in pnl_by_mode.values():
             values.setdefault("open_pnl", 0.0)
             values["total_pnl"] = values["realized_pnl"] + values["open_pnl"]
+        self._track_floating_peaks(today_date, pnl_by_mode)
         combined_pnl = sum(values["total_pnl"] for values in pnl_by_mode.values())
         account = (self._dhan_account_snapshot()
                    if getattr(self, "credentials_ready", False)
@@ -3155,6 +3327,10 @@ class TradingBot:
             "nifty_st_arm_strategy": st_arm_status,
             "deployments": self.deployments.status(self.latest_prices),
             "option_greeks": self._greeks_snapshot(),
+            "position_edits": self._open_position_edits(),
+            "position_extremes": {trade_id: {'low': value['low'], 'high': value['high'],
+                                              'seeded': value['seeded']}
+                                   for trade_id, value in self.__dict__.get('_extremes', {}).items()},
             "index_prices": {str(sid): self.latest_prices.get(str(sid)) for sid in (
                 self.settings.nifty_security_id, getattr(self.settings, 'sensex_security_id', '51'))},
             "sensex_index_consensus_strategy": next((value for value in sensex_statuses if value.get("strategy_id") == "SENSEX_INDEX_CONSENSUS"), {}),

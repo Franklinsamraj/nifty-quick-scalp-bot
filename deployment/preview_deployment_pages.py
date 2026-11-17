@@ -112,8 +112,9 @@ for n, (name, lots) in enumerate((("N2 live · ladder T1/T2", 3), ("N2 live · f
         message="", entry_signature=SIG,
         position=dict(trade_id=f"NICL-{n}", symbol="NIFTY-22500-PE", side="PUT", security_id="46002", lots=lots,
                       quantity=65 * lots, remaining_quantity=65 * lots, entry_price=121.0, last_price=133.5,
-                      highest_price=136.0, hard_stop_price=111.0, target_price=0,
-                      exit_plan=dict(LADDER_PLAN, combined_order_id="NICL-COMBINED", combined_members=["A", "B"])),
+                      highest_price=136.0, hard_stop_price=111.0, target_price=121.0,
+                      exit_plan=dict(LADDER_PLAN, combined_order_id="NICL-COMBINED", combined_members=["A", "B"],
+                                     target_enabled=False)),
         deployment=dict(id=sid, name=name, type="N2", label="Nifty Supertrend (N2)", mode="live",
                         created_at=iso(90), params={}, source="NIFTY_N22_INDEX_CONSENSUS" if n == 6 else None),
         trade_controls=dict(entry_lots=lots, target_points=10 if n == 6 else 0, sl_points=10, exit_rule="INDEX_ST_3M",
@@ -200,11 +201,16 @@ def status():
                        "46002": dict(delta=-0.4412, iv=12.0, at=NOW.isoformat(), age_seconds=8),
                        "46003": dict(delta=0.6105, iv=11.5, at=NOW.isoformat(), age_seconds=8)},
         index_prices={"13": last("13"), "51": last("51")},
+        position_edits={"NICL-5": [dict(at=NOW.isoformat(), action="deployment_control:trail",
+                                       changes={"exit_rule": ["INDEX_ST_3M", "HELD_ST_1M"]})]},
+        position_extremes={"T4": dict(low=112.8, high=131.5, seeded=True),
+                           "NICL-5": dict(low=119.2, high=136.0, seeded=True),
+                           "NICL-6": dict(low=119.2, high=136.0, seeded=True)},
         dhan_account=dict(available=36969.6, utilized=12878.0, withdrawable=34963.34, sod_limit=47842.64,
                           collateral=0, overall_pnl=2642.25, broker_reported_pnl=2642.25, estimated_charges=637.1,
                           approx_pnl_after_charges=2005.15, charges_source="ESTIMATED_DHAN_TRADE_BOOK",
                           charges_captured_at=NOW.isoformat(), error=None),
-        pnl_by_mode={"live": dict(realized_pnl=12280.0, open_pnl=4063.0, total_pnl=16343.0),
+        pnl_by_mode={"live": dict(realized_pnl=12280.0, open_pnl=4063.0, total_pnl=16343.0, open_count=2, open_pnl_peak=5210.5),
                      "paper": dict(realized_pnl=1896.0, open_pnl=-390.0, total_pnl=1506.0)})
 
 
@@ -250,6 +256,8 @@ for i, (sid, mode, days) in enumerate((("NIFTY_INDEX_CONSENSUS", "live", 0), ("N
                                        ("EXISTING", "live", 2), ("NIFTY_QS1_EXISTING", "paper", 0))):
     STORE.record_entry(Position(f"LOG{i}", "PUT", "46002", "NIFTY-22500-PE", 22500, 130, 2, 121.0, 140.0, 111.0, 0.05,
                                 NOW - timedelta(days=days, minutes=40), strategy_id=sid), mode)
+STORE.event("INFO", "POSITION_EXIT_EDITED", strategy_id="NIFTY_INDEX_CONSENSUS", trade_id="LOG0",
+            action="index_consensus_control:modify-position", changes={"target_price": [140.0, 150.0]})
 server = DashboardServer("127.0.0.1", PORT, "op", "pw", status, control, candles_provider=candles, store=STORE)
 server.start()
 print("READY", PORT, flush=True)

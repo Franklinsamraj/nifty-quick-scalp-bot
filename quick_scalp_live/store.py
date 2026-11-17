@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, timedelta, datetime
 import json
 from pathlib import Path
 import sqlite3
@@ -885,6 +885,30 @@ class StateStore:
                 "trades": [dict(row) for row in trades],
                 "trade_actions": self.trade_actions(date_filter) if date_filter else []}
 
+    def exit_edits(self, *, start_day: str, end_day: str | None = None,
+                   trade_ids: set[str] | None = None) -> dict[str, list[dict[str, Any]]]:
+        """POSITION_EXIT_EDITED events by trade, oldest first (uses the event/timestamp index)."""
+        values: list[Any] = [start_day]
+        clause = "event = 'POSITION_EXIT_EDITED' AND timestamp >= ?"
+        if end_day:
+            clause += " AND timestamp < ?"
+            values.append((date.fromisoformat(end_day) + timedelta(days=1)).isoformat())
+        out: dict[str, list[dict[str, Any]]] = {}
+        with self._lock, self._connect() as db:
+            rows = db.execute(f"SELECT timestamp, strategy_id, payload_json FROM events WHERE {clause} ORDER BY id",
+                              values).fetchall()
+        for row in rows:
+            try:
+                payload = json.loads(row['payload_json'])
+            except (TypeError, ValueError):
+                continue
+            trade_id = payload.get('trade_id')
+            if not trade_id or (trade_ids is not None and trade_id not in trade_ids):
+                continue
+            out.setdefault(trade_id, []).append({'at': row['timestamp'], 'action': payload.get('action'),
+                                                 'changes': payload.get('changes') or {}})
+        return out
+
     def trade_log(self, *, start: str | None = None, end: str | None = None,
                   execution_mode: str | None = None, strategy_id: str | None = None,
                   limit: int = 2000) -> list[dict[str, Any]]:
@@ -909,7 +933,7 @@ class StateStore:
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         values.append(max(1, min(int(limit), 5000)))
         with self._lock, self._connect() as db:
-            return [dict(row) for row in db.execute(f"""
+            rows = [dict(row) for row in db.execute(f"""
                 SELECT trade_id,trading_date,execution_mode,strategy_id,side,security_id,symbol,
                        strike,lots,quantity,remaining_quantity,entry_time,entry_price,exit_time,
                        exit_price,exit_reason,profit_loss,status,broker_order_id,entry_stage,
@@ -917,6 +941,13 @@ class StateStore:
                 FROM trades {where}
                 ORDER BY trading_date DESC, entry_time DESC LIMIT ?
             """, values).fetchall()]
+        if rows:
+            first = min(row['trading_date'] for row in rows)
+            edits = self.exit_edits(start_day=first, end_day=max(row['trading_date'] for row in rows),
+                                    trade_ids={row['trade_id'] for row in rows})
+            for row in rows:
+                row['exit_edits'] = edits.get(row['trade_id'], [])
+        return rows
 
     def performance_analytics(self, *, start: str | None = None,
                               end: str | None = None,

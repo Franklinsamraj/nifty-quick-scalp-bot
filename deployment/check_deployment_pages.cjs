@@ -49,21 +49,34 @@ const until = async (page, fn, arg, timeout = 10000) => {
       await until(page, () => /ST\(21,1\) [\d.]+ [▲▼]/.test(document.querySelector('.chartcard[data-pane="INDEX"] [data-f=st]')?.textContent || ''), null, 10000);
       assert(requests.some(u => u.includes('st_period=21') && u.includes('st_mult=1')), 'Supertrend requested with the candles');
       assert(/PE · 22500 PE · held/.test(await page.textContent('.chartcard[data-pane="PUT"] h3')), 'PE chart shows the held strike');
+      // no flicker: the open-position box is built once and updated in place across refreshes
+      await page.evaluate(() => { document.querySelector('#positions .card .posbox [data-x=float]').__probe = 1; });
+      // the chart keeps the user's zoom through its own 5 s refresh
+      await page.evaluate(() => window.__updated.panes.INDEX.chart.timeScale().setVisibleLogicalRange({ from: 10, to: 30 }));
+      await page.waitForTimeout(6000);
+      assert(await page.evaluate(() => document.querySelector('#positions .card .posbox [data-x=float]').__probe === 1), 'position box is not rebuilt');
+      const range = await page.evaluate(() => window.__updated.panes.INDEX.chart.timeScale().getVisibleLogicalRange());
+      assert(range && Math.round(range.from) === 10 && Math.round(range.to) === 30, `chart zoom kept: ${JSON.stringify(range)}`);
       assert.equal(await page.evaluate(() => typeof window.LightweightCharts), 'object', 'vendored chart library loaded');
       assert.deepEqual(await page.$$eval('#positions .card h3', els => els.map(e => e.textContent)),
                        ['N2 live · ladder T1/T2', 'N2 live · fixed 10 pts']);
       assert.deepEqual(await page.$$eval('#waiting .card h3', els => els.map(e => e.textContent)), ['Nifty Quick Scalp']);
       assert.equal(await page.locator('.empty, #empty').count(), 0, 'no placeholder card');
       assert(/Today · LIVE/.test(await page.textContent('#summary')));
+      assert(/Floating\+₹4,063peak \+₹5,211/.test(await page.textContent('#summary')), 'floating tile shows the peak');
       // the Dhan account's funds, margin used and available margin
       const funds = await page.textContent('#funds');
-      assert(/P&L after charges\+₹2,005/.test(funds) && /Charges₹637\.10estimated from trade book/.test(funds), funds);
+      assert(/P&L after charges\+₹2,005/.test(funds) && /Charges₹637\.10trade-book estimate/.test(funds), funds);
       assert(/Dhan P&L\+₹2,642/.test(funds) && /Funds available₹36,970/.test(funds), funds);
-      assert(/margin used ₹12,878 of ₹49,848 \(26%\)/.test(funds) && /Margin for next entryCE/.test(funds), funds);
+      assert(/used ₹12,878 of ₹49,848 · 26%/.test(funds) && /Next entry marginCE/.test(funds), funds);
       const live1 = page.locator('#positions .card').first();
       assert.equal(await page.locator('.lvl').count(), 4, 'ladder levels shown on live positions');
       assert(/✓ T1/.test(await live1.locator('.posbox').textContent()), 'fired ladder level is ticked');
       assert(/Combined order/.test(await live1.locator('.posbox').textContent()));
+      // exit settings changed on the open position are shown (audit log)
+      assert(/Edited \d\d:\d\d · exit rule INDEX ST 3M → HELD ST 1M/.test(await live1.locator('.posbox').textContent()), 'exit edit shown');
+      // no fixed target (target_enabled false): the box shows the next ladder level, never the entry price
+      assert.equal(await live1.locator('.posbox [data-x=target]').textContent(), 'T2 145.20', 'next ladder level shown instead of a target');
       // option delta from the bot's option-chain refresh is shown on the monitored strikes
       assert(/Δ0\.53/.test(await live1.locator('.mon').textContent()), 'CE chip shows its delta');
       assert.equal(await live1.locator('details.exitplan:not(.posedit)').count(), 1, 'open position has an exit-plan editor');
@@ -144,6 +157,10 @@ const until = async (page, fn, arg, timeout = 10000) => {
       // the open position compares delta and index level with the values recorded at entry
       assert(/Δ -0\.44 \(entry -0\.48\)/.test(await paperPos.locator('.posbox').textContent()), 'delta now vs entry');
       assert(/pts in favour/.test(await paperPos.locator('.posbox').textContent()), 'index points in favour');
+      // high / low since entry with retrace from the high and bounce from the low
+      const extremes = await paperPos.locator('.posbox .xrow').textContent();
+      assert(/High 131\.50 · retrace 13\.50 pts/.test(extremes) && /Low 112\.80 · bounce 5\.20 pts/.test(extremes), extremes);
+      assert.equal(await paperPos.locator('.pbar .mk.hi').count(), 1, 'high marker on the range bar');
       await paperPos.locator('details.trades summary').click();
       assert(/Opt pts/.test(await paperPos.locator('details.trades thead').textContent()), 'trades table has option points');
       assert(/\+11\.00/.test(await paperPos.locator('details.trades tbody').textContent()), 'closed trade shows option points captured');
@@ -152,6 +169,12 @@ const until = async (page, fn, arg, timeout = 10000) => {
       await until(page, () => /Loading (candles|chart)/.test(document.querySelector('.chartcard[data-pane="CALL"]').textContent));
       await until(page, () => /No PE contract yet/.test(document.querySelector('.chartcard[data-pane="PUT"]').textContent));
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${label}: horizontal scroll`);
+      // the Trade log lists exit edits per trade
+      await page.goto(`${BASE}/trades`);
+      await page.evaluate(() => localStorage.setItem('trade-log-mode', ''));
+      await page.reload();
+      await until(page, () => /✎ 1/.test(document.getElementById('rows').textContent));
+      assert(/target 140 → 150/.test(await page.locator('#rows td[title]').first().getAttribute('title')), 'edit details in the tooltip');
       // the Dashboard's Settings link opens that deployment's parameter form
       await page.goto(`${BASE}/strategy#edit=NIFTY_N25_INDEX_CONSENSUS`);
       await until(page, () => !!document.querySelector('.dep[data-id="NIFTY_N25_INDEX_CONSENSUS"] .edit.on'));

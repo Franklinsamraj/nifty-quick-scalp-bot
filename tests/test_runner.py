@@ -94,6 +94,109 @@ def test_option_deltas_come_from_the_chain_for_subscribed_contracts(monkeypatch)
     assert bot._greeks_snapshot() == {} and bot._trade_market_context('EXISTING', '45396')['delta'] is None
 
 
+def test_open_position_exit_edits_are_audited_with_old_and_new_values(tmp_path):
+    from quick_scalp_live.models import Position
+    store = StateStore(tmp_path / 'state.sqlite3')
+    opened = datetime.now(IST).replace(microsecond=0)
+    position = Position('T9', 'CALL', '45406', 'CE', 25400, 195, 3, 78.25, 78.25, 0, 0.05, opened,
+                        strategy_id='NIFTY_N25_INDEX_CONSENSUS',
+                        exit_plan={'exit_rule': 'INDEX_ST_3M', 'target_enabled': False, 'retrace_percent': 20})
+    store.record_entry(position, 'live')
+    worker = SimpleNamespace(strategy_id='NIFTY_N25_INDEX_CONSENSUS', position=position, mode='live')
+    bot = object.__new__(TradingBot)
+    bot.store = store
+    bot._all_workers = lambda: (worker,)
+    bot.control_events = queue.Queue()
+
+    def handle(action, payload):
+        if payload.get('command') == 'trail':
+            position.exit_plan['exit_rule'] = payload['mode']
+        return {'ok': True}
+    bot._handle_control = handle
+
+    for payload in ({'command': 'trail', 'id': 'NIFTY_N25_INDEX_CONSENSUS', 'mode': 'HELD_ST_1M'},
+                    {'command': 'pause', 'id': 'NIFTY_N25_INDEX_CONSENSUS'}):       # changes nothing
+        reply = queue.Queue()
+        bot.control_events.put(('deployment_control', payload, reply))
+        bot._drain_controls()
+        assert reply.get_nowait()['ok']
+    edits = store.exit_edits(start_day=opened.date().isoformat())
+    assert list(edits) == ['T9'] and len(edits['T9']) == 1
+    assert edits['T9'][0]['action'] == 'deployment_control:trail'
+    assert edits['T9'][0]['changes'] == {'exit_rule': ['INDEX_ST_3M', 'HELD_ST_1M']}
+    assert bot._open_position_edits()['T9'][0]['changes']['exit_rule'][1] == 'HELD_ST_1M'
+    restarted = object.__new__(TradingBot)                     # seeded from the event log
+    restarted.store, restarted._all_workers = store, (lambda: (worker,))
+    assert restarted._open_position_edits()['T9'][0]['action'] == 'deployment_control:trail'
+    logged = store.trade_log(start=opened.date().isoformat())[0]
+    assert logged['exit_edits'][0]['changes'] == {'exit_rule': ['INDEX_ST_3M', 'HELD_ST_1M']}
+
+
+def test_floating_peak_is_kept_per_mode_and_survives_a_restart(tmp_path, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr('quick_scalp_live.runner.time_module.monotonic', lambda: clock[0])
+    store = StateStore(tmp_path / 'state.sqlite3')
+    day = date(2026, 11, 17)
+
+    def bot():
+        b = object.__new__(TradingBot)
+        b.store = store
+        return b
+
+    def pnl(live_open, live_count, paper_open=0.0, paper_count=0):
+        return {'live': {'open_pnl': live_open, 'open_count': live_count},
+                'paper': {'open_pnl': paper_open, 'open_count': paper_count}}
+
+    first = bot()
+    for value in (1200.0, 3400.0, 2837.0):
+        values = pnl(value, 2)
+        first._track_floating_peaks(day, values)
+    assert values['live']['open_pnl_peak'] == 3400.0 and values['paper']['open_pnl_peak'] is None
+    flat = pnl(0.0, 0)
+    first._track_floating_peaks(day, flat)
+    assert flat['live']['open_pnl_peak'] == 3400.0           # flat moments do not lower or reset it
+    clock[0] += 31
+    first._track_floating_peaks(day, pnl(3500.0, 1))         # saved (30 s throttle)
+    restarted = bot()
+    values = pnl(-200.0, 1)
+    restarted._track_floating_peaks(day, values)
+    assert values['live']['open_pnl_peak'] == 3500.0
+    next_day = pnl(150.0, 1)
+    restarted._track_floating_peaks(date(2026, 11, 18), next_day)
+    assert next_day['live']['open_pnl_peak'] == 150.0
+
+
+def test_open_position_low_and_high_are_seeded_from_history_and_dropped_when_closed():
+    from datetime import timedelta
+    from quick_scalp_live.models import Candle, Instrument, Position
+    opened = datetime.now(IST).replace(second=20, microsecond=0) - timedelta(minutes=10)
+    position = Position('T1', 'CALL', '45396', 'CE', 25250, 65, 1, 120.0, 130.0, 0, 0.05, opened,
+                        last_price=121.0, highest_price=126.0)
+    minute = opened.replace(second=0)
+    bars = [Candle('45396', minute + timedelta(minutes=i), 120, 120 + i, 118 - i / 10, 120, 1) for i in range(1, 6)]
+    starts = []
+
+    class Rest:
+        _history_service = object()
+        def cached_intraday(self, instrument, start, end):
+            starts.append(start)
+            return [bar for bar in bars if bar.timestamp >= start]
+
+    worker = SimpleNamespace(position=position)
+    bot = object.__new__(TradingBot)
+    bot._all_workers = lambda: (worker,)
+    bot.rest = Rest()
+    bot._subscribed_instruments = {'45396': Instrument('45396', 'NSE_FNO', 'OPTIDX', 'CE')}
+    bot._track_position_extremes(datetime.now(IST))
+    record = bot._extremes['T1']
+    assert starts == [minute + timedelta(minutes=1)]          # only bars wholly after the entry
+    assert record['low'] == pytest.approx(117.5) and record['high'] == 126.0 and record['seeded']
+    assert bot._extreme_by_sec == {'45396': [record]}
+    worker.position = None
+    bot._track_position_extremes(datetime.now(IST))
+    assert bot._extremes == {} and bot._extreme_by_sec == {}
+
+
 def test_queue_overflow_requires_backfill_and_limits_error_writes(monkeypatch):
     bot = object.__new__(TradingBot)
     bot.events = queue.Queue(maxsize=1)

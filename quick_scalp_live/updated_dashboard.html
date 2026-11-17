@@ -26,14 +26,16 @@ nav{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .pill.call{color:var(--up);border-color:color-mix(in srgb,var(--up) 45%,var(--border))}
 .pill.put{color:var(--down);border-color:color-mix(in srgb,var(--down) 45%,var(--border))}
 main{padding-bottom:32px}
-.summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:4px 0 16px}
-.stat{background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:10px 14px;box-shadow:var(--shadow)}
-.stat .k{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.6px}
-.stat .v{font-size:21px;font-weight:700;margin-top:1px;font-variant-numeric:tabular-nums}
-.stat.big{grid-column:span 2}.stat.big .v{font-size:28px}
-.funds{margin-top:-6px;grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}.funds .stat{padding:8px 14px}.funds .stat .v{font-size:18px}
-.funds .note{color:var(--muted);font-size:11.5px;margin-top:2px}
-.usebar{height:5px;border-radius:5px;background:var(--soft);margin-top:6px;overflow:hidden}
+/* Day summary + Dhan account in one compact strip (both sections flow into one grid). */
+.moneystrip{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:2px 0 14px}
+.moneystrip>.summary{display:contents}
+.stat{position:relative;background:var(--panel);border:1px solid var(--border);border-radius:11px;padding:6px 10px 7px;box-shadow:var(--shadow);min-width:0}
+.stat .k{color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stat .v{font-size:17px;font-weight:700;line-height:1.3;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stat.big .v{font-size:19px}
+.stat .note{color:var(--muted);font-size:10.5px;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stat .corner{position:absolute;right:9px;bottom:6px;font-size:10.5px;font-weight:700;font-variant-numeric:tabular-nums}
+.usebar{height:4px;border-radius:4px;background:var(--soft);margin-top:4px;overflow:hidden}
 .usebar i{display:block;height:100%;background:var(--accent)}.usebar i.hi{background:var(--warn)}.usebar i.full{background:var(--down)}
 @media (max-width:520px){.stat.big{grid-column:span 1}}
 .pos{color:var(--up)}.neg{color:var(--down)}.dim{color:var(--muted)}
@@ -81,6 +83,23 @@ main{padding-bottom:32px}
 .meter{position:relative;height:6px;border-radius:6px;background:linear-gradient(90deg,var(--down),var(--border) 50%,var(--up));margin:10px 2px 4px}
 .meter span{position:absolute;top:-4px;width:3px;height:14px;border-radius:2px;background:var(--text);transform:translateX(-50%)}
 .meter-l{display:flex;justify-content:space-between;color:var(--muted);font-size:11px}
+/* open-position range bar: stop .. target with entry, LTP, high/low since entry, retrace exit.
+   Labels sit in their own rows above and below the track so they never cover it. */
+.pbar{margin:8px 6px 0}.pbar[hidden]{display:none}
+.pb-top,.pb-bot{position:relative;height:14px}
+.pb-track{position:relative;height:16px}
+.pb-track .track{position:absolute;left:0;right:0;top:5px;height:6px;border-radius:6px;background:linear-gradient(90deg,var(--down),var(--border) 50%,var(--up));opacity:.55}
+.pb-track .band{position:absolute;top:5px;height:6px;border-radius:6px;background:var(--accent);opacity:.45}
+.pb-track .mk{position:absolute;top:1px;width:2px;height:14px;border-radius:1px;transform:translateX(-50%);background:var(--muted)}
+.pb-track .mk.ltp{top:-1px;width:3px;height:18px;background:var(--text)}.pb-track .mk.en{background:var(--accent)}
+.pb-track .mk.hi{background:var(--up)}.pb-track .mk.lo{background:var(--down)}.pb-track .mk.rt{background:var(--warn);top:-1px;height:18px}
+.pbar .lb{position:absolute;top:0;font-size:10.5px;font-weight:600;line-height:14px;white-space:nowrap;transform:translateX(-50%);font-variant-numeric:tabular-nums;color:var(--muted)}
+.pbar .lb.hi{color:var(--up)}.pbar .lb.lo{color:var(--down)}.pbar .lb.rt{color:var(--warn)}.pbar .lb.ltp{color:var(--text)}
+.xrow{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:4px;font-size:12px;color:var(--muted)}.xrow b{color:var(--text)}
+/* the P&L stays on the symbol's line: no wrap, so the card never jumps as the number grows */
+.posbox .prow{flex-wrap:nowrap;align-items:baseline}
+.posbox .prow .sym{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.posbox .float{white-space:nowrap;flex:none;font-size:24px}
 details.trades{margin:8px 14px 12px}
 details.trades summary{cursor:pointer;color:var(--muted);font-size:12px;padding:4px 0}
 .tw{overflow-x:auto}
@@ -179,8 +198,10 @@ footer{margin:8px 0 28px;color:var(--muted);font-size:12px;display:flex;flex-wra
 </div>
 <main>
   <div class="banner" id="banner" role="alert"></div>
-  <section class="summary" id="summary" aria-label="Day summary"></section>
-  <section class="summary funds" id="funds" aria-label="Dhan account funds"></section>
+  <div class="moneystrip">
+    <section class="summary" id="summary" aria-label="Day summary"></section>
+    <section class="summary funds" id="funds" aria-label="Dhan account funds"></section>
+  </div>
   <div class="board">
     <section id="posSec" aria-labelledby="posTitle">
       <div class="sechead"><h2 id="posTitle">Open positions</h2><span class="count" id="posCount">0</span></div>
@@ -255,6 +276,10 @@ function indexNow(m){var v=lastStatus&&lastStatus.index_prices&&lastStatus.index
 // Index points in the trade's favour: up for a CE, down for a PE.
 function favour(side,from,to){if(from===null||to===null)return null;return String(side).toUpperCase()==='PUT'?from-to:to-from}
 function sp(v){var n=num(v);return n===null?'—':(n>0?'+':'')+n.toFixed(2)}
+// Write to the DOM only when the value changed, so polling never re-paints unchanged parts.
+function setText(el,t){if(el&&el.textContent!==t)el.textContent=t}
+function setHtml(el,h){if(el&&el.__h!==h){el.__h=h;el.innerHTML=h}}
+function setCls(el,c){if(el&&el.className!==c)el.className=c}
 function shortSym(v){return String(v||'').replace(/^(NIFTY|SENSEX)-/,'').replace(/-/g,' ')}
 
 /* ---------- theme (shares the main dashboard's preference) ---------- */
@@ -300,7 +325,7 @@ function collect(status){
 // Dhan account money, the same figures as Classic controls: P&L after charges, charges,
 // Dhan P&L (the bot's tracked live ledger), funds available and the margin the next live
 // entries would need. The account is real, so the row is the same in Live and Paper views.
-var CHARGE_SOURCES={DHAN_TRADE_HISTORY:'from Dhan statement',ESTIMATED_DHAN_TRADE_BOOK:'estimated from trade book',
+var CHARGE_SOURCES={DHAN_TRADE_HISTORY:'Dhan statement',ESTIMATED_DHAN_TRADE_BOOK:'trade-book estimate',
   PENDING_DHAN_TRADE_HISTORY:'waiting for Dhan statement',DHAN_TRADE_HISTORY_ERROR:'statement unavailable',NO_TRADES:'no trades today',NOT_CHECKED:'not checked yet'};
 function fundsLotEstimate(available,percent,premium,lotSize){
   if(![available,percent,premium,lotSize].every(Number.isFinite)||premium<=0||lotSize<=0)return null;
@@ -336,7 +361,8 @@ function renderFunds(status,models){
   var tile=function(k,v,c,note,title){return '<div class="stat"'+(title?' title="'+esc(title)+'"':'')+'><div class="k">'+k+'</div><div class="v '+(c||'')+'">'+v+'</div>'+(note||'')+'</div>'};
   host.innerHTML=
     tile('P&amp;L after charges',after===null?'Pending':esc(sgn(after)),cls(after),
-         '<div class="note">Dhan P&amp;L '+esc(sgn(dhan))+' − charges '+(charges===null?'pending':esc(money(charges,2)))+'</div>'+err)+
+         '<div class="note">Dhan '+esc(sgn(dhan))+' − '+(charges===null?'charges pending':esc(money(charges,2)))+'</div>'+err,
+         'Dhan P&L minus today\'s estimated charges')+
     tile('Charges',charges===null?'Pending':esc(money(charges,2)),'',
          '<div class="note">'+esc(CHARGE_SOURCES[a.charges_source]||a.charges_source||'')+(when?' · '+esc(when):'')+'</div>',
          'Estimated brokerage, STT, exchange, SEBI, stamp duty and GST for today, refreshed at most every 5 minutes')+
@@ -345,13 +371,13 @@ function renderFunds(status,models){
          'Tracked live ledger: algo plus manual Dhan positions, before charges')+
     tile('Funds available',esc(money(avail)),avail!==null&&avail<=0?'neg':'',
          (pct!==null?'<div class="usebar"><i class="'+(pct>=90?'full':pct>=70?'hi':'')+'" style="width:'+pct.toFixed(1)+'%"></i></div>'+
-          '<div class="note">margin used '+esc(money(used))+' of '+esc(money(total))+' ('+pct.toFixed(0)+'%)'+(wd!==null?' · withdrawable '+esc(money(wd)):'')+'</div>':'')+err)+
-    tile('Margin for next entry',
-         '<span style="font-size:14px">CE '+(up.missing.CALL?'≥ ':'≈ ')+esc(money(up.bySide.CALL))+' · PE '+(up.missing.PUT?'≥ ':'≈ ')+esc(money(up.bySide.PUT))+'</span>',
+          '<div class="note">used '+esc(money(used))+' of '+esc(money(total))+' · '+pct.toFixed(0)+'%</div>':'')+err,
+         'Available margin. Used '+money(used)+' of '+money(total)+(wd!==null?'; withdrawable '+money(wd):''))+
+    tile('Next entry margin',
+         '<span style="font-size:12.5px">CE '+(up.missing.CALL?'≥':'≈')+esc(money(up.bySide.CALL))+' · PE '+(up.missing.PUT?'≥':'≈')+esc(money(up.bySide.PUT))+'</span>',
          short?'neg':'',
-         '<div class="note">'+up.included+' running live strateg'+(up.included===1?'y':'ies')+' awaiting entry · premium estimate, excludes charges'+
-           (up.known?(short?' · <b class="neg">short '+esc(money(worst-up.available))+'</b>':' · covered'):' · funds unknown')+'</div>',
-         'CE and PE premium totals for resumed live strategies that are flat. They are alternative directions, not amounts to add together.');
+         '<div class="note">'+up.included+' awaiting entry'+(up.known?(short?' · <b class="neg">short '+esc(money(worst-up.available))+'</b>':' · covered'):' · funds unknown')+'</div>',
+         'Premium the next live entries would need: CE and PE totals for resumed live strategies that are flat (alternative directions, not added together). Excludes charges.');
 }
 function renderSummary(models,status){
   var net=0,booked=0,floating=0,open=0,lots=0;
@@ -360,9 +386,11 @@ function renderSummary(models,status){
   var led=(status.pnl_by_mode||{})[view];
   if(led&&num(led.total_pnl)!==null){net=num(led.total_pnl);booked=num(led.realized_pnl)||0;floating=num(led.open_pnl)||0}
   var running=models.filter(function(m){return m.group==='pos'||m.group==='wait'}).length;
-  var items=[['big','Today · '+view.toUpperCase(),sgn(net),cls(net)],['','Booked',sgn(booked),cls(booked)],['','Floating',sgn(floating),cls(floating)],
+  var peak=led?num(led.open_pnl_peak):null;
+  var items=[['big','Today · '+view.toUpperCase(),sgn(net),cls(net)],['','Booked',sgn(booked),cls(booked)],
+    ['','Floating',sgn(floating),cls(floating),peak!==null?'<span class="corner '+cls(peak)+'" title="Highest floating P&amp;L reached today in '+view.toUpperCase()+'">peak '+esc(sgn(peak))+'</span>':''],
     ['','Open positions',String(open)+(open?' · '+lots+' lots':''),''],['','Running',running+' / '+models.length,'']];
-  $('summary').innerHTML=items.map(function(i){return '<div class="stat '+i[0]+'"><div class="k">'+esc(i[1])+'</div><div class="v '+i[3]+'">'+esc(i[2])+'</div></div>'}).join('');
+  $('summary').innerHTML=items.map(function(i){return '<div class="stat '+i[0]+'"><div class="k">'+esc(i[1])+'</div><div class="v '+i[3]+'">'+esc(i[2])+'</div>'+(i[4]||'')+'</div>'}).join('');
   var feed=$('feed'), ok=!!status.market_feed_connected&&!!status.feed_safe_for_entries;
   feed.className='pill '+(status.market_feed_connected?(ok?'ok':'warn'):'bad');
   feed.lastChild.textContent=status.market_feed_connected?(ok?'Feed live':'Feed recovering'):'Feed offline';
@@ -406,7 +434,7 @@ function updateCard(m){
   var mode=f(c,'mode');mode.textContent=m.mode.toUpperCase();mode.className='pill '+(m.mode==='live'?'live':'paper');
   var st=f(c,'state');st.className='pill '+m.state[1];st.lastChild.textContent=m.state[0];st.title=m.s.message||m.s.phase||'';
   var net=f(c,'net');net.textContent=sgn(m.net);net.className='main '+cls(m.net);
-  f(c,'meta').innerHTML='<span>Booked <b class="'+cls(m.booked)+'">'+esc(sgn(m.booked))+'</b></span>'+(inpos?'':'<span>Floating <b class="'+cls(m.floating)+'">'+esc(sgn(m.floating))+'</b></span>')+'<span>'+m.closedCount+' closed · '+m.wins+'W/'+m.losses+'L</span>';
+  setHtml(f(c,'meta'),'<span>Booked <b class="'+cls(m.booked)+'">'+esc(sgn(m.booked))+'</b></span>'+(inpos?'':'<span>Floating <b class="'+cls(m.floating)+'">'+esc(sgn(m.floating))+'</b></span>')+'<span>'+m.closedCount+' closed · '+m.wins+'W/'+m.losses+'L</span>');
   renderMonitor(c,m);renderConditions(c,m);renderPosition(c,m);renderPosEdit(c,m);renderPlan(c,m);renderActions(c,m);renderTrades(c,m);
 }
 
@@ -421,22 +449,32 @@ function monitored(m){
     out.push({side:side,label:(side==='CALL'?'CE':'PE')+' order',symbol:c.symbol,strike:c.strike,sec:c.security_id?String(c.security_id):null,ltp:num(c.ltp),role:'order'})})}
   return out;
 }
+
 function chipsHtml(m,activeSec){
   var held=m.pos&&m.pos.security_id?String(m.pos.security_id):null;
   return monitored(m).map(function(it){
-    return '<button type="button" class="chip'+(activeSec&&activeSec.indexOf(it.sec)>=0?' on':'')+(held&&held===it.sec?' held':'')+'" data-sec="'+esc(it.sec||'')+'" title="Show this strike on the charts"><span class="side">'+esc(it.label)+'</span><b>'+esc(shortSym(it.symbol)||it.strike)+'</b><span>'+(it.ltp!=null?'₹'+px(it.ltp):'—')+'</span>'+(greek(it.sec)!==null?'<span class="dim">'+deltaTxt(greek(it.sec))+'</span>':'')+'</button>'}).join('');
+    return '<button type="button" class="chip'+(activeSec&&activeSec.indexOf(it.sec)>=0?' on':'')+(held&&held===it.sec?' held':'')+'" data-sec="'+esc(it.sec||'')+'" title="Show this strike on the charts"><span class="side">'+esc(it.label)+'</span><b>'+esc(shortSym(it.symbol)||it.strike)+'</b><span data-v="ltp">'+chipLtp(it)+'</span><span class="dim" data-v="d">'+deltaTxt(greek(it.sec))+'</span></button>'}).join('');
 }
+function chipLtp(it){return it.ltp!=null?'₹'+px(it.ltp):'—'}
 function premiumNote(m){
   var ps=m.s.premium_strikes;if(!(ps&&ps.mode))return '';
   return ps.mode==='TRADE'?'signal on ATM/ITM · order at ≈₹'+esc((m.tc||{}).target_premium||'')+' premium':'signal + order at ≈₹'+esc((m.tc||{}).target_premium||'')+' premium';
 }
+
 function renderMonitor(c,m){
   var host=f(c,'mon'),items=monitored(m);
   var active=chartedSecs(m),note=premiumNote(m);
   if(!items.length){var e='<span class="lbl">Monitoring</span><span class="dim">strikes appear once the strategy prepares</span>';if(c.monSig!==e){c.monSig=e;host.innerHTML=e}return}
-  var sig=JSON.stringify(items)+'|'+active+'|'+note+'|'+(m.pos&&m.pos.security_id)+'|'+items.map(function(it){return greek(it.sec)}).join(',');if(sig===c.monSig)return;c.monSig=sig;
-  host.innerHTML='<span class="lbl">Monitoring</span>'+chipsHtml(m,active)+(note?'<span class="dim">'+note+'</span>':'');
-  host.onclick=function(e){var b=e.target.closest('button[data-sec]');if(!b||!b.getAttribute('data-sec'))return;selectChart(c.key,b.getAttribute('data-sec'))};
+  // Rebuild only when the set of chips changes; prices and deltas are updated in place.
+  var sig=JSON.stringify(items.map(function(it){return [it.sec,it.label,it.symbol,it.role]}))+'|'+active+'|'+note+'|'+(m.pos&&m.pos.security_id);
+  if(sig!==c.monSig){c.monSig=sig;
+    host.innerHTML='<span class="lbl">Monitoring</span>'+chipsHtml(m,active)+(note?'<span class="dim">'+note+'</span>':'');
+    host.onclick=function(e){var b=e.target.closest('button[data-sec]');if(!b||!b.getAttribute('data-sec'))return;selectChart(c.key,b.getAttribute('data-sec'))};
+    return;
+  }
+  var bySec={};items.forEach(function(it){bySec[it.sec]=it});
+  host.querySelectorAll('button[data-sec]').forEach(function(b){var it=bySec[b.getAttribute('data-sec')];if(!it)return;
+    setText(b.querySelector('[data-v="ltp"]'),chipLtp(it));setText(b.querySelector('[data-v="d"]'),deltaTxt(greek(it.sec)))});
 }
 
 /* ---------- entry conditions ---------- */
@@ -483,19 +521,92 @@ function renderConditions(c,m){
 }
 
 /* ---------- open position ---------- */
+
 function renderPosition(c,m){
   var box=f(c,'pos'),p=m.pos;
-  if(!p){box.innerHTML='';return}
-  var entry=num(p.entry_price),ltp=num(p.last_price),sl=num(p.hard_stop_price),tg=num(p.target_price),qty=num(p.remaining_quantity!=null?p.remaining_quantity:p.quantity);
-  var lo=Math.min.apply(null,[sl,entry,ltp].filter(function(x){return x!==null&&x!==0})),hi=Math.max.apply(null,[tg,entry,ltp].filter(function(x){return x!==null&&x!==0}));
-  var pct=(ltp!==null&&hi>lo)?Math.max(0,Math.min(100,(ltp-lo)/(hi-lo)*100)):50;
-  var move=(ltp!==null&&entry)?(ltp-entry)/entry*100:null, side=String(p.side||'').toUpperCase();
-  box.innerHTML='<div class="row"><span class="sym"><b>'+esc(p.symbol||'')+'</b> <span class="pill '+(side==='CALL'?'call':side==='PUT'?'put':'')+'">'+esc(side)+'</span></span>'+
-   '<span class="float '+cls(m.floating)+'">'+esc(sgn(m.floating))+(move!==null?' <small style="font-size:13px;font-weight:600">('+(move>0?'+':'')+move.toFixed(1)+'%)</small>':'')+'</span></div>'+
-   '<div class="kv"><div><span>Entry</span><b>'+px(entry)+'</b></div><div><span>LTP</span><b>'+px(ltp)+'</b></div><div><span>Stop</span><b>'+(sl?px(sl):'—')+'</b></div><div><span>Target</span><b>'+(tg?px(tg):'—')+'</b></div></div>'+
-   '<div class="row dim" style="margin-top:6px"><span>Qty <b>'+esc(qty)+'</b>'+(p.lots?' · '+esc(p.lots)+' lots':'')+'</span>'+(p.entry_time||openTradeTime(m)?'<span>Since <b>'+esc(hhmm(p.entry_time||openTradeTime(m)))+'</b></span>':'')+'</div>'+
-   ((sl||tg)?'<div class="meter"><span style="left:'+pct+'%"></span></div><div class="meter-l"><span>'+(sl?'Stop '+px(sl):'')+'</span><span>'+(tg?'Target '+px(tg):'')+'</span></div>':'')+
-   positionAnalysis(m,p)+ladderChips(p)+trailNote(p);
+  if(!p){if(c.posKey){box.innerHTML='';c.posKey=''}return}
+  var side=String(p.side||'').toUpperCase(),key=p.trade_id+'|'+p.symbol+'|'+side;
+  if(c.posKey!==key){c.posKey=key;
+    box.innerHTML='<div class="row prow"><span class="sym"><b>'+esc(p.symbol||'')+'</b> <span class="pill '+(side==='CALL'?'call':side==='PUT'?'put':'')+'">'+esc(side)+'</span></span><span class="float" data-x="float"></span></div>'+
+      '<div class="kv"><div><span>Entry</span><b data-x="entry"></b></div><div><span>LTP</span><b data-x="ltp"></b></div><div><span>Stop</span><b data-x="stop"></b></div><div><span>Target</span><b data-x="target"></b></div></div>'+
+      '<div class="row dim" style="margin-top:6px" data-x="qty"></div>'+
+      '<div class="pbar" data-x="pbar"><div class="pb-top"><span class="lb hi" data-x="lb-hi"></span><span class="lb rt" data-x="lb-rt"></span></div>'+
+        '<div class="pb-track"><div class="track"></div><div class="band" data-x="band"></div><i class="mk en" data-x="mk-en"></i><i class="mk lo" data-x="mk-lo"></i>'+
+        '<i class="mk hi" data-x="mk-hi"></i><i class="mk rt" data-x="mk-rt"></i><i class="mk ltp" data-x="mk-ltp"></i></div>'+
+        '<div class="pb-bot"><span class="lb lo" data-x="lb-lo"></span><span class="lb ltp" data-x="lb-ltp"></span></div></div>'+
+      '<div class="meter-l" data-x="ends"></div><div class="xrow" data-x="xrow"></div>'+
+      '<div data-x="analysis"></div><div data-x="ladder"></div><div data-x="trail"></div><div data-x="edits"></div>';
+  }
+  var q=function(n){return box.querySelector('[data-x="'+n+'"]')};
+  var entry=num(p.entry_price),ltp=num(p.last_price),sl=num(p.hard_stop_price)||null,tg=activeTarget(p),qty=num(p.remaining_quantity!=null?p.remaining_quantity:p.quantity);
+  var move=(ltp!==null&&entry)?(ltp-entry)/entry*100:null;
+  var fl=q('float');setCls(fl,'float '+cls(m.floating));
+  setHtml(fl,esc(sgn(m.floating))+(move!==null?' <small style="font-size:13px;font-weight:600">('+(move>0?'+':'')+move.toFixed(1)+'%)</small>':''));
+  setText(q('entry'),px(entry));setText(q('ltp'),px(ltp));setText(q('stop'),sl?px(sl):'—');var nl=nextLadder(p);setText(q('target'),tg?px(tg):nl?(nl.name||'T')+' '+px(nl.price):'—');
+  var tcell=q('target').parentNode.querySelector('span');setText(tcell,tg||!nl?'Target':'Next ladder');
+  var since=p.entry_time||openTradeTime(m);
+  setHtml(q('qty'),'<span>Qty <b>'+esc(qty)+'</b>'+(p.lots?' · '+esc(p.lots)+' lots':'')+'</span>'+(since?'<span>Since <b>'+esc(hhmm(since))+'</b></span>':''));
+  updateRangeBar(q,p,posExtremes(m,p),sl,tg);
+  setHtml(q('analysis'),positionAnalysis(m,p));setHtml(q('ladder'),ladderChips(p));setHtml(q('trail'),trailNote(p));
+  setHtml(q('edits'),editNote(p));
+}
+// Low / high of the held option since entry (the engine tracks ticks and re-seeds from
+// history after a restart) and the retrace-exit level they imply.
+// The fixed target the bot will act on, or null. With no fixed target, N2 keeps the entry
+// price in target_price and sets exit_plan.target_enabled=false, so that value is not a target.
+// Exit-edit audit: "exit rule INDEX ST 3M → HELD ST 1M" from POSITION_EXIT_EDITED changes.
+var EDIT_LABELS={target_price:'target',stop_price:'stop',exit_rule:'exit rule',trailing_mode:'trail',trailing_lots:'trail lots',
+  retrace_points:'retrace pts',retrace_percent:'retrace %',partial_exit_lots:'partial lots',partial_exit_price:'partial price',
+  partial_exit_rule:'partial rule',target_enabled:'fixed target',target_percent:'target %',ladder:'ladder'};
+function editValue(key,v){
+  if(v===null||v===undefined||v==='')return '—';
+  if(key==='ladder')return Array.isArray(v)?(v.length?v.map(function(l){return (l[0]||'T')+'@'+Number(l[1]).toFixed(2)}).join(' '):'none'):String(v);
+  if(key==='target_enabled')return v?'on':'off';
+  if(typeof v==='number')return String(Math.round(v*100)/100);
+  return String(v).replace(/_/g,' ');
+}
+function describeEdit(e){
+  return Object.keys(e.changes||{}).map(function(k){var c=e.changes[k];return (EDIT_LABELS[k]||k)+' '+editValue(k,c[0])+' → '+editValue(k,c[1])}).join(', ');
+}
+function editTime(iso){var d=new Date(iso);return isNaN(d)?'':d.toLocaleTimeString('en-GB',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit'})}
+function activeTarget(p){var plan=p.exit_plan||{},t=num(p.target_price);
+  if(plan.target_enabled===false||!(t>0))return null;return t}
+function editNote(p){
+  var list=((lastStatus&&lastStatus.position_edits)||{})[p.trade_id]||[];if(!list.length)return '';
+  var last=list[list.length-1],all=list.map(function(e){return editTime(e.at)+' '+describeEdit(e)}).join('\n');
+  return '<div class="row dim" style="margin-top:4px" title="'+esc('Exit settings changed on this open position:\n'+all)+'"><span>✎ Edited '+esc(editTime(last.at))+' · '+esc(describeEdit(last))+
+    (list.length>1?' <b>(+'+(list.length-1)+' earlier)</b>':'')+'</span></div>';
+}
+function nextLadder(p){var lv=((p.exit_plan||{}).ladder||[]).filter(function(l){return !l.done&&num(l.price)>0});return lv.length?lv[0]:null}
+function posExtremes(m,p){
+  var ext=(lastStatus&&lastStatus.position_extremes||{})[p.trade_id]||{},plan=p.exit_plan||{};
+  var entry=num(p.entry_price),ltp=num(p.last_price)!==null?num(p.last_price):entry;
+  var high=Math.max.apply(null,[num(p.highest_price),num(ext.high),entry,ltp].filter(function(x){return x!==null}));
+  var low=Math.min.apply(null,[num(ext.low),entry,ltp].filter(function(x){return x!==null}));
+  var pct=num(plan.retrace_percent)||0,pts=num(plan.retrace_points)||0;
+  var retraceExit=pct>0?high-high*pct/100:pts>0?high-pts:null;
+  return {high:high,low:low,ltp:ltp,entry:entry,retrace:high-ltp,bounce:ltp-low,retraceExit:retraceExit,seeded:ext.seeded!==false};
+}
+
+function updateRangeBar(q,p,x,sl,tg){
+  var bar=q('pbar'),vals=[sl,tg,x.low,x.high,x.entry,x.ltp,x.retraceExit].filter(function(v){return v!==null&&v>0});
+  var lo=Math.min.apply(null,vals),hi=Math.max.apply(null,vals);
+  bar.hidden=!(hi>lo);if(bar.hidden)return;
+  var at=function(v){return Math.max(1,Math.min(99,(v-lo)/(hi-lo)*100)).toFixed(2)+'%'};
+  var place=function(name,v,text,title){var el=q(name);if(v===null||v===undefined){el.hidden=true;return}el.hidden=false;
+    var left=at(v);if(el.style.left!==left)el.style.left=left;if(text!==undefined)setText(el,text);if(title!==undefined&&el.title!==title)el.title=title};
+  var band=q('band'),bl=at(x.low),bw='calc('+at(x.high)+' - '+bl+')';
+  if(band.style.left!==bl)band.style.left=bl;if(band.__w!==bw){band.__w=bw;band.style.width=bw}
+  place('mk-en',x.entry,undefined,'Entry '+px(x.entry));place('mk-lo',x.low,undefined,'Low since entry '+px(x.low));
+  place('mk-hi',x.high,undefined,'High since entry '+px(x.high));place('mk-rt',x.retraceExit,undefined,'Retrace exit '+px(x.retraceExit));
+  place('mk-ltp',x.ltp,undefined,'LTP '+px(x.ltp));
+  place('lb-hi',x.high,'H '+px(x.high));place('lb-rt',x.retraceExit,'R '+px(x.retraceExit));
+  place('lb-lo',x.low,'L '+px(x.low));place('lb-ltp',x.ltp,px(x.ltp));
+  setHtml(q('ends'),'<span>'+(sl?'Stop '+px(sl):'')+'</span><span>'+(tg?'Target '+px(tg):'')+'</span>');
+  setHtml(q('xrow'),'<span>High <b class="pos">'+px(x.high)+'</b> · retrace <b>'+x.retrace.toFixed(2)+'</b> pts'+
+      (x.retraceExit!==null?' · exit at <b>'+px(x.retraceExit)+'</b>':'')+'</span>'+
+    '<span>Low <b class="neg">'+px(x.low)+'</b> · bounce <b>'+x.bounce.toFixed(2)+'</b> pts</span>'+
+    (x.seeded?'':'<span>(rebuilding from history…)</span>'));
 }
 function positionAnalysis(m,p){
   var t=m.trades.filter(function(x){return x.trade_id===p.trade_id})[0]||{},bits=[];
@@ -566,7 +677,7 @@ function partialFormHtml(m){
     '<div class="foot"><span class="viewnote">At least one lot stays open. Not combined with the profit-booking ladder.</span><button class="btn primary" type="submit">Apply partial</button></div><div class="lmsg" data-msg></div></form>';
 }
 function posEditHtml(m){
-  var p=m.pos,tg=num(p.target_price)||0,sl=num(p.hard_stop_price)||0;
+  var p=m.pos,tg=activeTarget(p)||0,sl=num(p.hard_stop_price)||0;
   return '<details class="exitplan posedit"><summary>Manage exit · target, stop, trail, retrace'+(isN2(m)?', partial':'')+'</summary><form class="lform pe-sec" data-form="tgt"><b>Target &amp; stop</b>'+
     '<label class="pe-unit">Enter as <select data-unit aria-label="Value type"><option value="price">premium price (₹)</option><option value="points">points from entry</option></select></label>'+
     '<div class="pe-grid">'+
@@ -666,7 +777,7 @@ function savePosition(c,form){
   function say(cls,text){sayIn(c,form,cls,text)}
   var entry=num(p.entry_price),ltp=num(p.last_price),target,stop;
   try{target=peRead(form,entry,'target');stop=peRead(form,entry,'stop')}catch(e){say('bad',e.message);return}
-  var body={},curT=num(p.target_price)||0,curS=num(p.hard_stop_price)||0;
+  var body={},curT=activeTarget(p)||0,curS=num(p.hard_stop_price)||0;
   if(target!==null&&Math.abs(target-curT)>0.001){
     if(target===0&&!isN2(m)){say('bad','Quick Scalp needs a target above 0');return}
     body.target_price=Number(target.toFixed(2));
@@ -930,8 +1041,7 @@ function refreshMonitors(){Object.keys(cards).forEach(function(k){var c=cards[k]
 function paneMsg(p,text){var el=pf(p,'msg');el.textContent=text||'';el.style.display=text?'flex':'none'}
 function paneClear(p){
   if(p.candles){try{p.candles.setData([]);p.candles.setMarkers([])}catch(e){}dropStLine(p);
-    p.lines.forEach(function(l){try{p.candles.removePriceLine(l)}catch(e){}});p.lines=[];
-    if(p.stLabel){try{p.candles.removePriceLine(p.stLabel)}catch(e){}p.stLabel=null}}
+    setPriceLines(p,[])}
   p.secId=null;p.len=0;p.markerSig='';pf(p,'ltp').textContent='';var b=pf(p,'st');b.textContent='';b.className='stbadge';b.hidden=true;
 }
 function refreshChart(force){eachPane(function(p){refreshPane(p,force)})}
@@ -957,54 +1067,83 @@ function refreshPane(p,force){
     var rows=data.candles||[];
     if(!rows.length){paneMsg(p,'No candles yet today');paneClear(p);return}
     paneMsg(p,'');
-    if(p.secId!==want||rows.length<p.len||rows[0].time!==p.firstTime){dropStLine(p);p.candles.setData(rows);p.chart.timeScale().fitContent();p.markerSig=''}
-    else{for(var i=Math.max(0,p.len-1);i<rows.length;i++)p.candles.update(rows[i])}
-    p.secId=want;p.len=rows.length;p.firstTime=rows[0].time;
+    var fresh=p.secId!==want;
+    if(fresh||rows[0].time!==p.firstTime){
+      // New series (strategy, strike, timeframe or ST changed): fit once. A new day keeps the zoom.
+      var keep=fresh?null:p.chart.timeScale().getVisibleLogicalRange();
+      dropStLine(p);p.candles.setData(rows);p.markerSig='';p.lastTime=rows[rows.length-1].time;
+      if(fresh)p.chart.timeScale().fitContent();else if(keep)p.chart.timeScale().setVisibleLogicalRange(keep);
+    }else{
+      // Same series: extend from the last bar only. A shorter answer (history still catching up
+      // after a minute closes) is ignored instead of reloading, so zoom and scroll stay put.
+      for(var i=0;i<rows.length;i++){if(rows[i].time>=p.lastTime){p.candles.update(rows[i]);p.lastTime=rows[i].time}}
+    }
+    p.secId=want;p.len=Math.max(p.len,rows.length);p.firstTime=rows[0].time;
     var paneDelta=p.side==='INDEX'?null:greek(sec);
     pf(p,'ltp').textContent=px(rows[rows.length-1].close)+(paneDelta!==null?'  '+deltaTxt(paneDelta):'');
-    drawSupertrend(p,data,st);
-    decoratePane(p,sec,data.tf);
+    var stLabel=drawSupertrend(p,data,st);
+    setPriceLines(p,decoratePane(p,sec,data.tf).concat(stLabel?[stLabel]:[]));
   }).catch(function(){paneMsg(p,'Chart unavailable')}).then(function(){p.loading=false;if(p.again){p.again=false;refreshPane(p,true)}});
 }
+
 function drawSupertrend(p,data,st){
   var badge=pf(p,'st'),line=data.supertrend||[],info=data.st||{};
-  if(p.stLabel){try{p.candles.removePriceLine(p.stLabel)}catch(e){}p.stLabel=null}
-  if(!st){dropStLine(p);badge.hidden=true;return}
+  if(!st){dropStLine(p);badge.hidden=true;return null}
   if(!p.stLine)p.stLine=p.chart.addLineSeries(stLineOptions(css('--muted')));
   // One line, coloured per bar by trend (no whitespace points: v4 mis-renders those after a reset).
   var upC=css('--up'),downC=css('--down');
   p.stLine.setData(line.map(function(pt){return {time:pt.time,value:pt.value,color:pt.trend==='UP'?upC:downC}}));
   badge.hidden=false;
   var label='ST('+st[0]+','+st[1]+')';
-  if(data.st_pending||info.value==null){badge.className='stbadge';badge.textContent=label+(data.st_pending?' warming up…':' not enough bars yet');return}
-  var up=info.trend==='UP',color=up?css('--up'):css('--down');
-  badge.className='stbadge '+(up?'up':'down');
-  badge.textContent=label+' '+px(info.value)+(up?' ▲':' ▼')+(info.closed_value!=null&&info.closed_value!==info.value?' · closed '+px(info.closed_value):'');
+  if(data.st_pending||info.value==null){setCls(badge,'stbadge');setText(badge,label+(data.st_pending?' warming up…':' not enough bars yet'));return null}
+  var up=info.trend==='UP';
+  setCls(badge,'stbadge '+(up?'up':'down'));
+  setText(badge,label+' '+px(info.value)+(up?' ▲':' ▼')+(info.closed_value!=null&&info.closed_value!==info.value?' · closed '+px(info.closed_value):''));
   badge.title='Supertrend on the forming candle; "closed" is the last completed candle, which the exits use';
-  try{p.stLabel=p.candles.createPriceLine({price:info.value,color:color,lineWidth:1,lineStyle:2,lineVisible:false,axisLabelVisible:true,title:'ST'})}catch(e){}
+  return {key:'ST',price:info.value,color:up?upC:downC,style:2,title:'ST',lineVisible:false};
+}
+// Price lines are kept by key and moved with applyOptions, never deleted and re-created on
+// a refresh, so their labels do not blink.
+function setPriceLines(p,specs){
+  p.plines=p.plines||{};var seen={};
+  if(!p.candles)return;
+  specs.forEach(function(sp){
+    if(sp.price===null||sp.price===undefined||!(sp.price>0))return;seen[sp.key]=1;
+    var opts={price:sp.price,color:sp.color,lineWidth:1,lineStyle:sp.style,axisLabelVisible:true,title:sp.title,lineVisible:sp.lineVisible!==false};
+    var line=p.plines[sp.key];
+    if(line){var o=line.__o||{};if(o.price!==opts.price||o.color!==opts.color||o.title!==opts.title){try{line.applyOptions(opts)}catch(e){}line.__o=opts}}
+    else{try{line=p.candles.createPriceLine(opts);line.__o=opts;p.plines[sp.key]=line}catch(e){}}
+  });
+  Object.keys(p.plines).forEach(function(k){if(!seen[k]){try{p.candles.removePriceLine(p.plines[k])}catch(e){}delete p.plines[k]}});
 }
 // The ST line is rebuilt with each new series: reusing an emptied line series after a
 // timeframe change trips a lightweight-charts v4 render error ("Value is null").
 function dropStLine(p){if(p.stLine&&p.chart){try{p.chart.removeSeries(p.stLine)}catch(e){}}p.stLine=null}
 function bucket(iso,tf){var t=Math.floor(new Date(iso).getTime()/1000)+19800;return t-(t%(tf*60))}
+
 function decoratePane(p,sec,tf){
-  var m=chartModel();if(!m)return;
+  var m=chartModel();if(!m)return [];
+  // Trade markers change only with trades; price lines are returned and moved in place.
   var tradeSig=JSON.stringify(m.trades.map(function(t){return [t.trade_id,t.status,t.exit_time]}));
-  var sig=m.def.key+'|'+sec+'|'+tf+'|'+tradeSig+'|'+(m.pos?[m.pos.hard_stop_price,m.pos.target_price,m.pos.entry_price,m.pos.security_id].join(','):'');
-  if(sig===p.markerSig)return;p.markerSig=sig;
-  var marks=[];
-  m.trades.filter(function(t){return String(t.security_id)===sec}).forEach(function(t){
-    if(t.entry_time)marks.push({time:bucket(t.entry_time,tf),position:'belowBar',color:css('--accent'),shape:'arrowUp',text:'In '+px(t.entry_price)});
-    if(t.exit_time&&t.status==='CLOSED'){var w=(num(t.profit_loss)||0)>=0;marks.push({time:bucket(t.exit_time,tf),position:'aboveBar',color:w?css('--up'):css('--down'),shape:'arrowDown',text:'Out '+px(t.exit_price)+' ('+sgn(t.profit_loss)+')'})}
-  });
-  marks.sort(function(a,b){return a.time-b.time});
-  try{p.candles.setMarkers(marks)}catch(e){}
-  p.lines.forEach(function(l){try{p.candles.removePriceLine(l)}catch(e){}});p.lines=[];
-  var pos=m.pos;
-  if(pos&&String(pos.security_id)===sec){
-    [['Entry',pos.entry_price,css('--accent'),2],['Stop',pos.hard_stop_price,css('--down'),0],['Target',pos.target_price,css('--up'),0]].forEach(function(x){
-      var v=num(x[1]);if(v){try{p.lines.push(p.candles.createPriceLine({price:v,color:x[2],lineWidth:1,lineStyle:x[3],axisLabelVisible:true,title:x[0]}))}catch(e){}}});
+  var sig=m.def.key+'|'+sec+'|'+tf+'|'+tradeSig;
+  if(sig!==p.markerSig){p.markerSig=sig;
+    var marks=[];
+    m.trades.filter(function(t){return String(t.security_id)===sec}).forEach(function(t){
+      if(t.entry_time)marks.push({time:bucket(t.entry_time,tf),position:'belowBar',color:css('--accent'),shape:'arrowUp',text:'In '+px(t.entry_price)});
+      if(t.exit_time&&t.status==='CLOSED'){var w=(num(t.profit_loss)||0)>=0;marks.push({time:bucket(t.exit_time,tf),position:'aboveBar',color:w?css('--up'):css('--down'),shape:'arrowDown',text:'Out '+px(t.exit_price)+' ('+sgn(t.profit_loss)+')'})}
+    });
+    marks.sort(function(a,b){return a.time-b.time});
+    try{p.candles.setMarkers(marks)}catch(e){}
   }
+  var pos=m.pos;
+  if(!pos||String(pos.security_id)!==sec)return [];
+  var ex=posExtremes(m,pos);
+  return [{key:'Entry',price:num(pos.entry_price),color:css('--accent'),style:2,title:'Entry'},
+          {key:'Stop',price:num(pos.hard_stop_price),color:css('--down'),style:0,title:'Stop'},
+          {key:'Target',price:activeTarget(pos),color:css('--up'),style:0,title:'Target'},
+          {key:'High',price:ex.high,color:css('--up'),style:1,title:'High'},
+          {key:'Low',price:ex.low,color:css('--down'),style:1,title:'Low'},
+          {key:'Retrace',price:ex.retraceExit,color:css('--warn'),style:3,title:'Retrace'}];
 }
 window.PANES_READY=true;
 
@@ -1053,7 +1192,9 @@ function banner(text){var b=$('banner');b.textContent=text||'';b.className='bann
 function poll(){
   if(polling||document.hidden)return;polling=true;
   fetch('/api/status',{cache:'no-store'}).then(function(r){if(r.status===401){location.reload();return null}if(!r.ok)throw new Error(r.status);return r.json()}).then(function(s){
-    if(!s)return;failures=0;if(/^Connection/.test($('banner').textContent))banner('');lastStatus=s;render(s);
+    if(!s)return;failures=0;if(/^(Connection|Display error)/.test($('banner').textContent))banner('');lastStatus=s;
+    // A rendering bug must be visible, not mistaken for a lost connection.
+    try{render(s)}catch(err){console.error('Dashboard render failed',err);banner('Display error: '+err.message+' — the bot is unaffected; reload the page')}
   }).catch(function(){failures++;if(failures>=2)banner('Connection to the bot was lost — retrying…')}).then(function(){polling=false});
 }
 applyTheme(getTheme());
