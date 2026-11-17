@@ -76,6 +76,11 @@ def test_deployment_routes_forward_to_the_control_action():
         response = client.post(f"/api/deployments/NIFTY_QS1_EXISTING/{command}", auth=AUTH, headers=HEADERS)
         assert response.status_code == 200
         assert calls[-1] == ("deployment_control", {"command": command, "id": "NIFTY_QS1_EXISTING"})
+    edited = client.post("/api/deployments/NIFTY_N23_INDEX_CONSENSUS/position", auth=AUTH, headers=HEADERS,
+                         json={"target_price": 90})
+    assert edited.status_code == 200
+    assert calls[-1] == ("deployment_control", {
+        "target_price": 90, "command": "position", "id": "NIFTY_N23_INDEX_CONSENSUS"})
     assert client.post("/api/deployments/NIFTY_QS1_EXISTING/destroy",
                        auth=AUTH, headers=HEADERS).status_code == 404
     assert client.post("/api/deployments/NIFTY_QS1_EXISTING/start", auth=AUTH).status_code == 403

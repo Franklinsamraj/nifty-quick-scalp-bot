@@ -179,6 +179,31 @@ def test_retire_is_refused_while_holding_and_keeps_history_after(tmp_path):
     assert sid not in reborn.deployments.deployed               # retired stays retired
 
 
+def test_position_command_edits_only_the_open_position(tmp_path):
+    bot = make_bot(tmp_path)
+    create(bot, params={"target_points": 10})
+    sid = "NIFTY_QS1_EXISTING"
+    worker = bot.deployments.deployed[sid]
+    flat = bot.deployments.handle(dict(command="position", id=sid, target_price=90))
+    assert flat["ok"] is False and flat["status_code"] == 409
+    call = Instrument("1001", "NSE_FNO", "OPTIDX", "CALL", 25000, "CALL", NOW.date(), 65, 0.05)
+    worker.contracts = {"CALL": call}
+    worker.security_to_side = {"1001": "CALL"}
+    opening = Candle("1001", NOW.replace(hour=9, minute=15), 98, 99, 97, 98, 100)
+    worker.strategy.configure_leg("CALL", call, 99, [opening, Candle(
+        "1001", NOW - timedelta(minutes=1), 99, 101, 98, 100, 100)])
+    worker.enter(EntrySignal("CALL", NOW, 100, 99))
+    assert worker.position is not None
+    empty = bot.deployments.handle(dict(command="position", id=sid))
+    assert empty["ok"] is False and empty["status_code"] == 422
+    result = bot.deployments.handle(dict(command="position", id=sid, target_price=104.5))
+    assert result["ok"], result
+    assert worker.position.target_price == pytest.approx(104.5)
+    assert worker.trade_controls()["target_points"] == 10       # saved settings untouched
+    bad = bot.deployments.handle(dict(command="position", id=sid, target_price=-1))
+    assert bad["ok"] is False and worker.position.target_price == pytest.approx(104.5)
+
+
 def test_paper_deployments_never_feed_the_live_pnl_lock_or_policy(tmp_path):
     bot = make_bot(tmp_path)
     create(bot, "QS_NIFTY")

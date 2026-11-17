@@ -52,8 +52,21 @@ const until = async (page, fn, arg, timeout = 10000) => {
       assert.equal(await page.locator('.lvl').count(), 4, 'ladder levels shown on live positions');
       assert(/✓ T1/.test(await live1.locator('.posbox').textContent()), 'fired ladder level is ticked');
       assert(/Combined order/.test(await live1.locator('.posbox').textContent()));
-      assert.equal(await live1.locator('details.exitplan').count(), 1, 'open position has an exit-plan editor');
+      assert.equal(await live1.locator('details.exitplan:not(.posedit)').count(), 1, 'open position has an exit-plan editor');
+      assert.equal(await live1.locator('details.posedit').count(), 1, 'open position has a target/stop editor');
       assert.equal(await live1.locator('[data-a=clone]').textContent(), 'Run copy in PAPER');
+      // Settings goes to this deployment's own form, not the new-deployment form
+      assert.equal(await live1.locator('a', { hasText: 'Settings' }).getAttribute('href'),
+                   '/strategy#edit=NIFTY_N25_INDEX_CONSENSUS');
+      // the open position's target is edited in place and only changed fields are sent
+      await live1.locator('[data-a=editpos]').click();
+      assert(await live1.locator('details.posedit').evaluate(d => d.open), 'position editor opens');
+      await live1.locator('details.posedit [data-k=target]').fill('140');
+      assert(/\+19\.00 pts/.test(await live1.locator('[data-hint=target]').textContent()), 'target hint shows points from entry');
+      const posted = page.waitForRequest(r => r.url().endsWith('/api/deployments/NIFTY_N25_INDEX_CONSENSUS/position'));
+      await live1.locator('details.posedit button[type=submit]').click();
+      assert.deepEqual(JSON.parse((await posted).postData()), { target_price: 140 });
+      await until(page, () => /saved|updated/i.test(document.querySelector('#positions .card details.posedit [data-msg]')?.textContent || ''));
       // exit is two-step: the first click only arms it
       await live1.locator('[data-a=exit]').click();
       assert.equal(await live1.locator('[data-a=exit]').textContent(), 'Confirm exit');
@@ -91,6 +104,10 @@ const until = async (page, fn, arg, timeout = 10000) => {
       await page.locator('#waiting .card').nth(1).locator('.pnl').click();
       await until(page, () => /Loading (candles|chart)/.test(document.getElementById('chart').textContent));
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${label}: horizontal scroll`);
+      // the Dashboard's Settings link opens that deployment's parameter form
+      await page.goto(`${BASE}/strategy#edit=NIFTY_N25_INDEX_CONSENSUS`);
+      await until(page, () => !!document.querySelector('.dep[data-id="NIFTY_N25_INDEX_CONSENSUS"] .edit.on'));
+      await page.goto(`${BASE}/updated`);
       // the view choice is remembered
       await page.reload();
       await until(page, () => document.querySelector('#viewSwitch .on')?.textContent === 'Paper');

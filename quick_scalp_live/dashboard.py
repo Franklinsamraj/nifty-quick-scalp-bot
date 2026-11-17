@@ -266,9 +266,9 @@ class DashboardServer:
         def deployments_command(deployment_id: str, command: str, request: Request,
                                 body: dict[str, Any] | None = Body(None)):
             self._require_control_header(request)
-            if command not in {'start', 'pause', 'exit', 'retire', 'clone', 'ladder'}:
+            if command not in {'start', 'pause', 'exit', 'retire', 'clone', 'ladder', 'position'}:
                 raise HTTPException(status_code=404, detail='Unknown deployment command')
-            value = dict(body or {}) if command in {'clone', 'ladder'} else {}
+            value = dict(body or {}) if command in {'clone', 'ladder', 'position'} else {}
             return JSONResponse(self._command(
                 'deployment_control', {**value, 'command': command, 'id': deployment_id}))
 

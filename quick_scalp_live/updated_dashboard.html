@@ -137,7 +137,12 @@ details.conds>summary .k{font-weight:700}
 .cgrid li .val{color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
 /* inside a position card the trade matters, not the entry checklist */
 .card.inpos details.conds{display:none}
-.card:not(.inpos) [data-f="pos"],.card:not(.inpos) [data-f="plan"]{display:none}
+.card:not(.inpos) [data-f="pos"],.card:not(.inpos) [data-f="plan"],.card:not(.inpos) [data-f="posedit"]{display:none}
+details.posedit{border-color:color-mix(in srgb,var(--accent) 45%,var(--border))}
+.pe-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.pe-grid label,.pe-unit{display:grid;gap:3px;font-size:12px;color:var(--muted);font-weight:600}
+.pe-unit{display:flex;gap:8px;align-items:center}.pe-unit select{width:auto}
+.pe-grid small{font-weight:500;min-height:1em}
 /* ---------- quick chart ---------- */
 .chartpane{background:var(--panel);border:1px solid var(--border);border-radius:16px;box-shadow:var(--shadow);overflow:hidden;min-width:0}
 .cphead{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between;padding:10px 14px 6px}
@@ -214,6 +219,8 @@ var BASE=[
  {key:'NIFTY_INDEX_CONSENSUS',statusKey:'index_consensus_strategy',title:'Nifty Supertrend (N2)',kind:'Supertrend',tone:'nifty',indexId:'13',indexName:'NIFTY',ladderUrl:'/strategies/index-consensus/modify-position',
   ctl:{start:'/strategies/index-consensus/start',pause:'/strategies/index-consensus/stop',exit:'/strategies/index-consensus/exit'}}
 ];
+// The built-in modify-position endpoints take {target_price, stop_price} as well as the ladder.
+BASE.forEach(function(d){d.posUrl=d.ladderUrl;d.settingsUrl='/'});
 var cards={}, byKey={}, lastStatus=null, failures=0, polling=false, armed={}, busy={};
 var view='live';
 try{var savedView=localStorage.getItem('dash-view');if(savedView==='live'||savedView==='paper')view=savedView}catch(e){}
@@ -259,9 +266,11 @@ function collect(status){
   (status.deployments||[]).forEach(function(row){
     if(row.retired||!row.deployment)return;
     var dep=row.deployment, sensex=dep.type==='QS_SENSEX';
+    var base='/api/deployments/'+encodeURIComponent(row.strategy_id);
     out.push(modelOf({key:row.strategy_id,statusKey:null,title:dep.name,kind:dep.label,tone:'dep',
       indexId:sensex?'51':'13',indexName:sensex?'SENSEX':'NIFTY',deployment:true,type:dep.type,
-      ladderUrl:'/api/deployments/'+encodeURIComponent(row.strategy_id)+'/ladder'},row,trades));
+      ladderUrl:base+'/ladder',posUrl:base+'/position',
+      settingsUrl:'/strategy#edit='+encodeURIComponent(row.strategy_id)},row,trades));
   });
   return out;
 }
@@ -288,6 +297,7 @@ function cardHtml(){
   '<div class="posbox" data-f="pos"></div>'+
   '<div class="mon" data-f="mon"></div>'+
   '<details class="conds" data-f="conds"><summary data-f="csum"></summary><div data-f="cbody"></div></details>'+
+  '<div data-f="posedit"></div>'+
   '<div data-f="plan"></div>'+
   '<div class="acts" data-f="acts"></div>'+
   '<details class="trades"><summary data-f="tsum">Today\'s trades</summary><div class="tw"><table><thead><tr><th>Time</th><th>Side</th><th>Contract</th><th class="r">Qty</th><th class="r">In</th><th class="r">Out</th><th class="r">P&amp;L</th><th>Mode</th></tr></thead><tbody data-f="rows"></tbody></table></div></details>';
@@ -317,7 +327,7 @@ function updateCard(m){
   var st=f(c,'state');st.className='pill '+m.state[1];st.lastChild.textContent=m.state[0];st.title=m.s.message||m.s.phase||'';
   var net=f(c,'net');net.textContent=sgn(m.net);net.className='main '+cls(m.net);
   f(c,'meta').innerHTML='<span>Booked <b class="'+cls(m.booked)+'">'+esc(sgn(m.booked))+'</b></span>'+(inpos?'':'<span>Floating <b class="'+cls(m.floating)+'">'+esc(sgn(m.floating))+'</b></span>')+'<span>'+m.closedCount+' closed · '+m.wins+'W/'+m.losses+'L</span>';
-  renderMonitor(c,m);renderConditions(c,m);renderPosition(c,m);renderPlan(c,m);renderActions(c,m);renderTrades(c,m);
+  renderMonitor(c,m);renderConditions(c,m);renderPosition(c,m);renderPosEdit(c,m);renderPlan(c,m);renderActions(c,m);renderTrades(c,m);
 }
 
 /* ---------- monitored strikes ---------- */
@@ -422,6 +432,87 @@ function trailNote(p){
   return bits.length?'<div class="row dim" style="margin-top:6px"><span>'+esc(bits.join(' · '))+'</span></div>':'';
 }
 
+/* ---------- open-position target / stop editor ---------- */
+function isN2(m){return m.def.type==='N2'||m.def.key.indexOf('INDEX_CONSENSUS')>=0}
+function tick(v){return Math.round(v/0.05)*0.05}
+function posEditHtml(m){
+  var p=m.pos,tg=num(p.target_price)||0,sl=num(p.hard_stop_price)||0;
+  return '<details class="exitplan posedit"><summary>Edit target / stop</summary><form class="lform">'+
+    '<label class="pe-unit">Enter as <select data-unit aria-label="Value type"><option value="price">premium price (₹)</option><option value="points">points from entry</option></select></label>'+
+    '<div class="pe-grid">'+
+      '<label>Target <input data-k="target" type="number" min="0" step="0.05" inputmode="decimal" value="'+(tg>0?tg.toFixed(2):'')+'" placeholder="none"><small data-hint="target"></small></label>'+
+      '<label>Stop <input data-k="stop" type="number" min="0" step="0.05" inputmode="decimal" value="'+(sl>0?sl.toFixed(2):'')+'" placeholder="none"><small data-hint="stop"></small></label>'+
+    '</div>'+
+    '<div class="viewnote">Changes this open position only; the strategy\'s saved settings stay as they are. Leave a field unchanged to keep it.'+
+      (isN2(m)?' Target price 0 removes the fixed target.':'')+
+      (m.mode==='live'?' Setting or moving a stop places or modifies a stop-loss order at Dhan.':'')+'</div>'+
+    '<div class="foot"><span></span><button class="btn primary" type="submit">Save position</button></div><div class="lmsg" data-msg></div></form></details>';
+}
+function renderPosEdit(c,m){
+  var host=f(c,'posedit');
+  if(!m.pos||!m.def.posUrl){host.innerHTML='';c.peSig='';return}
+  var p=m.pos,sig=[p.trade_id,p.target_price,p.hard_stop_price,p.entry_price].join('|');
+  var ae=document.activeElement;
+  if(ae&&host.contains(ae)){peHints(c,m);return}
+  if(sig===c.peSig){peHints(c,m);return}
+  var wasOpen=!!host.querySelector('details[open]');c.peSig=sig;host.innerHTML=posEditHtml(m);
+  var form=host.querySelector('form');
+  if(wasOpen)host.querySelector('details').open=true;
+  if(c.peMsg&&Date.now()<c.peMsg.until){var pm=form.querySelector('[data-msg]');pm.className='lmsg '+c.peMsg.cls;pm.textContent=c.peMsg.text;host.querySelector('details').open=true}
+  form.querySelector('[data-unit]').addEventListener('change',function(e){peConvert(c,form,e.target.value)});
+  form.addEventListener('input',function(){peHints(c,c.model)});
+  form.addEventListener('submit',function(e){e.preventDefault();savePosition(c,form)});
+  peHints(c,m);
+}
+function peRead(form,entry,kind){
+  var raw=form.querySelector('[data-k="'+kind+'"]').value;if(raw==='')return null;
+  var n=Number(raw);if(!Number.isFinite(n)||n<0)throw new Error((kind==='target'?'Target':'Stop')+' must be a number ≥ 0');
+  if(form.querySelector('[data-unit]').value==='points'){
+    if(n===0)throw new Error('Points must be above 0 (switch to premium price to remove a target)');
+    return tick(kind==='target'?entry+n:entry-n);
+  }
+  return tick(n);
+}
+function peConvert(c,form,unit){
+  var p=c.model&&c.model.pos;if(!p)return;var entry=num(p.entry_price);
+  ['target','stop'].forEach(function(kind){var el=form.querySelector('[data-k="'+kind+'"]');if(el.value==='')return;var v=Number(el.value);if(!Number.isFinite(v))return;
+    el.value=(unit==='points'?(kind==='target'?v-entry:entry-v):(kind==='target'?entry+v:entry-v)).toFixed(2)});
+  peHints(c,c.model);
+}
+function peHints(c,m){
+  var host=f(c,'posedit'),form=host.querySelector('form');if(!form||!m||!m.pos)return;
+  var p=m.pos,entry=num(p.entry_price),ltp=num(p.last_price);
+  ['target','stop'].forEach(function(kind){var out=form.querySelector('[data-hint="'+kind+'"]'),v;
+    try{v=peRead(form,entry,kind)}catch(e){out.textContent=e.message;out.className='neg';return}
+    if(v===null){out.textContent='unchanged';out.className='dim';return}
+    if(kind==='target'&&v===0){out.textContent='no fixed target';out.className='dim';return}
+    var pts=kind==='target'?v-entry:entry-v,bad=ltp!==null&&(kind==='target'?v<=ltp:v>=ltp);
+    out.textContent='₹'+v.toFixed(2)+' · '+(kind==='target'?'+':'−')+Math.abs(pts).toFixed(2)+' pts'+(bad?' · exits now (LTP '+px(ltp)+')':'');
+    out.className=bad?'neg':'dim'});
+}
+function savePosition(c,form){
+  var m=c.model,p=m&&m.pos,msg=form.querySelector('[data-msg]');if(!p)return;
+  function say(cls,text){msg.className='lmsg '+cls;msg.textContent=text;c.peMsg={cls:cls,text:text,until:Date.now()+8000}}
+  var entry=num(p.entry_price),ltp=num(p.last_price),target,stop;
+  try{target=peRead(form,entry,'target');stop=peRead(form,entry,'stop')}catch(e){say('bad',e.message);return}
+  var body={},curT=num(p.target_price)||0,curS=num(p.hard_stop_price)||0;
+  if(target!==null&&Math.abs(target-curT)>0.001){
+    if(target===0&&!isN2(m)){say('bad','Quick Scalp needs a target above 0');return}
+    body.target_price=Number(target.toFixed(2));
+  }
+  if(stop!==null&&Math.abs(stop-curS)>0.001){
+    if(stop<=0){say('bad','A stop must be above 0; clear the field to keep the current one');return}
+    body.stop_price=Number(stop.toFixed(2));
+  }
+  if(!Object.keys(body).length){say('','Nothing changed');return}
+  var warn=[];
+  if(body.target_price>0&&ltp!==null&&body.target_price<=ltp)warn.push('the target ₹'+body.target_price.toFixed(2)+' is at or below the current price ₹'+px(ltp));
+  if(body.stop_price&&ltp!==null&&body.stop_price>=ltp)warn.push('the stop ₹'+body.stop_price.toFixed(2)+' is at or above the current price ₹'+px(ltp));
+  if(warn.length&&!window.confirm('Heads up: '+warn.join(' and ')+'. The position will exit almost immediately. Save anyway?'))return;
+  msg.className='lmsg';msg.textContent='Saving…';
+  post(m.def.posUrl,body).then(function(r){c.peSig='';say('good',r.message||'Position updated');poll()}).catch(function(e){say('bad',e.message)});
+}
+
 /* ---------- open-position exit plan editor ---------- */
 function planHtml(m){
   var p=m.pos,plan=p.exit_plan||{},pending=(plan.ladder||[]).filter(function(l){return !l.done}),rows='';
@@ -498,14 +589,17 @@ function renderActions(c,m){
   var sig=[paused,!!m.pos,armed[id],m.mode,!!busy[id]].join('|');
   if(sig===c.actSig)return;c.actSig=sig;
   host.innerHTML=(m.pos?'<button class="btn danger'+(armed[id]?' armed':'')+'" data-a="exit" type="button">'+(armed[id]?'Confirm exit':'Exit position')+'</button>':'')+
+    (m.pos&&m.def.posUrl?'<button class="btn" data-a="editpos" type="button" title="Change this position\'s target or stop">Edit target / stop</button>':'')+
     (paused?'<button class="btn primary" data-a="start" type="button">Start</button>':'<button class="btn" data-a="pause" type="button" title="Stop new entries; an open position keeps its exits">Pause</button>')+
     '<button class="btn" data-a="chart" type="button">Chart</button>'+
-    (m.def.deployment?'<button class="btn" data-a="clone" data-mode="'+other+'" type="button">Run copy in '+other.toUpperCase()+'</button><a class="btn" href="/strategy">Edit</a>'
+    (m.def.deployment?'<button class="btn" data-a="clone" data-mode="'+other+'" type="button">Run copy in '+other.toUpperCase()+'</button>'+
+                      '<a class="btn" href="'+esc(m.def.settingsUrl)+'" title="Saved parameters for the next entry">Settings</a>'
                      :'<a class="btn" href="/">More controls</a>');
   host.querySelectorAll('button').forEach(function(b){b.disabled=!!busy[id]});
   host.onclick=function(e){
     var b=e.target.closest('button[data-a]');if(!b)return;var a=b.getAttribute('data-a');
     if(a==='chart'){selectChart(id,null);$('chartPane').scrollIntoView({behavior:'smooth',block:'nearest'});return}
+    if(a==='editpos'){var d=f(c,'posedit').querySelector('details');if(d){d.open=true;var t=d.querySelector('[data-k="target"]');if(t){t.focus();t.select()}}return}
     act(c.model,a,b,a==='clone'?{mode:b.getAttribute('data-mode')}:null);
   };
 }
@@ -534,7 +628,7 @@ function renderIdle(){
       '<span class="pill '+(m.mode==='live'?'live':'paper')+'">'+esc(m.mode.toUpperCase())+'</span>'+
       '<span class="grow"></span><span class="'+cls(m.net)+'"><b>'+esc(sgn(m.net))+'</b></span>'+
       '<button class="btn primary" type="button" data-a="start"'+(busy[id]?' disabled':'')+'>Start</button>'+
-      (m.def.deployment?'<a class="btn" href="/strategy">Edit</a>':'')+'</div>'}).join('');
+      (m.def.deployment?'<a class="btn" href="'+esc(m.def.settingsUrl)+'">Settings</a>':'')+'</div>'}).join('');
 }
 $('idle').addEventListener('click',function(e){
   var row=e.target.closest('.idlerow');if(!row)return;var m=byKey[row.getAttribute('data-key')];if(!m)return;

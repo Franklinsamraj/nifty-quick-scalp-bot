@@ -329,9 +329,26 @@ function load(){
     var d=res[0];status=res[1]||status;DATA.types=d.types;DATA.params=d.params;DATA.max=d.max_active;DATA.maxLive=d.max_live;DATA.deployments=d.deployments||[];
     if(d.max_live)$('liveCaps').textContent=d.max_live+' live · '+d.max_live_lots+' lots each';
     if(!$('types').children.length){renderTypes();syncMode()}
+    openFromHash();
     renderList();
+    focusHashTarget();
   }).catch(function(){});
 }
+/* /strategy#edit=<id> (the Dashboard's Settings button) opens that deployment's form. */
+var hashTarget=null;
+function openFromHash(){
+  var m=/^#edit=(.+)$/.exec(location.hash||'');if(!m)return;
+  var id=decodeURIComponent(m[1]);
+  if(!DATA.deployments.some(function(r){return r.strategy_id===id&&!r.retired}))return;
+  editOpen[id]=true;hashTarget=id;
+  try{history.replaceState(null,'',location.pathname+location.search)}catch(e){}
+}
+function focusHashTarget(){
+  if(!hashTarget)return;var id=hashTarget;hashTarget=null;
+  var art=Array.prototype.find.call(document.querySelectorAll('.dep'),function(a){return a.getAttribute('data-id')===id});
+  if(art)art.scrollIntoView({block:'start'});
+}
+window.addEventListener('hashchange',function(){openFromHash();renderList();focusHashTarget()});
 document.addEventListener('visibilitychange',function(){if(!document.hidden)load()});
 load();setInterval(function(){if(!document.hidden)load()},3000);
 window.__strategy={load:load,DATA:DATA};

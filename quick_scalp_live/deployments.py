@@ -463,6 +463,14 @@ class DeploymentManager:
             if command == "ladder":
                 return worker.configure_exit_ladder(payload.get("exit_ladder") or [],
                                                     payload.get("target_percent"))
+            if command == "position":
+                # Edit the open position only (target / stop); saved parameters are untouched.
+                if worker.position is None:
+                    return _fail(409, "No open position")
+                target, stop = payload.get("target_price"), payload.get("stop_price")
+                if target is None and stop is None:
+                    return _fail(422, "Send target_price and/or stop_price")
+                return worker.modify_position(target, stop)
             if command == "update":
                 return self._update(sid, worker, payload)
             if command in ("start", "resume"):
