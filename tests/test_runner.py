@@ -26,6 +26,34 @@ def test_market_event_batch_keeps_every_tick_and_order_in_order(monkeypatch):
     assert bot.events.empty()
 
 
+def test_subscription_pruning_keeps_premium_order_strikes(monkeypatch):
+    """N2 TRADE mode buys the ~Rs200 strike while signalling on ATM/ITM. Pruning used
+    to drop that strike 30 s after selection, so its quote went stale forever."""
+    from quick_scalp_live.models import Instrument
+    def inst(security_id):
+        return Instrument(security_id, 'NSE_FNO', 'OPTIDX', 'X' + security_id)
+    atm_call, atm_put, prem_call, prem_put, gone = (inst(s) for s in ('1', '2', '3', '4', '5'))
+    worker = SimpleNamespace(call=atm_call, put=atm_put, contracts={}, position=None,
+                             extra_market_instruments=lambda: [prem_call, prem_put], candles={}, _quotes={})
+    replaced, events = [], []
+    bot = object.__new__(TradingBot)
+    bot.prepared = True
+    bot._all_workers = lambda: (worker,)
+    bot.manual_positions = None
+    bot.live_broker = SimpleNamespace(_order_updates={})
+    bot._subscribed_instruments = {i.security_id: i for i in (atm_call, atm_put, prem_call, prem_put, gone)}
+    bot._unused_subscriptions = {'5': -100.0}            # unused for well over 30 s
+    bot.market_feed = SimpleNamespace(replace_instruments=lambda items: replaced.append(
+        sorted(i.security_id for i in items)))
+    bot.latest_prices, bot._completed_candle_cache = {}, {}
+    bot.rest = SimpleNamespace()
+    bot.store = SimpleNamespace(event=lambda *args, **kwargs: events.append(args))
+    monkeypatch.setattr('quick_scalp_live.runner.time_module.monotonic', lambda: 1000.0)
+    bot._prune_subscriptions()
+    assert replaced == [['1', '2', '3', '4']]             # only the stale extra was dropped
+    assert set(bot._subscribed_instruments) == {'1', '2', '3', '4'}
+
+
 def test_queue_overflow_requires_backfill_and_limits_error_writes(monkeypatch):
     bot = object.__new__(TradingBot)
     bot.events = queue.Queue(maxsize=1)

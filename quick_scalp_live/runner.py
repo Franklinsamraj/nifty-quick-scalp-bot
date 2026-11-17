@@ -2484,6 +2484,10 @@ class TradingBot:
                 keep(instrument)
             for instrument in getattr(worker, 'indices', {}).values():
                 keep(instrument)
+            # Contracts a worker watches besides call/put, e.g. N2's premium order strikes.
+            extra = getattr(worker, 'extra_market_instruments', None)
+            for instrument in (extra() if callable(extra) else ()):
+                keep(instrument)
             position = worker.position
             if position:
                 keep(self._subscribed_instruments.get(position.security_id))

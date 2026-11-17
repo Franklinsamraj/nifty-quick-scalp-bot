@@ -457,8 +457,6 @@ class ExistingStrategyWorker(TradeControls):
                 self.strategy.configure_leg(side, instrument, opening_option.high, history)
                 if history:
                     self.last_completed[instrument.security_id] = history[-1].timestamp
-                # The estimate is ready before the first post-09:16 tick can signal.
-                self._warm_entry_margin(side, opening_option.high, force=True)
 
             saved = self.store.load_day(now.date(), self.mode, strategy_id=self.strategy_id)
             trade_counts = saved.get("extra", {}).get("trade_counts", {})
@@ -631,8 +629,6 @@ class ExistingStrategyWorker(TradeControls):
             nifty_vwap = self.nifty_vwap.value
             signal = self.strategy.try_entry(side, tick.timestamp, tick.price, running_candle,
                                              nifty_spot=nifty_spot, nifty_vwap=nifty_vwap)
-            if signal is None:
-                self._warm_entry_margin(side, tick.price)
             if signal is not None:
                 signal_ns = time_module.perf_counter_ns()
                 can_enter, block_reason = check_can_enter(self.strategy_id, signal.side)
@@ -649,35 +645,6 @@ class ExistingStrategyWorker(TradeControls):
                                            if received_ns is not None else None),
                     "risk_check_ms": (risk_done_ns - signal_ns) / 1_000_000,
                 })
-
-    def _warm_entry_margin(self, side: Side, price: float, *, force: bool = False) -> None:
-        """Keep the broker margin estimate fresh while this leg can still trigger.
-
-        Without it the first live signal only starts the lookup and the BUY waits
-        for the next tick. Throttled, and a no-op unless the broker supports it.
-        """
-        if self.mode != 'live':
-            return
-        warm = getattr(self.broker, 'prewarm_entry_budget', None)
-        leg = self.strategy.legs.get(side)
-        if (warm is None or leg is None or leg.used or leg.trade_count >= 1
-                or leg.pending or side not in self.contracts):
-            return
-        trigger = float(leg.opening_high)
-        if not force and price < trigger * 0.97:
-            return  # far below the trigger; not worth a margin request
-        stamps = self.__dict__.setdefault('_margin_warm_at', {})
-        now = time_module.monotonic()
-        if not force and now - stamps.get(side, 0.0) < 4.0:
-            return
-        stamps[side] = now
-        lots = self.runtime_lots
-        if self.runtime_funds_percent:
-            try:
-                lots = self._funds_entry_lots(self.contracts[side], max(trigger, float(price)))
-            except ValueError:
-                return
-        warm(self.contracts[side], lots, max(trigger, float(price)), self.product_type)
 
     def _available_entry_funds(self) -> float:
         """Available funds from the broker's in-memory snapshot (no request on the tick path)."""
@@ -699,14 +666,11 @@ class ExistingStrategyWorker(TradeControls):
         raise ValueError("No funds source is available for funds-based sizing")
 
     def _funds_entry_lots(self, instrument: Instrument, price: float) -> int:
+        """Whole lots within the funds % at this premium. Quick Scalp deliberately
+        does not consult the broker margin calculator (see DhanLiveBroker.enter)."""
         from .nifty_st_worker import funds_lots
-        percent = self.runtime_funds_percent
-        available = self._available_entry_funds()
-        lots = funds_lots(available, percent, price, instrument.lot_size)
-        if self.mode == "live" and hasattr(self.broker, "affordable_lots"):
-            lots = self.broker.affordable_lots(instrument, lots, price, self.product_type,
-                                               available * percent / 100)
-        return int(lots)
+        return int(funds_lots(self._available_entry_funds(), self.runtime_funds_percent,
+                              price, instrument.lot_size))
 
     def _entry_correlation(self, side: Side, count: int = 1, attempt: int = 1) -> str:
         assert self.trading_date is not None

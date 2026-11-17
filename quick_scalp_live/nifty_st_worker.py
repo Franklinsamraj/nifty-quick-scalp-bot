@@ -174,6 +174,12 @@ class NiftyStWorker(IndexConsensusWorker):
         ids.update(inst.security_id for inst in self._trade_contracts.values())
         return ids
 
+    def extra_market_instruments(self):
+        """Premium order strikes (TRADE mode) must stay subscribed: without this the
+        runner's unused-subscription pruning dropped them ~30 s after selection, their
+        quotes went stale and every TRADE-mode entry was skipped."""
+        return list(self._trade_contracts.values())
+
     def check_dynamic_strike_switch(self, spot, now, rest, add):
         try:
             self._premium_maintain(now, rest, add)

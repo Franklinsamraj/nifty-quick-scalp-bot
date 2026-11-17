@@ -59,6 +59,12 @@ class ExecutionBroker(Protocol):
             correlation_id: str, product_type: str = "INTRADAY") -> Fill: ...
 
 
+def is_quick_scalp(strategy_id: str) -> bool:
+    """Quick Scalp ids: EXISTING, SENSEX_EXISTING and *_EXISTING deployments."""
+    strategy_id = str(strategy_id or "")
+    return strategy_id == "EXISTING" or strategy_id.endswith("_EXISTING")
+
+
 def round_to_tick(value: float, tick_size: float, direction: str = "nearest") -> float:
     import math
     scaled = value / tick_size
@@ -717,7 +723,12 @@ class DhanLiveBroker:
             order_type='LIMIT' if limit is not None else 'MARKET',
             price=limit if limit is not None else 0,
             product_type=product_type)
-        self._reserve_entry_budget(instrument, quantity, signal.trigger_price, product_type, correlation_id)
+        # Quick Scalp is a 09:16 speed entry and the account holder manages its funds:
+        # it skips the broker /margincalculator estimate and reservation, which can
+        # fail or lag at the open (17 Nov 2026: ~3.5 min of 400s delayed the entry).
+        # The premium-vs-balance check above still applies.
+        if not is_quick_scalp(strategy_id):
+            self._reserve_entry_budget(instrument, quantity, signal.trigger_price, product_type, correlation_id)
         try:
             submit_started = time_module.perf_counter_ns()
             entry_fill = self._place_and_wait(entry_payload)

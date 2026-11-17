@@ -37,6 +37,66 @@ def test_insufficient_or_unknown_funds_never_submit_buy(balance):
     assert rest.posts == []
 
 
+class FailingMarginBudget:
+    """Dhan /margincalculator answering 400, as at the 17 Nov 2026 open."""
+    def __init__(self):
+        self.estimates, self.settled = 0, []
+
+    def estimate(self, *args):
+        self.estimates += 1
+        raise ValueError('Broker margin estimate unavailable: Dhan POST /margincalculator returned 400')
+
+    def reserve(self, *args):
+        raise AssertionError('reserve needs an estimate first')
+
+    def settle(self, correlation):
+        self.settled.append(correlation)
+
+    def reject(self, correlation):
+        pass
+
+
+@pytest.mark.parametrize('strategy_id', ['EXISTING', 'SENSEX_EXISTING', 'NIFTY_QS3_EXISTING'])
+def test_quick_scalp_entry_is_not_blocked_by_the_margin_calculator(strategy_id):
+    rest = FakeRest()
+    broker = DhanLiveBroker(rest)
+    broker.execution_budget = budget = FailingMarginBudget()
+    instrument = Instrument('123', 'NSE_FNO', 'OPTIDX', 'CALL',
+                            23950, 'CALL', datetime.now(IST).date(), 65, 0.05)
+    signal = EntrySignal('CALL', datetime.now(IST), 118.5, 115)
+    position = broker.enter(instrument, signal, lots=2, correlation_id='QS-FAST',
+                            strategy_id=strategy_id, stop_price=0.0, with_protective_stop=False)
+    assert position.quantity == 130 and budget.estimates == 0
+    assert [p['transactionType'] for p in rest.posts] == ['BUY']
+
+
+def test_quick_scalp_still_refuses_a_buy_the_balance_cannot_cover():
+    rest = FakeRest()
+    rest.fund_limits = lambda: {'availabelBalance': 1000}
+    broker = DhanLiveBroker(rest)
+    broker.execution_budget = FailingMarginBudget()
+    instrument = Instrument('123', 'NSE_FNO', 'OPTIDX', 'CALL',
+                            23950, 'CALL', datetime.now(IST).date(), 65, 0.05)
+    with pytest.raises(RuntimeError, match='Insufficient funds'):
+        broker.enter(instrument, EntrySignal('CALL', datetime.now(IST), 118.5, 115), lots=1,
+                     correlation_id='QS-POOR', strategy_id='EXISTING', stop_price=0.0,
+                     with_protective_stop=False)
+    assert rest.posts == []
+
+
+def test_other_strategies_keep_the_margin_check():
+    rest = FakeRest()
+    broker = DhanLiveBroker(rest)
+    broker.execution_budget = budget = FailingMarginBudget()
+    instrument = Instrument('123', 'NSE_FNO', 'OPTIDX', 'CALL',
+                            23950, 'CALL', datetime.now(IST).date(), 65, 0.05)
+    with pytest.raises(PositionSyncPending, match='margin'):
+        broker.enter(instrument, EntrySignal('CALL', datetime.now(IST), 118.5, 115), lots=1,
+                     correlation_id='N2-ENTRY', strategy_id='NIFTY_INDEX_CONSENSUS',
+                     stop_price=110.0)
+    assert budget.estimates == 1 and rest.posts == []
+
+
 def test_entry_snapshot_is_fresh_and_fails_closed_when_stale():
     broker = DhanLiveBroker(FakeRest())
     broker._entry_snapshot = {

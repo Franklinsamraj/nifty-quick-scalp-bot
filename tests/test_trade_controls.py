@@ -271,38 +271,19 @@ def test_open_position_retrace_points_are_editable_and_trigger_s1_exit(tmp_path,
     assert worker.position is None
 
 
-def test_quick_scalp_keeps_margin_estimate_warm_only_near_the_trigger(tmp_path, monkeypatch):
+def test_quick_scalp_funds_sizing_never_asks_the_broker_margin_calculator(tmp_path, monkeypatch):
     worker = make_worker(ExistingStrategyWorker, tmp_path, monkeypatch)
-    calls = []
-    worker.broker.prewarm_entry_budget = lambda *args: calls.append(args)
     worker.mode = 'live'
-    clock = [1000.0]
-    monkeypatch.setattr('quick_scalp_live.workers.time_module.monotonic', lambda: clock[0])
-    trigger = worker.strategy.legs['CALL'].opening_high            # 99
-
-    worker._warm_entry_margin('CALL', trigger * 0.90)               # far below: no request
-    assert calls == []
-    worker._warm_entry_margin('CALL', trigger * 0.99)               # near: warms at the trigger
-    assert len(calls) == 1 and calls[0][2] == trigger
-    worker._warm_entry_margin('CALL', trigger * 0.99)               # throttled within 4 s
-    assert len(calls) == 1
-    clock[0] += 4.5
-    worker._warm_entry_margin('CALL', trigger + 5)                  # above: warms at current price
-    assert len(calls) == 2 and calls[1][2] == trigger + 5
-
-    worker.strategy.legs['CALL'].pending = True                     # signal in flight: leave it alone
-    clock[0] += 10
-    worker._warm_entry_margin('CALL', trigger + 5)
-    assert len(calls) == 2
-    worker.strategy.legs['CALL'].pending = False
-    worker.strategy.legs['CALL'].used = True                        # leg already traded today
-    worker._warm_entry_margin('CALL', trigger + 5)
-    assert len(calls) == 2
-
-    worker.strategy.legs['PUT'].used = False
-    worker.mode = 'paper'                                           # never in paper mode
-    worker._warm_entry_margin('PUT', 200, force=True)
-    assert len(calls) == 2
+    def no_margin(*args, **kwargs):
+        raise AssertionError('Quick Scalp must not use the margin calculator')
+    worker.broker.affordable_lots = no_margin
+    worker.broker.prewarm_entry_budget = no_margin
+    worker._available_entry_funds = lambda: 26000.0
+    worker.runtime_funds_percent = 100
+    instrument = next(iter(worker.contracts.values()))
+    # 26000 - 1% buffer - Rs 50 reserve, at premium 100 x lot 65 => 3 whole lots
+    assert worker._funds_entry_lots(instrument, 100.0) == 3
+    assert not hasattr(worker, '_warm_entry_margin')
 
 
 def build_quick_scalp(tmp_path, **overrides):
