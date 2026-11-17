@@ -200,8 +200,12 @@ def status():
                        "46002": dict(delta=-0.4412, iv=12.0, at=NOW.isoformat(), age_seconds=8),
                        "46003": dict(delta=0.6105, iv=11.5, at=NOW.isoformat(), age_seconds=8)},
         index_prices={"13": last("13"), "51": last("51")},
-        dhan_account=dict(available=61250.5, utilized=38749.5, withdrawable=58000.0, sod_limit=100000.0,
-                          collateral=0, overall_pnl=16343, error=None))
+        dhan_account=dict(available=36969.6, utilized=12878.0, withdrawable=34963.34, sod_limit=47842.64,
+                          collateral=0, overall_pnl=2642.25, broker_reported_pnl=2642.25, estimated_charges=637.1,
+                          approx_pnl_after_charges=2005.15, charges_source="ESTIMATED_DHAN_TRADE_BOOK",
+                          charges_captured_at=NOW.isoformat(), error=None),
+        pnl_by_mode={"live": dict(realized_pnl=12280.0, open_pnl=4063.0, total_pnl=16343.0),
+                     "paper": dict(realized_pnl=1896.0, open_pnl=-390.0, total_pnl=1506.0)})
 
 
 def control(action, payload):

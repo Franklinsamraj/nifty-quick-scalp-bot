@@ -31,7 +31,7 @@ main{padding-bottom:32px}
 .stat .k{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.6px}
 .stat .v{font-size:21px;font-weight:700;margin-top:1px;font-variant-numeric:tabular-nums}
 .stat.big{grid-column:span 2}.stat.big .v{font-size:28px}
-.funds{margin-top:-6px}.funds .stat{padding:8px 14px}.funds .stat .v{font-size:18px}
+.funds{margin-top:-6px;grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}.funds .stat{padding:8px 14px}.funds .stat .v{font-size:18px}
 .funds .note{color:var(--muted);font-size:11.5px;margin-top:2px}
 .usebar{height:5px;border-radius:5px;background:var(--soft);margin-top:6px;overflow:hidden}
 .usebar i{display:block;height:100%;background:var(--accent)}.usebar i.hi{background:var(--warn)}.usebar i.full{background:var(--down)}
@@ -297,24 +297,68 @@ function collect(status){
 }
 
 /* ---------- summary ---------- */
-// Real Dhan account funds (same in both views; the account is shared by live trading).
-function renderFunds(status){
+// Dhan account money, the same figures as Classic controls: P&L after charges, charges,
+// Dhan P&L (the bot's tracked live ledger), funds available and the margin the next live
+// entries would need. The account is real, so the row is the same in Live and Paper views.
+var CHARGE_SOURCES={DHAN_TRADE_HISTORY:'from Dhan statement',ESTIMATED_DHAN_TRADE_BOOK:'estimated from trade book',
+  PENDING_DHAN_TRADE_HISTORY:'waiting for Dhan statement',DHAN_TRADE_HISTORY_ERROR:'statement unavailable',NO_TRADES:'no trades today',NOT_CHECKED:'not checked yet'};
+function fundsLotEstimate(available,percent,premium,lotSize){
+  if(![available,percent,premium,lotSize].every(Number.isFinite)||premium<=0||lotSize<=0)return null;
+  return Math.max(0,Math.floor(Math.max(0,Math.max(0,available)*percent/100-50)/(premium*lotSize*1.01)));
+}
+// Classic's "margin needed for upcoming trade": premium x lot size x lots for each running,
+// flat, live strategy, per side (CALL and PUT are alternatives, not added together).
+function upcomingMargin(models,account){
+  var bySide={CALL:0,PUT:0},missing={CALL:0,PUT:0},included=0,avail=num(account.available),known=avail!==null&&!account.error;
+  models.forEach(function(m){
+    var s=m.s;
+    if(m.mode!=='live'||s.manual_paused!==false||s.enabled===false||m.pos||s.execution_pending)return;
+    included++;
+    var ps=s.premium_strikes,orders=ps&&ps.mode==='TRADE'?ps.trade_contracts||{}:null,legs=s.contracts||s.legs||{};
+    ['CALL','PUT'].forEach(function(side){
+      var leg=(orders&&orders[side])||legs[side]||{},ltp=num(leg.last_price!=null?leg.last_price:leg.ltp);
+      var lot=num((s.entry_lot_sizes||{})[side]!=null?s.entry_lot_sizes[side]:(leg.lot_size!=null?leg.lot_size:(legs[side]||{}).lot_size));
+      var percent=num(m.tc.funds_percent)||0,lots=percent?(known&&s.execution_broker!=='zerodha'?fundsLotEstimate(avail,percent,ltp,lot):null):num(m.tc.entry_lots);
+      if(ltp>0&&lot>0&&lots!==null&&lots>=0)bySide[side]+=ltp*lot*lots;else missing[side]++;
+    });
+  });
+  return {bySide:bySide,missing:missing,included:included,known:known,available:avail};
+}
+function renderFunds(status,models){
   var a=status.dhan_account||{},host=$('funds');
-  var avail=num(a.available),used=num(a.utilized),sod=num(a.sod_limit),wd=num(a.withdrawable),coll=num(a.collateral);
-  if(avail===null&&used===null){host.innerHTML='<div class="stat"><div class="k">Dhan account</div><div class="v dim">'+esc(a.error||'Funds not loaded yet')+'</div></div>';return}
-  var total=sod!==null&&sod>0?sod:(avail||0)+(used||0),pct=total>0&&used!==null?Math.min(100,Math.max(0,used/total*100)):null;
-  var money=function(v){var n=num(v);return n===null?'—':inr(n,0)};
-  var stale=a.error?'<div class="note neg">'+esc(a.error)+'</div>':'';
+  var money=function(v,d){var n=num(v);return n===null?'—':inr(n,d||0)};
+  var avail=num(a.available),used=num(a.utilized),wd=num(a.withdrawable);
+  var after=num(a.approx_pnl_after_charges),charges=num(a.estimated_charges),dhan=num(a.overall_pnl),broker=num(a.broker_reported_pnl);
+  var total=avail!==null&&used!==null?avail+used:null,pct=total>0&&used!==null?Math.min(100,Math.max(0,used/total*100)):null;
+  var when=a.charges_captured_at?hhmm(a.charges_captured_at):'';
+  var err=a.error?'<div class="note neg">'+esc(a.error)+'</div>':'';
+  var up=upcomingMargin(models,a),worst=Math.max(up.bySide.CALL,up.bySide.PUT),short=up.known&&worst>up.available;
+  var tile=function(k,v,c,note,title){return '<div class="stat"'+(title?' title="'+esc(title)+'"':'')+'><div class="k">'+k+'</div><div class="v '+(c||'')+'">'+v+'</div>'+(note||'')+'</div>'};
   host.innerHTML=
-    '<div class="stat"><div class="k">Dhan funds · start of day</div><div class="v">'+money(total)+'</div>'+(coll?'<div class="note">incl. collateral '+money(coll)+'</div>':'')+stale+'</div>'+
-    '<div class="stat"><div class="k">Margin used</div><div class="v">'+money(used)+(pct!==null?' <span class="dim" style="font-size:13px">'+pct.toFixed(0)+'%</span>':'')+'</div>'+
-      (pct!==null?'<div class="usebar"><i class="'+(pct>=90?'full':pct>=70?'hi':'')+'" style="width:'+pct.toFixed(1)+'%"></i></div>':'')+'</div>'+
-    '<div class="stat"><div class="k">Available margin</div><div class="v '+(avail!==null&&avail<=0?'neg':'')+'">'+money(avail)+'</div></div>'+
-    '<div class="stat"><div class="k">Withdrawable</div><div class="v">'+money(wd)+'</div></div>';
+    tile('P&amp;L after charges',after===null?'Pending':esc(sgn(after)),cls(after),
+         '<div class="note">Dhan P&amp;L '+esc(sgn(dhan))+' − charges '+(charges===null?'pending':esc(money(charges,2)))+'</div>'+err)+
+    tile('Charges',charges===null?'Pending':esc(money(charges,2)),'',
+         '<div class="note">'+esc(CHARGE_SOURCES[a.charges_source]||a.charges_source||'')+(when?' · '+esc(when):'')+'</div>',
+         'Estimated brokerage, STT, exchange, SEBI, stamp duty and GST for today, refreshed at most every 5 minutes')+
+    tile('Dhan P&amp;L',esc(sgn(dhan)),cls(dhan),
+         broker!==null&&dhan!==null&&Math.abs(broker-dhan)>=1?'<div class="note">broker reports '+esc(sgn(broker))+'</div>':'',
+         'Tracked live ledger: algo plus manual Dhan positions, before charges')+
+    tile('Funds available',esc(money(avail)),avail!==null&&avail<=0?'neg':'',
+         (pct!==null?'<div class="usebar"><i class="'+(pct>=90?'full':pct>=70?'hi':'')+'" style="width:'+pct.toFixed(1)+'%"></i></div>'+
+          '<div class="note">margin used '+esc(money(used))+' of '+esc(money(total))+' ('+pct.toFixed(0)+'%)'+(wd!==null?' · withdrawable '+esc(money(wd)):'')+'</div>':'')+err)+
+    tile('Margin for next entry',
+         '<span style="font-size:14px">CE '+(up.missing.CALL?'≥ ':'≈ ')+esc(money(up.bySide.CALL))+' · PE '+(up.missing.PUT?'≥ ':'≈ ')+esc(money(up.bySide.PUT))+'</span>',
+         short?'neg':'',
+         '<div class="note">'+up.included+' running live strateg'+(up.included===1?'y':'ies')+' awaiting entry · premium estimate, excludes charges'+
+           (up.known?(short?' · <b class="neg">short '+esc(money(worst-up.available))+'</b>':' · covered'):' · funds unknown')+'</div>',
+         'CE and PE premium totals for resumed live strategies that are flat. They are alternative directions, not amounts to add together.');
 }
 function renderSummary(models,status){
   var net=0,booked=0,floating=0,open=0,lots=0;
   models.forEach(function(m){net+=m.net;booked+=m.booked;floating+=m.floating;if(m.pos){open++;lots+=num(m.pos.lots)||0}});
+  // The ledger includes every trade of the mode (retired deployments, partial exits), like Classic.
+  var led=(status.pnl_by_mode||{})[view];
+  if(led&&num(led.total_pnl)!==null){net=num(led.total_pnl);booked=num(led.realized_pnl)||0;floating=num(led.open_pnl)||0}
   var running=models.filter(function(m){return m.group==='pos'||m.group==='wait'}).length;
   var items=[['big','Today · '+view.toUpperCase(),sgn(net),cls(net)],['','Booked',sgn(booked),cls(booked)],['','Floating',sgn(floating),cls(floating)],
     ['','Open positions',String(open)+(open?' · '+lots+' lots':''),''],['','Running',running+' / '+models.length,'']];
@@ -987,7 +1031,7 @@ function render(status){
   noneLine($('waiting'),wait.length?'':(idleModels.length?'Nothing is waiting for a signal — every '+view+' strategy is paused.':'No '+view+' strategies are running. <a href="/strategy">Deploy a strategy</a>.'));
   renderIdle();
   renderSummary(models,status);
-  renderFunds(status);
+  renderFunds(status,models);
   syncChartUi();
   refreshChart(false);
 }

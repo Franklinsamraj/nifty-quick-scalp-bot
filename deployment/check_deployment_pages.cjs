@@ -57,7 +57,9 @@ const until = async (page, fn, arg, timeout = 10000) => {
       assert(/Today · LIVE/.test(await page.textContent('#summary')));
       // the Dhan account's funds, margin used and available margin
       const funds = await page.textContent('#funds');
-      assert(/start of day₹1,00,000/.test(funds) && /Margin used₹38,750 39%/.test(funds) && /Available margin₹61,251/.test(funds), funds);
+      assert(/P&L after charges\+₹2,005/.test(funds) && /Charges₹637\.10estimated from trade book/.test(funds), funds);
+      assert(/Dhan P&L\+₹2,642/.test(funds) && /Funds available₹36,970/.test(funds), funds);
+      assert(/margin used ₹12,878 of ₹49,848 \(26%\)/.test(funds) && /Margin for next entryCE/.test(funds), funds);
       const live1 = page.locator('#positions .card').first();
       assert.equal(await page.locator('.lvl').count(), 4, 'ladder levels shown on live positions');
       assert(/✓ T1/.test(await live1.locator('.posbox').textContent()), 'fired ladder level is ticked');
