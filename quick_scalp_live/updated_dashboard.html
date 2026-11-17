@@ -31,6 +31,10 @@ main{padding-bottom:32px}
 .stat .k{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.6px}
 .stat .v{font-size:21px;font-weight:700;margin-top:1px;font-variant-numeric:tabular-nums}
 .stat.big{grid-column:span 2}.stat.big .v{font-size:28px}
+.funds{margin-top:-6px}.funds .stat{padding:8px 14px}.funds .stat .v{font-size:18px}
+.funds .note{color:var(--muted);font-size:11.5px;margin-top:2px}
+.usebar{height:5px;border-radius:5px;background:var(--soft);margin-top:6px;overflow:hidden}
+.usebar i{display:block;height:100%;background:var(--accent)}.usebar i.hi{background:var(--warn)}.usebar i.full{background:var(--down)}
 @media (max-width:520px){.stat.big{grid-column:span 1}}
 .pos{color:var(--up)}.neg{color:var(--down)}.dim{color:var(--muted)}
 /* ---------- page layout ---------- */
@@ -176,6 +180,7 @@ footer{margin:8px 0 28px;color:var(--muted);font-size:12px;display:flex;flex-wra
 <main>
   <div class="banner" id="banner" role="alert"></div>
   <section class="summary" id="summary" aria-label="Day summary"></section>
+  <section class="summary funds" id="funds" aria-label="Dhan account funds"></section>
   <div class="board">
     <section id="posSec" aria-labelledby="posTitle">
       <div class="sechead"><h2 id="posTitle">Open positions</h2><span class="count" id="posCount">0</span></div>
@@ -292,6 +297,21 @@ function collect(status){
 }
 
 /* ---------- summary ---------- */
+// Real Dhan account funds (same in both views; the account is shared by live trading).
+function renderFunds(status){
+  var a=status.dhan_account||{},host=$('funds');
+  var avail=num(a.available),used=num(a.utilized),sod=num(a.sod_limit),wd=num(a.withdrawable),coll=num(a.collateral);
+  if(avail===null&&used===null){host.innerHTML='<div class="stat"><div class="k">Dhan account</div><div class="v dim">'+esc(a.error||'Funds not loaded yet')+'</div></div>';return}
+  var total=sod!==null&&sod>0?sod:(avail||0)+(used||0),pct=total>0&&used!==null?Math.min(100,Math.max(0,used/total*100)):null;
+  var money=function(v){var n=num(v);return n===null?'—':inr(n,0)};
+  var stale=a.error?'<div class="note neg">'+esc(a.error)+'</div>':'';
+  host.innerHTML=
+    '<div class="stat"><div class="k">Dhan funds · start of day</div><div class="v">'+money(total)+'</div>'+(coll?'<div class="note">incl. collateral '+money(coll)+'</div>':'')+stale+'</div>'+
+    '<div class="stat"><div class="k">Margin used</div><div class="v">'+money(used)+(pct!==null?' <span class="dim" style="font-size:13px">'+pct.toFixed(0)+'%</span>':'')+'</div>'+
+      (pct!==null?'<div class="usebar"><i class="'+(pct>=90?'full':pct>=70?'hi':'')+'" style="width:'+pct.toFixed(1)+'%"></i></div>':'')+'</div>'+
+    '<div class="stat"><div class="k">Available margin</div><div class="v '+(avail!==null&&avail<=0?'neg':'')+'">'+money(avail)+'</div></div>'+
+    '<div class="stat"><div class="k">Withdrawable</div><div class="v">'+money(wd)+'</div></div>';
+}
 function renderSummary(models,status){
   var net=0,booked=0,floating=0,open=0,lots=0;
   models.forEach(function(m){net+=m.net;booked+=m.booked;floating+=m.floating;if(m.pos){open++;lots+=num(m.pos.lots)||0}});
@@ -958,24 +978,32 @@ function render(status){
   var pos=models.filter(function(m){return m.group==='pos'}),wait=models.filter(function(m){return m.group==='wait'});
   idleModels=models.filter(function(m){return m.group==='idle'});
   pickDefault(pos,wait,idleModels);
-  var keep={};
-  [[pos,$('positions')],[wait,$('waiting')]].forEach(function(pair){pair[0].forEach(function(m){keep[m.def.key]=1;updateCard(m);
-    var el=cards[m.def.key].el;pair[1].appendChild(el)})});   // appendChild keeps order and moves a card between sections
+  var keep={};pos.concat(wait).forEach(function(m){keep[m.def.key]=1});
   Object.keys(cards).forEach(function(k){if(!keep[k]){cards[k].el.remove();delete cards[k]}});
+  [[pos,$('positions')],[wait,$('waiting')]].forEach(function(pair){pair[0].forEach(function(m,i){updateCard(m);
+    placeAt(pair[1],cards[m.def.key].el,i)})});
   $('posCount').textContent=pos.length;$('waitCount').textContent=wait.length;
   noneLine($('positions'),pos.length?'':'No open '+view+' positions.');
   noneLine($('waiting'),wait.length?'':(idleModels.length?'Nothing is waiting for a signal — every '+view+' strategy is paused.':'No '+view+' strategies are running. <a href="/strategy">Deploy a strategy</a>.'));
   renderIdle();
   renderSummary(models,status);
+  renderFunds(status);
   syncChartUi();
   refreshChart(false);
+}
+// Move a card only when it is not already in its slot. Re-inserting a node that is in
+// place still detaches it, which drops focus from any input inside it, so editing a
+// field used to break on every 2-second refresh.
+function placeAt(host,el,index){
+  var at=host.children[index]||null;
+  if(at!==el)host.insertBefore(el,at);
 }
 function noneLine(host,html){
   var el=host.querySelector(':scope > .none');
   if(!html){if(el)el.remove();return}
   if(!el){el=document.createElement('div');el.className='none'}
   if(el.innerHTML!==html)el.innerHTML=html;
-  host.appendChild(el);
+  if(host.lastElementChild!==el)host.appendChild(el);
 }
 function banner(text){var b=$('banner');b.textContent=text||'';b.className='banner'+(text?' on':'')}
 function poll(){

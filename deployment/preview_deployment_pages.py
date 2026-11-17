@@ -199,7 +199,9 @@ def status():
         option_greeks={"46001": dict(delta=0.5321, iv=11.2, at=NOW.isoformat(), age_seconds=8),
                        "46002": dict(delta=-0.4412, iv=12.0, at=NOW.isoformat(), age_seconds=8),
                        "46003": dict(delta=0.6105, iv=11.5, at=NOW.isoformat(), age_seconds=8)},
-        index_prices={"13": last("13"), "51": last("51")})
+        index_prices={"13": last("13"), "51": last("51")},
+        dhan_account=dict(available=61250.5, utilized=38749.5, withdrawable=58000.0, sod_limit=100000.0,
+                          collateral=0, overall_pnl=16343, error=None))
 
 
 def control(action, payload):

@@ -55,6 +55,9 @@ const until = async (page, fn, arg, timeout = 10000) => {
       assert.deepEqual(await page.$$eval('#waiting .card h3', els => els.map(e => e.textContent)), ['Nifty Quick Scalp']);
       assert.equal(await page.locator('.empty, #empty').count(), 0, 'no placeholder card');
       assert(/Today · LIVE/.test(await page.textContent('#summary')));
+      // the Dhan account's funds, margin used and available margin
+      const funds = await page.textContent('#funds');
+      assert(/start of day₹1,00,000/.test(funds) && /Margin used₹38,750 39%/.test(funds) && /Available margin₹61,251/.test(funds), funds);
       const live1 = page.locator('#positions .card').first();
       assert.equal(await page.locator('.lvl').count(), 4, 'ladder levels shown on live positions');
       assert(/✓ T1/.test(await live1.locator('.posbox').textContent()), 'fired ladder level is ticked');
@@ -70,6 +73,12 @@ const until = async (page, fn, arg, timeout = 10000) => {
       // the open position's target is edited in place and only changed fields are sent
       await live1.locator('[data-a=editpos]').click();
       assert(await live1.locator('details.posedit').evaluate(d => d.open), 'position editor opens');
+      // typing slowly across several 2 s refreshes keeps focus and every keystroke
+      const target = live1.locator('details.posedit [data-k=target]');
+      await target.click(); await target.fill('');
+      for (const digit of '222') { await page.keyboard.type(digit); await page.waitForTimeout(2300); }
+      assert.equal(await target.inputValue(), '222', 'slow typing survives the status refresh');
+      assert(await target.evaluate(e => e === document.activeElement), 'target field keeps focus across refreshes');
       await live1.locator('details.posedit [data-k=target]').fill('140');
       assert(/\+19\.00 pts/.test(await live1.locator('[data-hint=target]').textContent()), 'target hint shows points from entry');
       const posted = page.waitForRequest(r => r.url().endsWith('/api/deployments/NIFTY_N25_INDEX_CONSENSUS/position'));
