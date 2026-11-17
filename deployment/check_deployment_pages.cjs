@@ -40,8 +40,15 @@ const until = async (page, fn, arg, timeout = 10000) => {
       // Live is the default view: only live strategies and live deployments.
       // Open positions come first, then strategies awaiting a signal; paused ones get no card.
       assert.equal(await page.textContent('#viewSwitch .on'), 'Live');
-      await until(page, () => document.querySelectorAll('.card').length === 3);
-      await until(page, () => document.querySelectorAll('#chart canvas').length >= 1, null, 15000);
+      await until(page, () => document.querySelectorAll('#positions .card, #waiting .card').length === 3);
+      // three card-sized charts: index, CE and PE of the selected strategy
+      await until(page, () => ['INDEX', 'CALL', 'PUT'].every(side => document.querySelector(`.chartcard[data-pane="${side}"] canvas`)), null, 15000);
+      const widths = await page.$$eval('#charts .chartcard, #positions .card', els => els.map(e => Math.round(e.getBoundingClientRect().width)));
+      assert(Math.max(...widths) - Math.min(...widths) <= 2, `${label}: charts are card-sized ${widths}`);
+      // N2 is charted with its own Supertrend (21,1), shown as a line plus a value badge
+      await until(page, () => /ST\(21,1\) [\d.]+ [▲▼]/.test(document.querySelector('.chartcard[data-pane="INDEX"] [data-f=st]')?.textContent || ''), null, 10000);
+      assert(requests.some(u => u.includes('st_period=21') && u.includes('st_mult=1')), 'Supertrend requested with the candles');
+      assert(/PE · 22500 PE · held/.test(await page.textContent('.chartcard[data-pane="PUT"] h3')), 'PE chart shows the held strike');
       assert.equal(await page.evaluate(() => typeof window.LightweightCharts), 'object', 'vendored chart library loaded');
       assert.deepEqual(await page.$$eval('#positions .card h3', els => els.map(e => e.textContent)),
                        ['N2 live · ladder T1/T2', 'N2 live · fixed 10 pts']);
@@ -52,6 +59,8 @@ const until = async (page, fn, arg, timeout = 10000) => {
       assert.equal(await page.locator('.lvl').count(), 4, 'ladder levels shown on live positions');
       assert(/✓ T1/.test(await live1.locator('.posbox').textContent()), 'fired ladder level is ticked');
       assert(/Combined order/.test(await live1.locator('.posbox').textContent()));
+      // option delta from the bot's option-chain refresh is shown on the monitored strikes
+      assert(/Δ0\.53/.test(await live1.locator('.mon').textContent()), 'CE chip shows its delta');
       assert.equal(await live1.locator('details.exitplan:not(.posedit)').count(), 1, 'open position has an exit-plan editor');
       assert.equal(await live1.locator('details.posedit').count(), 1, 'open position has a target/stop editor');
       assert.equal(await live1.locator('[data-a=clone]').textContent(), 'Run copy in PAPER');
@@ -87,18 +96,22 @@ const until = async (page, fn, arg, timeout = 10000) => {
       // exit is two-step: the first click only arms it
       await live1.locator('[data-a=exit]').click();
       assert.equal(await live1.locator('[data-a=exit]').textContent(), 'Confirm exit');
-      // the quick chart follows the first open position by default
+      // the charts follow the first open position by default
       assert.equal(await page.inputValue('#chartPick'), 'NIFTY_N25_INDEX_CONSENSUS');
 
-      // clicking a card charts it; view + timeframe switching refetches the right series
+      // clicking a card charts it; the timeframe applies to all three charts
       const waiting = page.locator('#waiting .card').first();
       await waiting.locator('.pnl').click();
       assert.equal(await page.inputValue('#chartPick'), 'EXISTING');
       const before = requests.length;
-      await page.click('#chartView [data-v="index"]');
       await page.click('#chartTf [data-t="3"]');
-      await page.waitForTimeout(600);
-      assert(requests.slice(before).some(u => u.includes('security_id=13') && u.includes('tf=3')), 'index 3m candles requested');
+      await page.waitForTimeout(800);
+      for (const sid of ['13', '46001', '46002'])
+        assert(requests.slice(before).some(u => u.includes('security_id=' + sid + '&') && u.includes('tf=3')), `3m candles requested for ${sid}`);
+      assert(requests.slice(before).some(u => u.includes('st_period=10') && u.includes('st_mult=1')), 'Quick Scalp charts use its ST(10,1)');
+      await page.selectOption('#chartSt', 'off');
+      await until(page, () => document.querySelector('.chartcard[data-pane="INDEX"] [data-f=st]').hidden);
+      await page.selectOption('#chartSt', 'auto');
       assert((await page.locator('#chartTf [data-t="3"]').getAttribute('class')) === 'on');
       await page.click('#chartTf [data-t="1"]');
       await waiting.locator('details.trades summary').click();
@@ -106,7 +119,7 @@ const until = async (page, fn, arg, timeout = 10000) => {
 
       // Paper view
       await page.click('#viewSwitch [data-view="paper"]');
-      await until(page, () => document.querySelectorAll('.card').length === 3);
+      await until(page, () => document.querySelectorAll('#positions .card, #waiting .card').length === 3);
       assert.deepEqual(await page.$$eval('#positions .card h3', els => els.map(e => e.textContent)), ['Nifty Supertrend (N2)']);
       assert.deepEqual(await page.$$eval('#waiting .card h3', els => els.map(e => e.textContent)),
                        ['Nifty scalp · 2 lots', 'Sensex slow chart']);
@@ -117,9 +130,16 @@ const until = async (page, fn, arg, timeout = 10000) => {
       assert(/NIFTY-22500-PE/.test(await paperPos.locator('.posbox').textContent()));
       // booked + floating: N2 booked 715, floating (118-121)*130 = -390  => +325
       assert(/\+₹325/.test(await paperPos.locator('.pnl .main').textContent()), 'net P&L = booked + floating');
+      // the open position compares delta and index level with the values recorded at entry
+      assert(/Δ -0\.44 \(entry -0\.48\)/.test(await paperPos.locator('.posbox').textContent()), 'delta now vs entry');
+      assert(/pts in favour/.test(await paperPos.locator('.posbox').textContent()), 'index points in favour');
+      await paperPos.locator('details.trades summary').click();
+      assert(/Opt pts/.test(await paperPos.locator('details.trades thead').textContent()), 'trades table has option points');
+      assert(/\+11\.00/.test(await paperPos.locator('details.trades tbody').textContent()), 'closed trade shows option points captured');
       // the pending (202) chart explains itself instead of looking broken
       await page.locator('#waiting .card').nth(1).locator('.pnl').click();
-      await until(page, () => /Loading (candles|chart)/.test(document.getElementById('chart').textContent));
+      await until(page, () => /Loading (candles|chart)/.test(document.querySelector('.chartcard[data-pane="CALL"]').textContent));
+      await until(page, () => /No PE contract yet/.test(document.querySelector('.chartcard[data-pane="PUT"]').textContent));
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${label}: horizontal scroll`);
       // the Dashboard's Settings link opens that deployment's parameter form
       await page.goto(`${BASE}/strategy#edit=NIFTY_N25_INDEX_CONSENSUS`);

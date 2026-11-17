@@ -38,16 +38,10 @@ main{padding-bottom:32px}
 .sechead h2{margin:0;font-size:13px;text-transform:uppercase;letter-spacing:.7px;color:var(--muted)}
 .sechead .count{font-size:12px;font-weight:700;color:var(--text);background:var(--soft);border:1px solid var(--border);border-radius:999px;padding:0 8px}
 .none{background:var(--panel);border:1px dashed var(--border);border-radius:12px;padding:10px 14px;color:var(--muted);font-size:13px}
-/* Narrow: positions, chart, awaiting, paused. Wide: cards on the left, sticky chart on the right. */
-.board{display:grid;gap:18px;grid-template-columns:minmax(0,1fr);grid-template-areas:"pos" "chart" "wait" "idle"}
-#posSec{grid-area:pos}#waitSec{grid-area:wait}#idleSec{grid-area:idle}.chartpane{grid-area:chart}
-@media (min-width:1200px){
-  .board{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-areas:"pos chart" "wait chart" "idle chart";grid-template-rows:auto auto 1fr;align-items:start}
-  .chartpane{position:sticky;top:12px}
-}
-@media (min-width:1800px){.board{grid-template-columns:minmax(0,1.15fr) minmax(0,1fr)}}
-.posgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,400px),1fr));gap:14px}
-.waitgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,380px),1fr));gap:12px}
+/* One full-width flow: open positions, the three charts, awaiting, paused.
+   Every grid uses the same column size, so a chart is exactly one card wide. */
+.board{display:flex;flex-direction:column;gap:18px}
+.posgrid,.waitgrid,.chartgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,400px),1fr));gap:14px;align-items:start}
 .idlelist{display:flex;flex-direction:column;gap:6px}
 .idlerow{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;background:var(--panel);border:1px solid var(--border);border-left:4px solid var(--accent);border-radius:10px;padding:7px 10px;font-size:13px;cursor:pointer}
 .idlerow.nifty{border-left-color:var(--nifty)}.idlerow.sensex{border-left-color:var(--sensex)}.idlerow.dep{border-left-color:var(--dep)}
@@ -146,16 +140,20 @@ details.posedit .pe-sec>b{font-size:12.5px}
 .pe-grid label,.pe-unit{display:grid;gap:3px;font-size:12px;color:var(--muted);font-weight:600}
 .pe-unit{display:flex;gap:8px;align-items:center}.pe-unit select{width:auto}
 .pe-grid small{font-weight:500;min-height:1em}
-/* ---------- quick chart ---------- */
-.chartpane{background:var(--panel);border:1px solid var(--border);border-radius:16px;box-shadow:var(--shadow);overflow:hidden;min-width:0}
-.cphead{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between;padding:10px 14px 6px}
-.cphead h2{margin:0;font-size:13px;text-transform:uppercase;letter-spacing:.7px;color:var(--muted)}
-.cphead select{border:1px solid var(--border);background:var(--soft);color:var(--text);border-radius:9px;padding:5px 8px;font:inherit;font-size:13px;font-weight:600;max-width:100%;min-width:0}
-.cptools{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
-.cpsub{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;padding:0 14px 6px;font-size:12px;color:var(--muted)}
-.cpsub .chip{font-size:11.5px;padding:3px 8px}
-.chart{height:340px;margin:0 8px 8px;position:relative}
-@media (min-width:1200px){.chart{height:max(380px,calc(100vh - 150px))}}
+/* ---------- charts: index, CE and PE for the selected strategy ---------- */
+.charthead{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin:0 0 8px}
+.charthead h2{margin:0;font-size:13px;text-transform:uppercase;letter-spacing:.7px;color:var(--muted)}
+.charthead select{border:1px solid var(--border);background:var(--panel);color:var(--text);border-radius:9px;padding:5px 8px;font:inherit;font-size:13px;font-weight:600;max-width:100%;min-width:0}
+.charthead label{display:inline-flex;gap:6px;align-items:center;font-size:12px;color:var(--muted);font-weight:600}
+.chartcard{cursor:default}
+.cch{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;justify-content:space-between;padding:10px 14px 2px}
+.cch h3{margin:0;font-size:14px}.cch .ltp{font-weight:700;font-variant-numeric:tabular-nums}
+.stbadge{display:inline-flex;gap:6px;align-items:center;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;border-radius:8px;padding:2px 8px;border:1px solid var(--border);background:var(--soft);color:var(--muted)}
+.stbadge.up{color:var(--up);border-color:color-mix(in srgb,var(--up) 45%,var(--border))}
+.stbadge.down{color:var(--down);border-color:color-mix(in srgb,var(--down) 45%,var(--border))}
+.cchips{display:flex;flex-wrap:wrap;gap:6px;padding:4px 14px 0;min-height:6px}
+.cchips .chip{font-size:11.5px;padding:3px 8px}
+.chart{height:320px;margin:6px 8px 8px;position:relative}
 .chart .msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:12px;text-align:center;padding:12px;pointer-events:none}
 footer{margin:8px 0 28px;color:var(--muted);font-size:12px;display:flex;flex-wrap:wrap;gap:6px 16px;justify-content:space-between}
 </style>
@@ -183,6 +181,22 @@ footer{margin:8px 0 28px;color:var(--muted);font-size:12px;display:flex;flex-wra
       <div class="sechead"><h2 id="posTitle">Open positions</h2><span class="count" id="posCount">0</span></div>
       <div class="posgrid" id="positions"></div>
     </section>
+    <section id="chartPane" aria-labelledby="chartTitle">
+      <div class="charthead">
+        <h2 id="chartTitle">Charts</h2>
+        <select id="chartPick" aria-label="Strategy shown on the charts"></select>
+        <div class="seg" id="chartTf"><button type="button" data-t="1">1m</button><button type="button" data-t="3">3m</button><button type="button" data-t="5">5m</button></div>
+        <label>Supertrend <select id="chartSt" aria-label="Supertrend shown on the charts">
+          <option value="auto">Strategy's own</option><option value="21,1">ST (21,1)</option><option value="10,1">ST (10,1)</option><option value="10,2">ST (10,2)</option><option value="off">Off</option>
+        </select></label>
+        <span class="viewnote" id="chartSub"></span>
+      </div>
+      <div class="chartgrid" id="charts">
+        <article class="card chartcard" data-pane="INDEX"><div class="bar"></div><div class="cch"><h3 data-f="title">Index</h3><span class="ltp" data-f="ltp"></span><span class="stbadge" data-f="st"></span></div><div class="cchips" data-f="chips"></div><div class="chart" data-f="chart"><div class="msg" data-f="msg">Pick a strategy to chart</div></div></article>
+        <article class="card chartcard" data-pane="CALL"><div class="bar"></div><div class="cch"><h3 data-f="title">CE</h3><span class="ltp" data-f="ltp"></span><span class="stbadge" data-f="st"></span></div><div class="cchips" data-f="chips"></div><div class="chart" data-f="chart"><div class="msg" data-f="msg">Pick a strategy to chart</div></div></article>
+        <article class="card chartcard" data-pane="PUT"><div class="bar"></div><div class="cch"><h3 data-f="title">PE</h3><span class="ltp" data-f="ltp"></span><span class="stbadge" data-f="st"></span></div><div class="cchips" data-f="chips"></div><div class="chart" data-f="chart"><div class="msg" data-f="msg">Pick a strategy to chart</div></div></article>
+      </div>
+    </section>
     <section id="waitSec" aria-labelledby="waitTitle">
       <div class="sechead"><h2 id="waitTitle">Awaiting entry signal</h2><span class="count" id="waitCount">0</span></div>
       <div class="waitgrid" id="waiting"></div>
@@ -191,22 +205,10 @@ footer{margin:8px 0 28px;color:var(--muted);font-size:12px;display:flex;flex-wra
       <div class="sechead"><h2 id="idleTitle">Paused</h2><span class="count" id="idleCount">0</span><span class="viewnote">Not taking entries. Start one to deploy it.</span></div>
       <div class="idlelist" id="idle"></div>
     </section>
-    <section class="chartpane" id="chartPane" aria-labelledby="chartTitle">
-      <div class="cphead">
-        <h2 id="chartTitle">Quick chart</h2>
-        <select id="chartPick" aria-label="Strategy shown on the chart"></select>
-        <div class="cptools">
-          <div class="seg" id="chartView"><button type="button" data-v="option">Option</button><button type="button" data-v="index">Index</button></div>
-          <div class="seg" id="chartTf"><button type="button" data-t="1">1m</button><button type="button" data-t="3">3m</button><button type="button" data-t="5">5m</button></div>
-        </div>
-      </div>
-      <div class="cpsub" id="chartSub"></div>
-      <div class="chart" id="chart"><div class="msg" id="chartMsg">Pick a strategy to chart</div></div>
-    </section>
   </div>
 </main>
 <footer>
-  <span>Only strategies in a position or waiting for a signal get a card; paused ones are listed under Paused. Click a card to chart it. Charts are from the bot's own feed.</span>
+  <span>Only strategies in a position or waiting for a signal get a card; paused ones are listed under Paused. Click a card to chart its index, CE and PE. Charts and Supertrend values come from the bot's own feed and indicator.</span>
   <span>Charts by <a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">TradingView Lightweight Charts™</a></span>
 </footer>
 <script src="/assets/lightweight-charts.js"></script>
@@ -230,16 +232,24 @@ BASE[2].trailUrl='/strategies/index-consensus/position-trailing';
 var cards={}, byKey={}, lastStatus=null, failures=0, polling=false, armed={}, busy={};
 var view='live';
 try{var savedView=localStorage.getItem('dash-view');if(savedView==='live'||savedView==='paper')view=savedView}catch(e){}
-var CH={key:null,user:false,tf:1,view:'option',optSec:null,chart:null,series:null,secId:null,len:0,firstTime:0,lines:[],markerSig:'',loading:false,again:false,pendingAt:0,pickSig:'',subSig:''};
+var CH={key:null,user:false,tf:1,st:'auto',pickSig:''};   // chart selection shared by the three panes
 try{var savedTf=Number(localStorage.getItem('dash-chart-tf'));if(savedTf===1||savedTf===3||savedTf===5)CH.tf=savedTf}catch(e){}
+try{var savedSt=localStorage.getItem('dash-chart-st');if(['auto','21,1','10,1','10,2','off'].indexOf(savedSt)>=0)CH.st=savedSt}catch(e){}
 function $(id){return document.getElementById(id)}
 function esc(v){return String(v==null?'':v).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
-function num(v){var n=Number(v);return Number.isFinite(n)?n:null}
+// null / "" are "not recorded", not 0 (Number(null) is 0).
+function num(v){if(v===null||v===undefined||v==='')return null;var n=Number(v);return Number.isFinite(n)?n:null}
 function inr(v,d){var n=num(v);if(n===null)return '—';return (n<0?'-':'')+'₹'+Math.abs(n).toLocaleString('en-IN',{minimumFractionDigits:d||0,maximumFractionDigits:d||0})}
 function sgn(v,d){var n=num(v);if(n===null)return '—';return (n>0?'+':'')+inr(n,d)}
 function cls(v){var n=num(v);return n===null||n===0?'':(n>0?'pos':'neg')}
 function hhmm(iso){if(!iso)return '—';var d=new Date(iso);return isNaN(d)?'—':d.toLocaleTimeString('en-GB',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit'})}
 function px(v){var n=num(v);return n===null?'—':n.toFixed(2)}
+function greek(sec){var g=lastStatus&&lastStatus.option_greeks&&lastStatus.option_greeks[String(sec)];return g&&num(g.delta)!==null?num(g.delta):null}
+function deltaTxt(d){return d===null||d===undefined?'':'Δ'+Number(d).toFixed(2)}
+function indexNow(m){var v=lastStatus&&lastStatus.index_prices&&lastStatus.index_prices[m.def.indexId];return num(v)}
+// Index points in the trade's favour: up for a CE, down for a PE.
+function favour(side,from,to){if(from===null||to===null)return null;return String(side).toUpperCase()==='PUT'?from-to:to-from}
+function sp(v){var n=num(v);return n===null?'—':(n>0?'+':'')+n.toFixed(2)}
 function shortSym(v){return String(v||'').replace(/^(NIFTY|SENSEX)-/,'').replace(/-/g,' ')}
 
 /* ---------- theme (shares the main dashboard's preference) ---------- */
@@ -306,7 +316,7 @@ function cardHtml(){
   '<div data-f="posedit"></div>'+
   '<div data-f="plan"></div>'+
   '<div class="acts" data-f="acts"></div>'+
-  '<details class="trades"><summary data-f="tsum">Today\'s trades</summary><div class="tw"><table><thead><tr><th>Time</th><th>Side</th><th>Contract</th><th class="r">Qty</th><th class="r">In</th><th class="r">Out</th><th class="r">P&amp;L</th><th>Mode</th></tr></thead><tbody data-f="rows"></tbody></table></div></details>';
+  '<details class="trades"><summary data-f="tsum">Today\'s trades</summary><div class="tw"><table><thead><tr><th>Time</th><th>Side</th><th>Contract</th><th class="r">Qty</th><th class="r">In</th><th class="r">Out</th><th class="r" title="Option points: exit − entry">Opt pts</th><th class="r" title="Index points in the trade\'s favour">Idx pts</th><th class="r" title="Delta at entry → exit">Δ in→out</th><th class="r">P&amp;L</th><th>Mode</th></tr></thead><tbody data-f="rows"></tbody></table></div></details>';
 }
 function f(card,name){return card.el.querySelector('[data-f="'+name+'"]')}
 function ensureCard(m){
@@ -350,7 +360,7 @@ function monitored(m){
 function chipsHtml(m,activeSec){
   var held=m.pos&&m.pos.security_id?String(m.pos.security_id):null;
   return monitored(m).map(function(it){
-    return '<button type="button" class="chip'+(activeSec&&activeSec===it.sec?' on':'')+(held&&held===it.sec?' held':'')+'" data-sec="'+esc(it.sec||'')+'" title="Show this strike on the quick chart"><span class="side">'+esc(it.label)+'</span><b>'+esc(shortSym(it.symbol)||it.strike)+'</b><span>'+(it.ltp!=null?'₹'+px(it.ltp):'—')+'</span></button>'}).join('');
+    return '<button type="button" class="chip'+(activeSec&&activeSec.indexOf(it.sec)>=0?' on':'')+(held&&held===it.sec?' held':'')+'" data-sec="'+esc(it.sec||'')+'" title="Show this strike on the charts"><span class="side">'+esc(it.label)+'</span><b>'+esc(shortSym(it.symbol)||it.strike)+'</b><span>'+(it.ltp!=null?'₹'+px(it.ltp):'—')+'</span>'+(greek(it.sec)!==null?'<span class="dim">'+deltaTxt(greek(it.sec))+'</span>':'')+'</button>'}).join('');
 }
 function premiumNote(m){
   var ps=m.s.premium_strikes;if(!(ps&&ps.mode))return '';
@@ -358,9 +368,9 @@ function premiumNote(m){
 }
 function renderMonitor(c,m){
   var host=f(c,'mon'),items=monitored(m);
-  var active=CH.key===m.def.key&&CH.view==='option'?chartSecurity():null,note=premiumNote(m);
+  var active=chartedSecs(m),note=premiumNote(m);
   if(!items.length){var e='<span class="lbl">Monitoring</span><span class="dim">strikes appear once the strategy prepares</span>';if(c.monSig!==e){c.monSig=e;host.innerHTML=e}return}
-  var sig=JSON.stringify(items)+'|'+active+'|'+note+'|'+(m.pos&&m.pos.security_id);if(sig===c.monSig)return;c.monSig=sig;
+  var sig=JSON.stringify(items)+'|'+active+'|'+note+'|'+(m.pos&&m.pos.security_id)+'|'+items.map(function(it){return greek(it.sec)}).join(',');if(sig===c.monSig)return;c.monSig=sig;
   host.innerHTML='<span class="lbl">Monitoring</span>'+chipsHtml(m,active)+(note?'<span class="dim">'+note+'</span>':'');
   host.onclick=function(e){var b=e.target.closest('button[data-sec]');if(!b||!b.getAttribute('data-sec'))return;selectChart(c.key,b.getAttribute('data-sec'))};
 }
@@ -421,7 +431,15 @@ function renderPosition(c,m){
    '<div class="kv"><div><span>Entry</span><b>'+px(entry)+'</b></div><div><span>LTP</span><b>'+px(ltp)+'</b></div><div><span>Stop</span><b>'+(sl?px(sl):'—')+'</b></div><div><span>Target</span><b>'+(tg?px(tg):'—')+'</b></div></div>'+
    '<div class="row dim" style="margin-top:6px"><span>Qty <b>'+esc(qty)+'</b>'+(p.lots?' · '+esc(p.lots)+' lots':'')+'</span>'+(p.entry_time||openTradeTime(m)?'<span>Since <b>'+esc(hhmm(p.entry_time||openTradeTime(m)))+'</b></span>':'')+'</div>'+
    ((sl||tg)?'<div class="meter"><span style="left:'+pct+'%"></span></div><div class="meter-l"><span>'+(sl?'Stop '+px(sl):'')+'</span><span>'+(tg?'Target '+px(tg):'')+'</span></div>':'')+
-   ladderChips(p)+trailNote(p);
+   positionAnalysis(m,p)+ladderChips(p)+trailNote(p);
+}
+function positionAnalysis(m,p){
+  var t=m.trades.filter(function(x){return x.trade_id===p.trade_id})[0]||{},bits=[];
+  var dNow=greek(p.security_id),dIn=num(t.entry_delta);
+  if(dNow!==null||dIn!==null)bits.push('Δ '+(dNow!==null?dNow.toFixed(2):'—')+(dIn!==null?' (entry '+dIn.toFixed(2)+')':''));
+  var iIn=num(t.entry_index_price),iNow=indexNow(m),moved=favour(p.side,iIn,iNow);
+  if(iNow!==null)bits.push(m.def.indexName+' '+iNow.toFixed(2)+(iIn!==null?' (entry '+iIn.toFixed(2)+', <b class="'+cls(moved)+'">'+sp(moved)+' pts in favour</b>)':''));
+  return bits.length?'<div class="row dim" style="margin-top:6px"><span>'+bits.join(' · ')+'</span></div>':'';
 }
 function openTradeTime(m){var t=m.trades.filter(function(x){return x.status!=='CLOSED'&&m.pos&&x.trade_id===m.pos.trade_id})[0];return t?t.entry_time:null}
 function ladderChips(p){
@@ -692,14 +710,20 @@ function renderActions(c,m){
   };
 }
 function showNote(text){var n=$('viewNote');n.textContent=text||'';clearTimeout(showNote.t);showNote.t=setTimeout(function(){syncView()},6000)}
+function tradeAnalysisCells(t,open){
+  var opt=open?null:num(t.exit_price)-num(t.entry_price),idx=favour(t.side,num(t.entry_index_price),num(t.exit_index_price));
+  var din=num(t.entry_delta),dout=num(t.exit_delta);
+  return '<td class="r '+cls(opt)+'">'+(opt===null||isNaN(opt)?'—':sp(opt))+'</td><td class="r '+cls(idx)+'">'+sp(idx)+'</td>'+
+    '<td class="r">'+(din===null?'—':din.toFixed(2))+(open?'':' → '+(dout===null?'—':dout.toFixed(2)))+'</td>';
+}
 function renderTrades(c,m){
-  var sig=JSON.stringify(m.trades.map(function(t){return [t.trade_id,t.status,t.exit_price,t.profit_loss,t.remaining_quantity]}));
+  var sig=JSON.stringify(m.trades.map(function(t){return [t.trade_id,t.status,t.exit_price,t.profit_loss,t.remaining_quantity,t.entry_index_price,t.exit_index_price,t.entry_delta,t.exit_delta]}));
   f(c,'tsum').textContent='Today\'s trades ('+m.trades.length+')';
   if(sig===c.tradeSig)return;c.tradeSig=sig;
   f(c,'rows').innerHTML=m.trades.length?m.trades.map(function(t){
     var open=t.status!=='CLOSED';
-    return '<tr><td>'+hhmm(t.entry_time)+(open?'':' → '+hhmm(t.exit_time))+'</td><td>'+esc(t.side)+'</td><td>'+esc(String(t.symbol||'').replace(/^NIFTY-|^SENSEX-/,''))+'</td><td class="r">'+esc(t.quantity)+'</td><td class="r">'+px(t.entry_price)+'</td><td class="r">'+(open?'open':px(t.exit_price))+'</td><td class="r '+cls(t.profit_loss)+'">'+(open?'—':esc(sgn(t.profit_loss)))+'</td><td>'+esc(t.execution_mode||'')+'</td></tr>'}).join(''):
-    '<tr><td colspan="8" class="dim">No trades today</td></tr>';
+    return '<tr><td>'+hhmm(t.entry_time)+(open?'':' → '+hhmm(t.exit_time))+'</td><td>'+esc(t.side)+'</td><td>'+esc(String(t.symbol||'').replace(/^NIFTY-|^SENSEX-/,''))+'</td><td class="r">'+esc(t.quantity)+'</td><td class="r">'+px(t.entry_price)+'</td><td class="r">'+(open?'open':px(t.exit_price))+'</td>'+tradeAnalysisCells(t,open)+'<td class="r '+cls(t.profit_loss)+'">'+(open?'—':esc(sgn(t.profit_loss)))+'</td><td>'+esc(t.execution_mode||'')+'</td></tr>'}).join(''):
+    '<tr><td colspan="11" class="dim">No trades today</td></tr>';
 }
 
 /* ---------- paused strip ---------- */
@@ -725,41 +749,93 @@ $('idle').addEventListener('click',function(e){
   if(!e.target.closest('a'))selectChart(m.def.key,null);
 });
 
-/* ---------- quick chart (one shared chart) ---------- */
+/* ---------- charts: index, CE and PE of the selected strategy ---------- */
 function css(name){return getComputedStyle(document.documentElement).getPropertyValue(name).trim()||'#888'}
 function chartOptions(){return {layout:{background:{type:'solid',color:'transparent'},textColor:css('--muted'),fontSize:11},
   grid:{vertLines:{color:'rgba(128,140,170,.12)'},horzLines:{color:'rgba(128,140,170,.12)'}},
   rightPriceScale:{borderColor:css('--border')},timeScale:{borderColor:css('--border'),timeVisible:true,secondsVisible:false},
   crosshair:{mode:0},handleScale:{axisPressedMouseMove:true},autoSize:true}}
 function seriesOptions(){return {upColor:css('--up'),downColor:css('--down'),wickUpColor:css('--up'),wickDownColor:css('--down'),borderVisible:false}}
-function restyleChart(){if(CH.chart){CH.chart.applyOptions(chartOptions());CH.series.applyOptions(seriesOptions())}}
-function ensureChart(){
-  if(CH.chart||!window.LightweightCharts)return !!CH.chart;
-  CH.chart=LightweightCharts.createChart($('chart'),chartOptions());
-  CH.series=CH.chart.addCandlestickSeries(seriesOptions());
+function stLineOptions(color){return {color:color,lineWidth:2,priceLineVisible:false,lastValueVisible:false,crosshairMarkerVisible:false}}
+var PANES={};
+['INDEX','CALL','PUT'].forEach(function(side){
+  var el=document.querySelector('.chartcard[data-pane="'+side+'"]');
+  PANES[side]={side:side,el:el,chart:null,candles:null,stLine:null,stLabel:null,lines:[],secId:null,len:0,firstTime:0,
+               markerSig:'',loading:false,again:false,pendingAt:0,choice:null,chipSig:''};
+  el.querySelector('[data-f="chips"]').addEventListener('click',function(e){
+    var b=e.target.closest('button[data-sec]');if(!b||!b.getAttribute('data-sec'))return;
+    PANES[side].choice=b.getAttribute('data-sec');PANES[side].secId=null;
+    syncChartUi();refreshMonitors();refreshPane(PANES[side],true);
+  });
+});
+function eachPane(fn){Object.keys(PANES).forEach(function(k){fn(PANES[k])})}
+function pf(p,name){return p.el.querySelector('[data-f="'+name+'"]')}
+function restyleChart(){
+  if(!window.PANES_READY)return;
+  eachPane(function(p){if(!p.chart)return;p.chart.applyOptions(chartOptions());p.candles.applyOptions(seriesOptions());
+    p.markerSig='';p.stSig=''});
+}
+function ensurePane(p){
+  if(p.chart||!window.LightweightCharts)return !!p.chart;
+  p.chart=LightweightCharts.createChart(pf(p,'chart'),chartOptions());
+  p.candles=p.chart.addCandlestickSeries(seriesOptions());
   return true;
 }
+function chartModel(){return CH.key?byKey[CH.key]||null:null}
+function sideItems(m,side){return monitored(m).filter(function(it){return it.side===side&&it.sec})}
+function heldSec(m,side){return m.pos&&String(m.pos.side||'').toUpperCase()===side&&m.pos.security_id?String(m.pos.security_id):null}
+function paneSecurity(p){
+  var m=chartModel();if(!m)return null;
+  if(p.side==='INDEX')return m.def.indexId;
+  var items=sideItems(m,p.side),held=heldSec(m,p.side);
+  if(p.choice&&(p.choice===held||items.some(function(it){return it.sec===p.choice})))return p.choice;
+  if(held)return held;
+  var mon=items.filter(function(it){return it.role==='monitor'})[0]||items[0];
+  return mon?mon.sec:null;
+}
+function chartedSecs(m){return m&&CH.key===m.def.key?[paneSecurity(PANES.CALL),paneSecurity(PANES.PUT)]:[]}
+// Strategy's own Supertrend: N2 trades on ST(21,1); Quick Scalp trails on ST(10,1), or (10,2) when chosen.
+function stParams(m){
+  var v=CH.st;if(v==='off')return null;
+  if(v!=='auto'){var a=v.split(',');return [Number(a[0]),Number(a[1])]}
+  if(!m)return null;
+  if(isN2(m))return [21,1];
+  var mode=(m.pos&&m.pos.exit_plan&&m.pos.exit_plan.trailing_mode)||(m.tc&&m.tc.trailing_mode)||'';
+  return mode==='SUPERTREND_10_2_1M'?[10,2]:[10,1];
+}
 function selectChart(key,sec){
-  if(!byKey[key])return;
-  var keyChanged=CH.key!==key;
+  var m=byKey[key];if(!m)return;
+  if(CH.key!==key)eachPane(function(p){p.choice=null;p.secId=null});
   CH.user=true;CH.key=key;
-  if(sec){CH.optSec=sec;CH.view='option'}else if(keyChanged){CH.optSec=null;CH.view='option'}
-  CH.secId=null;
+  if(sec){
+    var side=sideItems(m,'CALL').some(function(it){return it.sec===sec})||heldSec(m,'CALL')===sec?'CALL':
+             sideItems(m,'PUT').some(function(it){return it.sec===sec})||heldSec(m,'PUT')===sec?'PUT':null;
+    if(side){PANES[side].choice=sec;PANES[side].secId=null}
+  }
   syncChartUi();refreshMonitors();renderIdle();refreshChart(true);
 }
-function chartModel(){return CH.key?byKey[CH.key]||null:null}
-function chartSecurity(){var m=chartModel();if(!m)return null;if(CH.view==='index')return m.def.indexId;
-  if(CH.optSec&&(monitored(m).some(function(it){return it.sec===CH.optSec})||(m.pos&&String(m.pos.security_id)===CH.optSec)))return CH.optSec;
-  return m.option||null}
 function pickDefault(pos,wait,idle){
   if(CH.key&&byKey[CH.key]&&CH.user)return;
-  var first=(pos[0]||wait[0]||idle[0]||null);
-  var key=first?first.def.key:null;
-  if(key!==CH.key){CH.key=key;CH.optSec=null;CH.secId=null;CH.user=false;CH.view='option'}
+  var first=(pos[0]||wait[0]||idle[0]||null),key=first?first.def.key:null;
+  if(key!==CH.key){CH.key=key;CH.user=false;eachPane(function(p){p.choice=null;p.secId=null})}
+}
+function paneTitle(p,m,sec){
+  if(!m)return p.side==='INDEX'?'Index':p.side==='CALL'?'CE':'PE';
+  if(p.side==='INDEX')return m.def.indexName+' index';
+  var items=sideItems(m,p.side),it=items.filter(function(x){return x.sec===sec})[0],held=!!sec&&heldSec(m,p.side)===sec;
+  var sym=it?shortSym(it.symbol)||it.strike:(held?shortSym(m.pos.symbol):'');
+  return (p.side==='CALL'?'CE':'PE')+(sym?' · '+sym:'')+(held?' · held':it&&it.role==='order'?' · order strike':'');
+}
+function paneChips(p,m,sec){
+  if(!m||p.side==='INDEX')return '';
+  var items=sideItems(m,p.side).slice(),held=heldSec(m,p.side);
+  if(held&&!items.some(function(it){return it.sec===held}))items.push({side:p.side,label:(p.side==='CALL'?'CE':'PE')+' held',symbol:m.pos.symbol,sec:held,ltp:num(m.pos.last_price)});
+  if(items.length<2)return '';
+  return items.map(function(it){return '<button type="button" class="chip'+(it.sec===sec?' on':'')+(held===it.sec?' held':'')+'" data-sec="'+esc(it.sec)+'"><span class="side">'+esc(it.label)+'</span><b>'+esc(shortSym(it.symbol)||it.strike)+'</b></button>'}).join('');
 }
 function syncChartUi(){
-  Array.prototype.forEach.call($('chartView').children,function(b){b.className=b.getAttribute('data-v')===CH.view?'on':''});
   Array.prototype.forEach.call($('chartTf').children,function(b){b.className=Number(b.getAttribute('data-t'))===CH.tf?'on':''});
+  $('chartSt').value=CH.st;
   var groups=[['pos','Open positions'],['wait','Awaiting signal'],['idle','Paused']],list=Object.keys(byKey).map(function(k){return byKey[k]});
   var sig=CH.key+'|'+list.map(function(m){return m.def.key+':'+m.group+':'+m.def.title}).join(',');
   var pick=$('chartPick');
@@ -769,75 +845,104 @@ function syncChartUi(){
       :'<option value="">Nothing to chart in '+view.toUpperCase()+'</option>';
     pick.disabled=!list.length;
   }
-  var m=chartModel(),sub=$('chartSub');
-  if(!m){if(CH.subSig!=='none'){CH.subSig='none';sub.innerHTML=''}}
-  else{
-    var active=CH.view==='option'?chartSecurity():null;
-    var s2=m.def.key+'|'+CH.view+'|'+active+'|'+JSON.stringify(monitored(m))+'|'+(m.pos&&m.pos.security_id);
-    if(s2!==CH.subSig){CH.subSig=s2;
-      var label=CH.view==='index'?m.def.indexName+' index':'';
-      sub.innerHTML='<span>'+esc(m.def.kind+' · '+m.def.indexName)+(m.pos?' · <b class="'+cls(m.floating)+'">in trade '+esc(sgn(m.floating))+'</b>':'')+'</span>'+
-        (CH.view==='index'?'<span>'+esc(label)+'</span>':chipsHtml(m,active));
-    }
-  }
+  var m=chartModel(),st=stParams(m);
+  $('chartSub').innerHTML=m?esc(m.def.kind+' · '+m.def.indexName)+(m.pos?' · <b class="'+cls(m.floating)+'">in trade '+esc(sgn(m.floating))+'</b>':'')+
+    (st?' · ST('+st[0]+','+st[1]+') on every chart':''):'';
+  eachPane(function(p){
+    var sec=paneSecurity(p);
+    p.el.className='card chartcard '+(m?m.def.tone:'');
+    pf(p,'title').textContent=paneTitle(p,m,sec);
+    var chips=paneChips(p,m,sec);if(chips!==p.chipSig){p.chipSig=chips;pf(p,'chips').innerHTML=chips}
+  });
   Object.keys(cards).forEach(function(k){cards[k].el.classList.toggle('sel',k===CH.key)});
   document.querySelectorAll('.idlerow').forEach(function(r){r.classList.toggle('sel',r.getAttribute('data-key')===CH.key)});
 }
 $('chartPick').addEventListener('change',function(e){if(e.target.value)selectChart(e.target.value,null)});
-$('chartView').addEventListener('click',function(e){var v=e.target.getAttribute('data-v');if(v&&v!==CH.view){CH.view=v;CH.secId=null;syncChartUi();refreshMonitors();refreshChart(true)}});
-$('chartTf').addEventListener('click',function(e){var t=Number(e.target.getAttribute('data-t'));if(t&&t!==CH.tf){CH.tf=t;CH.secId=null;try{localStorage.setItem('dash-chart-tf',String(t))}catch(x){}syncChartUi();refreshChart(true)}});
-$('chartSub').addEventListener('click',function(e){var b=e.target.closest('button[data-sec]');if(b&&b.getAttribute('data-sec')&&CH.key)selectChart(CH.key,b.getAttribute('data-sec'))});
+$('chartTf').addEventListener('click',function(e){var t=Number(e.target.getAttribute('data-t'));if(t&&t!==CH.tf){CH.tf=t;eachPane(function(p){p.secId=null});
+  try{localStorage.setItem('dash-chart-tf',String(t))}catch(x){}syncChartUi();refreshChart(true)}});
+$('chartSt').addEventListener('change',function(e){CH.st=e.target.value;eachPane(function(p){p.secId=null});
+  try{localStorage.setItem('dash-chart-st',CH.st)}catch(x){}syncChartUi();refreshChart(true)});
 function refreshMonitors(){Object.keys(cards).forEach(function(k){var c=cards[k];c.monSig='';if(c.model)renderMonitor(c,c.model)})}
-function setMsg(text){var el=$('chartMsg');el.textContent=text||'';el.style.display=text?'flex':'none'}
-function refreshChart(force){
+function paneMsg(p,text){var el=pf(p,'msg');el.textContent=text||'';el.style.display=text?'flex':'none'}
+function paneClear(p){
+  if(p.candles){try{p.candles.setData([]);p.candles.setMarkers([])}catch(e){}dropStLine(p);
+    p.lines.forEach(function(l){try{p.candles.removePriceLine(l)}catch(e){}});p.lines=[];
+    if(p.stLabel){try{p.candles.removePriceLine(p.stLabel)}catch(e){}p.stLabel=null}}
+  p.secId=null;p.len=0;p.markerSig='';pf(p,'ltp').textContent='';var b=pf(p,'st');b.textContent='';b.className='stbadge';b.hidden=true;
+}
+function refreshChart(force){eachPane(function(p){refreshPane(p,force)})}
+function paneWant(p){var st=stParams(chartModel());return paneSecurity(p)+'|'+CH.tf+'|'+(st?st.join(','):'')}
+function refreshPane(p,force){
   if(document.hidden)return;
-  if(CH.loading){if(force)CH.again=true;return}   // a newer choice must not be dropped by an in-flight fetch
+  if(p.loading){if(force)p.again=true;return}   // a newer choice must not be dropped by an in-flight fetch
   var m=chartModel();
-  if(!m){setMsg('Nothing running in '+view.toUpperCase()+' — deploy or start a strategy to chart it');clearSeries();return}
-  var sec=chartSecurity();
-  if(!sec){setMsg(CH.view==='option'?'No option contract yet — showing after the strategy prepares':'');clearSeries();return}
-  if(!window.LightweightCharts){setMsg('Chart library failed to load');return}
-  if(Date.now()<CH.pendingAt&&!force)return;
-  CH.loading=true;
-  var want=sec+'|'+CH.tf;
-  fetch('/api/candles?security_id='+encodeURIComponent(sec)+'&tf='+CH.tf,{cache:'no-store'}).then(function(r){
-    if(r.status===202){CH.pendingAt=Date.now()+4000;setMsg('Loading candles…');clearSeries();return null}
-    if(!r.ok){setMsg(r.status===404?'Chart not available until the instrument is subscribed':'Chart unavailable ('+r.status+')');clearSeries();return null}
+  if(!m){paneMsg(p,'Nothing running in '+view.toUpperCase()+' — start a strategy to chart it');paneClear(p);return}
+  var sec=paneSecurity(p);
+  if(!sec){paneMsg(p,'No '+(p.side==='CALL'?'CE':'PE')+' contract yet — showing after the strategy prepares');paneClear(p);return}
+  if(!window.LightweightCharts){paneMsg(p,'Chart library failed to load');return}
+  if(Date.now()<p.pendingAt&&!force)return;
+  var st=stParams(m),want=paneWant(p);
+  p.loading=true;
+  fetch('/api/candles?security_id='+encodeURIComponent(sec)+'&tf='+CH.tf+(st?'&st_period='+st[0]+'&st_mult='+st[1]:''),{cache:'no-store'}).then(function(r){
+    if(r.status===202){p.pendingAt=Date.now()+4000;paneMsg(p,'Loading candles…');paneClear(p);return null}
+    if(!r.ok){paneMsg(p,r.status===404?'Chart not available until the instrument is subscribed':'Chart unavailable ('+r.status+')');paneClear(p);return null}
     return r.json();
   }).then(function(data){
-    if(!data||want!==(chartSecurity()+'|'+CH.tf))return;   // the selection moved on while loading
-    if(!ensureChart())return;
+    if(!data||want!==paneWant(p))return;   // the selection moved on while loading
+    if(!ensurePane(p))return;
     var rows=data.candles||[];
-    if(!rows.length){setMsg('No candles yet today');clearSeries();return}
-    setMsg('');
-    var changedSeries=CH.secId!==want;
-    if(changedSeries||rows.length<CH.len||rows[0].time!==CH.firstTime){CH.series.setData(rows);CH.chart.timeScale().fitContent();CH.markerSig=''}
-    else{for(var i=Math.max(0,CH.len-1);i<rows.length;i++)CH.series.update(rows[i])}
-    CH.secId=want;CH.len=rows.length;CH.firstTime=rows[0].time;
-    decorate(sec,data.tf);
-  }).catch(function(){setMsg('Chart unavailable')}).then(function(){CH.loading=false;if(CH.again){CH.again=false;refreshChart(true)}});
+    if(!rows.length){paneMsg(p,'No candles yet today');paneClear(p);return}
+    paneMsg(p,'');
+    if(p.secId!==want||rows.length<p.len||rows[0].time!==p.firstTime){dropStLine(p);p.candles.setData(rows);p.chart.timeScale().fitContent();p.markerSig=''}
+    else{for(var i=Math.max(0,p.len-1);i<rows.length;i++)p.candles.update(rows[i])}
+    p.secId=want;p.len=rows.length;p.firstTime=rows[0].time;
+    var paneDelta=p.side==='INDEX'?null:greek(sec);
+    pf(p,'ltp').textContent=px(rows[rows.length-1].close)+(paneDelta!==null?'  '+deltaTxt(paneDelta):'');
+    drawSupertrend(p,data,st);
+    decoratePane(p,sec,data.tf);
+  }).catch(function(){paneMsg(p,'Chart unavailable')}).then(function(){p.loading=false;if(p.again){p.again=false;refreshPane(p,true)}});
 }
-function clearSeries(){if(CH.series){try{CH.series.setData([]);CH.series.setMarkers([])}catch(e){}CH.lines.forEach(function(l){try{CH.series.removePriceLine(l)}catch(e){}});CH.lines=[]}CH.secId=null;CH.len=0;CH.markerSig=''}
+function drawSupertrend(p,data,st){
+  var badge=pf(p,'st'),line=data.supertrend||[],info=data.st||{};
+  if(p.stLabel){try{p.candles.removePriceLine(p.stLabel)}catch(e){}p.stLabel=null}
+  if(!st){dropStLine(p);badge.hidden=true;return}
+  if(!p.stLine)p.stLine=p.chart.addLineSeries(stLineOptions(css('--muted')));
+  // One line, coloured per bar by trend (no whitespace points: v4 mis-renders those after a reset).
+  var upC=css('--up'),downC=css('--down');
+  p.stLine.setData(line.map(function(pt){return {time:pt.time,value:pt.value,color:pt.trend==='UP'?upC:downC}}));
+  badge.hidden=false;
+  var label='ST('+st[0]+','+st[1]+')';
+  if(data.st_pending||info.value==null){badge.className='stbadge';badge.textContent=label+(data.st_pending?' warming up…':' not enough bars yet');return}
+  var up=info.trend==='UP',color=up?css('--up'):css('--down');
+  badge.className='stbadge '+(up?'up':'down');
+  badge.textContent=label+' '+px(info.value)+(up?' ▲':' ▼')+(info.closed_value!=null&&info.closed_value!==info.value?' · closed '+px(info.closed_value):'');
+  badge.title='Supertrend on the forming candle; "closed" is the last completed candle, which the exits use';
+  try{p.stLabel=p.candles.createPriceLine({price:info.value,color:color,lineWidth:1,lineStyle:2,lineVisible:false,axisLabelVisible:true,title:'ST'})}catch(e){}
+}
+// The ST line is rebuilt with each new series: reusing an emptied line series after a
+// timeframe change trips a lightweight-charts v4 render error ("Value is null").
+function dropStLine(p){if(p.stLine&&p.chart){try{p.chart.removeSeries(p.stLine)}catch(e){}}p.stLine=null}
 function bucket(iso,tf){var t=Math.floor(new Date(iso).getTime()/1000)+19800;return t-(t%(tf*60))}
-function decorate(sec,tf){
+function decoratePane(p,sec,tf){
   var m=chartModel();if(!m)return;
   var tradeSig=JSON.stringify(m.trades.map(function(t){return [t.trade_id,t.status,t.exit_time]}));
-  var sig=m.def.key+'|'+sec+'|'+tf+'|'+tradeSig+'|'+(m.pos?[m.pos.hard_stop_price,m.pos.target_price,m.pos.entry_price].join(','):'');
-  if(sig===CH.markerSig)return;CH.markerSig=sig;
+  var sig=m.def.key+'|'+sec+'|'+tf+'|'+tradeSig+'|'+(m.pos?[m.pos.hard_stop_price,m.pos.target_price,m.pos.entry_price,m.pos.security_id].join(','):'');
+  if(sig===p.markerSig)return;p.markerSig=sig;
   var marks=[];
   m.trades.filter(function(t){return String(t.security_id)===sec}).forEach(function(t){
     if(t.entry_time)marks.push({time:bucket(t.entry_time,tf),position:'belowBar',color:css('--accent'),shape:'arrowUp',text:'In '+px(t.entry_price)});
     if(t.exit_time&&t.status==='CLOSED'){var w=(num(t.profit_loss)||0)>=0;marks.push({time:bucket(t.exit_time,tf),position:'aboveBar',color:w?css('--up'):css('--down'),shape:'arrowDown',text:'Out '+px(t.exit_price)+' ('+sgn(t.profit_loss)+')'})}
   });
   marks.sort(function(a,b){return a.time-b.time});
-  try{CH.series.setMarkers(marks)}catch(e){}
-  CH.lines.forEach(function(l){try{CH.series.removePriceLine(l)}catch(e){}});CH.lines=[];
-  var p=m.pos;
-  if(p&&String(p.security_id)===sec){
-    [['Entry',p.entry_price,css('--accent'),2],['Stop',p.hard_stop_price,css('--down'),0],['Target',p.target_price,css('--up'),0]].forEach(function(x){
-      var v=num(x[1]);if(v){try{CH.lines.push(CH.series.createPriceLine({price:v,color:x[2],lineWidth:1,lineStyle:x[3],axisLabelVisible:true,title:x[0]}))}catch(e){}}});
+  try{p.candles.setMarkers(marks)}catch(e){}
+  p.lines.forEach(function(l){try{p.candles.removePriceLine(l)}catch(e){}});p.lines=[];
+  var pos=m.pos;
+  if(pos&&String(pos.security_id)===sec){
+    [['Entry',pos.entry_price,css('--accent'),2],['Stop',pos.hard_stop_price,css('--down'),0],['Target',pos.target_price,css('--up'),0]].forEach(function(x){
+      var v=num(x[1]);if(v){try{p.lines.push(p.candles.createPriceLine({price:v,color:x[2],lineWidth:1,lineStyle:x[3],axisLabelVisible:true,title:x[0]}))}catch(e){}}});
   }
 }
+window.PANES_READY=true;
 
 /* ---------- polling ---------- */
 function syncView(){
@@ -845,7 +950,7 @@ function syncView(){
   $('viewNote').textContent=view==='live'?'Real orders · broker positions':'Simulated fills on live market data';
 }
 $('viewSwitch').addEventListener('click',function(e){var v=e.target.getAttribute('data-view');if(!v||v===view)return;view=v;try{localStorage.setItem('dash-view',v)}catch(x){}
-  CH.key=null;CH.user=false;CH.optSec=null;CH.secId=null;syncView();if(lastStatus)render(lastStatus)});
+  CH.key=null;CH.user=false;eachPane(function(p){p.choice=null;p.secId=null});syncView();if(lastStatus)render(lastStatus)});
 syncView();
 function render(status){
   var models=collect(status).filter(function(m){return m.mode===view&&m.group!=='off'});
@@ -883,7 +988,7 @@ applyTheme(getTheme());
 document.addEventListener('visibilitychange',function(){if(!document.hidden)poll()});
 poll();setInterval(poll,2000);
 setInterval(function(){refreshChart(false)},5000);
-window.__updated={render:render,collect:collect,cards:cards,chart:CH};
+window.__updated={render:render,collect:collect,cards:cards,chart:CH,panes:PANES};
 })();
 </script>
 <script src="/assets/nav.js"></script>

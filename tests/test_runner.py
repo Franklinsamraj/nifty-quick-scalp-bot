@@ -54,6 +54,46 @@ def test_subscription_pruning_keeps_premium_order_strikes(monkeypatch):
     assert set(bot._subscribed_instruments) == {'1', '2', '3', '4'}
 
 
+def test_option_deltas_come_from_the_chain_for_subscribed_contracts(monkeypatch):
+    from datetime import date as day
+    from quick_scalp_live.models import Instrument
+    expiry = day(2026, 11, 17)
+    ce = Instrument('45396', 'NSE_FNO', 'OPTIDX', 'CE', 25250, 'CALL', expiry, 65)
+    pe = Instrument('45405', 'NSE_FNO', 'OPTIDX', 'PE', 25400, 'PUT', expiry, 65)
+    chains = []
+
+    class Rest:
+        def fresh_option_chain(self, exp, index_id, segment):
+            chains.append((exp, index_id, segment))
+            return {'25250.000000': {'ce': {'security_id': 45396, 'greeks': {'delta': 0.5321}, 'implied_volatility': 11.2}},
+                    '25400.000000': {'pe': {'security_id': 45405, 'greeks': {'delta': -0.4012}}},
+                    '25500.000000': {'ce': {'security_id': 99999, 'greeks': {'delta': 0.2}}}}
+
+    class Now:                                     # runs the lookup inline
+        def submit(self, fn):
+            from concurrent.futures import Future
+            future = Future(); future.set_result(fn()); return future
+
+    clock = [1000.0]
+    monkeypatch.setattr('quick_scalp_live.runner.time_module.monotonic', lambda: clock[0])
+    bot = object.__new__(TradingBot)
+    bot.credentials_ready, bot.operational_halted, bot.rest = True, False, Rest()
+    bot._greeks_executor, bot._option_greeks, bot._greeks_future, bot._greeks_checked = Now(), {}, None, 0.0
+    bot._subscribed_instruments = {i.security_id: i for i in (ce, pe)}
+    bot.settings = SimpleNamespace(nifty_security_id='13', sensex_security_id='51')
+    bot.latest_prices = {'13': 25323.1, '51': 83000.0}
+    bot._refresh_option_greeks()           # starts the lookup
+    bot._refresh_option_greeks()           # harvests it (and is throttled for 30 s)
+    assert chains == [(expiry, '13', 'IDX_I')]
+    snapshot = bot._greeks_snapshot()
+    assert snapshot['45396']['delta'] == 0.5321 and snapshot['45396']['iv'] == 11.2
+    assert snapshot['45405']['delta'] == -0.4012 and '99999' not in snapshot
+    assert bot._trade_market_context('NIFTY_N23_INDEX_CONSENSUS', '45396') == {'index_price': 25323.1, 'delta': 0.5321}
+    assert bot._trade_market_context('SENSEX_EXISTING', '1')['index_price'] == 83000.0
+    clock[0] += 200                           # stale deltas are neither shown nor recorded
+    assert bot._greeks_snapshot() == {} and bot._trade_market_context('EXISTING', '45396')['delta'] is None
+
+
 def test_queue_overflow_requires_backfill_and_limits_error_writes(monkeypatch):
     bot = object.__new__(TradingBot)
     bot.events = queue.Queue(maxsize=1)

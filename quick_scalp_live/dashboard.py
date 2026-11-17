@@ -273,10 +273,14 @@ class DashboardServer:
                 'deployment_control', {**value, 'command': command, 'id': deployment_id}))
 
         @self.app.get('/api/candles', dependencies=[auth])
-        def candles(security_id: str, tf: int = 1):
+        def candles(security_id: str, tf: int = 1, st_period: int | None = None,
+                    st_mult: float | None = None):
             if self.candles_provider is None:
                 raise HTTPException(status_code=503, detail='Candles are unavailable')
-            result = self.candles_provider(security_id, tf)
+            if st_period is not None and st_mult is not None:
+                result = self.candles_provider(security_id, tf, st=(st_period, st_mult))
+            else:
+                result = self.candles_provider(security_id, tf)
             if result.get('ok'):
                 return JSONResponse(result)
             if result.get('pending'):

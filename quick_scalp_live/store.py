@@ -24,6 +24,10 @@ class StateStore:
         # class writes the runtime-settings tables, always under self._lock, so
         # a write-through cache avoids a SQLite connection per hot-path read.
         self._runtime_cache: dict[tuple[str, str], str | None] = {}
+        # Optional (strategy_id, security_id) -> {'index_price', 'delta'} provider, set by
+        # the engine, so each trade keeps the index level and option delta at entry and
+        # exit for later analysis. It never blocks or fails a trade write.
+        self.market_context = None
         with self._connect() as db:
             db.executescript("""
                 PRAGMA journal_mode=WAL;
@@ -187,6 +191,9 @@ class StateStore:
             db.execute("ALTER TABLE trades ADD COLUMN entry_stage INTEGER NOT NULL DEFAULT 0")
         if "highest_price" not in trade_cols:
             db.execute("ALTER TABLE trades ADD COLUMN highest_price REAL")
+        for column in ("entry_index_price", "exit_index_price", "entry_delta", "exit_delta"):
+            if column not in trade_cols:
+                db.execute(f"ALTER TABLE trades ADD COLUMN {column} REAL")
 
         # 2. order_intents table migration
         intent_cols = {row[1] for row in db.execute("PRAGMA table_info(order_intents)").fetchall()}
@@ -515,7 +522,24 @@ class StateStore:
             return trades
         return []
 
+    def _context(self, strategy_id: str, security_id: str) -> tuple[float | None, float | None]:
+        provider = self.market_context
+        if provider is None:
+            return None, None
+        try:
+            values = provider(str(strategy_id), str(security_id)) or {}
+            def finite(value):
+                number = float(value)
+                return number if number == number and abs(number) != float('inf') else None
+            index = values.get('index_price')
+            delta = values.get('delta')
+            return (finite(index) if index is not None else None,
+                    finite(delta) if delta is not None else None)
+        except Exception:      # analysis data must never block recording a trade
+            return None, None
+
     def record_entry(self, position: Position, execution_mode: str) -> None:
+        entry_index, entry_delta = self._context(position.strategy_id, position.security_id)
         with self._lock, self._connect() as db:
             db.execute("""
                 INSERT INTO trades
@@ -523,8 +547,8 @@ class StateStore:
                      lots, quantity, entry_time, entry_price, target_price,
                      hard_stop_price, tick_size, broker_order_id,
                      protective_order_id, status, strategy_id, product_type, remaining_quantity,
-                     entry_stage, highest_price)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?)
+                     entry_stage, highest_price, entry_index_price, entry_delta)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(trade_id) DO NOTHING
             """, (position.trade_id, position.opened_at.date().isoformat(), execution_mode,
                   position.side, position.security_id, position.symbol,
@@ -534,7 +558,8 @@ class StateStore:
                   position.broker_order_id, position.protective_order_id,
                   position.strategy_id, position.product_type,
                   position.remaining_quantity or position.quantity,
-                  position.entry_stage, position.highest_price or position.entry_price))
+                  position.entry_stage, position.highest_price or position.entry_price,
+                  entry_index, entry_delta))
 
     def record_exit(self, trade_id: str, result: TradeResult,
                     highest_price: float | None = None) -> None:
@@ -546,15 +571,21 @@ class StateStore:
                     WHERE trade_id=?
                 """, (result.pnl, trade_id))
             else:
+                row = db.execute("SELECT strategy_id, security_id FROM trades WHERE trade_id=?",
+                                 (trade_id,)).fetchone()
+                exit_index, exit_delta = (self._context(row["strategy_id"], row["security_id"])
+                                          if row else (None, None))
                 db.execute("""
                     UPDATE trades SET exit_time=?, exit_price=?, exit_reason=?,
                         profit_loss=COALESCE(profit_loss, 0) + ?, status='CLOSED',
                         remaining_quantity=0,
-                        highest_price=COALESCE(?, highest_price)
+                        highest_price=COALESCE(?, highest_price),
+                        exit_index_price=COALESCE(?, exit_index_price),
+                        exit_delta=COALESCE(?, exit_delta)
                     WHERE trade_id=? AND status='OPEN'
                 """, (result.exit_fill.timestamp.isoformat(),
                       result.exit_fill.average_price, result.reason,
-                      result.pnl, highest_price, trade_id))
+                      result.pnl, highest_price, exit_index, exit_delta, trade_id))
 
     def clear_stale_trade(self, trade_id: str, strategy_id: str, *, reason: str) -> None:
         """Close only local state after an independently verified broker-flat exit."""
@@ -816,7 +847,8 @@ class StateStore:
                         SELECT trade_id, trading_date, execution_mode, side, symbol, lots, quantity,
                                remaining_quantity, entry_time, entry_price, target_price, hard_stop_price,
                                security_id, exit_time, exit_price, exit_reason, profit_loss, status,
-                               strategy_id, product_type, entry_stage, highest_price
+                               strategy_id, product_type, entry_stage, highest_price,
+                               entry_index_price, exit_index_price, entry_delta, exit_delta
                         FROM trades WHERE strategy_id = ? AND trading_date = ? ORDER BY entry_time DESC
                     """, (strategy_id, date_filter)).fetchall()
                 else:
@@ -824,7 +856,8 @@ class StateStore:
                         SELECT trade_id, trading_date, execution_mode, side, symbol, lots, quantity,
                                remaining_quantity, entry_time, entry_price, target_price, hard_stop_price,
                                security_id, exit_time, exit_price, exit_reason, profit_loss, status,
-                               strategy_id, product_type, entry_stage, highest_price
+                               strategy_id, product_type, entry_stage, highest_price,
+                               entry_index_price, exit_index_price, entry_delta, exit_delta
                         FROM trades WHERE strategy_id = ? ORDER BY entry_time DESC LIMIT 20
                     """, (strategy_id,)).fetchall()
             else:
@@ -835,7 +868,8 @@ class StateStore:
                         SELECT trade_id, trading_date, execution_mode, side, symbol, lots, quantity,
                                remaining_quantity, entry_time, entry_price, target_price, hard_stop_price,
                                security_id, exit_time, exit_price, exit_reason, profit_loss, status,
-                               strategy_id, product_type, entry_stage, highest_price
+                               strategy_id, product_type, entry_stage, highest_price,
+                               entry_index_price, exit_index_price, entry_delta, exit_delta
                         FROM trades WHERE trading_date = ? ORDER BY entry_time DESC
                     """, (date_filter,)).fetchall()
                 else:
@@ -843,7 +877,8 @@ class StateStore:
                         SELECT trade_id, trading_date, execution_mode, side, symbol, lots, quantity,
                                remaining_quantity, entry_time, entry_price, target_price, hard_stop_price,
                                security_id, exit_time, exit_price, exit_reason, profit_loss, status,
-                               strategy_id, product_type, entry_stage, highest_price
+                               strategy_id, product_type, entry_stage, highest_price,
+                               entry_index_price, exit_index_price, entry_delta, exit_delta
                         FROM trades ORDER BY entry_time DESC LIMIT 20
                     """).fetchall()
         return {"daily": dict(daily) if daily else None,
@@ -877,7 +912,8 @@ class StateStore:
             return [dict(row) for row in db.execute(f"""
                 SELECT trade_id,trading_date,execution_mode,strategy_id,side,security_id,symbol,
                        strike,lots,quantity,remaining_quantity,entry_time,entry_price,exit_time,
-                       exit_price,exit_reason,profit_loss,status,broker_order_id,entry_stage
+                       exit_price,exit_reason,profit_loss,status,broker_order_id,entry_stage,
+                       entry_index_price,exit_index_price,entry_delta,exit_delta
                 FROM trades {where}
                 ORDER BY trading_date DESC, entry_time DESC LIMIT ?
             """, values).fetchall()]

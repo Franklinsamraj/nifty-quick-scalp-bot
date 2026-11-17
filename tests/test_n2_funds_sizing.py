@@ -38,6 +38,16 @@ def test_strike_offset_moves_call_and_put_independently(
     assert worker._selected_strikes(25000) == strikes
 
 
+def test_n2_strike_offsets_go_up_to_ten_strikes_each_way(tmp_path, monkeypatch):
+    w = make_worker(NiftyStWorker, tmp_path, monkeypatch)
+    result = w.update_trade_controls({'call_strike_offset': 3, 'put_strike_offset': -2})
+    assert result['settings']['call_strike_offset'] == 3 and result['settings']['put_strike_offset'] == -2
+    step = w.settings.strike_step
+    # +3 = three strikes in the money for the CE; -2 = two out of the money for the PE
+    assert w._selected_strikes(25010) == (25000 - 3 * step, 25000 - 2 * step)
+    assert w.update_trade_controls({'call_strike_offset': -10, 'put_strike_offset': 10})['ok']
+
+
 def test_n2_dynamic_atm_tracks_market_while_armed_and_holds_open_contract(
         tmp_path, monkeypatch):
     w = make_worker(NiftyStWorker, tmp_path, monkeypatch)
@@ -69,7 +79,7 @@ def test_custom_funds_percentage_is_saved(tmp_path, monkeypatch, percent):
 
 
 @pytest.mark.parametrize('settings', [{'funds_percent': 1.5}, {'funds_percent': 101},
-    {'funds_percent': -1}, {'call_strike_offset': 2},
+    {'funds_percent': -1}, {'call_strike_offset': 11}, {'put_strike_offset': -11},
     {'put_strike_offset': 0.5}])
 def test_invalid_sizing_does_not_mutate_saved_settings(tmp_path, monkeypatch, settings):
     worker = make_worker(NiftyStWorker, tmp_path, monkeypatch)

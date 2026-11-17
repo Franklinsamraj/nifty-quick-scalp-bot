@@ -2,6 +2,7 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
+import pytest
 
 from quick_scalp_live.dashboard import DashboardServer
 from quick_scalp_live.deployments import MAX_ACTIVE, param_specs
@@ -196,6 +197,59 @@ def test_bot_candles_cache_protects_the_history_service_from_polling():
     bot = bot_with(rest)
     first, second = bot.candles("13", 1), bot.candles("13", 1)
     assert first is second and rest.calls == 1
+
+
+def test_candles_endpoint_passes_supertrend_parameters_only_when_both_are_given():
+    seen = []
+
+    def provider(security_id, tf, st=None):
+        seen.append((security_id, tf, st))
+        return {"ok": True, "security_id": security_id, "tf": tf, "candles": []}
+
+    client, _ = server(candles=provider)
+    client.get("/api/candles", params={"security_id": "13", "tf": 3, "st_period": 21, "st_mult": 1}, auth=AUTH)
+    client.get("/api/candles", params={"security_id": "13", "tf": 1, "st_period": 21}, auth=AUTH)
+    assert seen == [("13", 3, (21, 1.0)), ("13", 1, None)]
+
+
+class WarmupRest(FakeRest):
+    """Answers with yesterday's bars plus today's, like the 7-day history read."""
+    def __init__(self, today, warmup):
+        super().__init__(warmup + today)
+        self.starts = []
+
+    def cached_intraday(self, instrument, start, end, **kwargs):
+        self.starts.append(start)
+        return super().cached_intraday(instrument, start, end, **kwargs)
+
+
+def test_bot_candles_supertrend_uses_the_warmup_and_returns_only_today():
+    from quick_scalp_live.indicators import calculate_supertrend
+    import math
+    yesterday = OPEN - timedelta(days=1)
+    warmup = [Candle("13", yesterday + timedelta(minutes=i), 100 + 3 * math.sin(i / 4), 102 + 3 * math.sin(i / 4),
+                     98 + 3 * math.sin(i / 4), 100 + 3 * math.sin(i / 5), 10) for i in range(60)]
+    today = [Candle("13", OPEN + timedelta(minutes=i), 100 + i % 7, 103 + i % 7, 97 + i % 7, 101 + i % 5, 10)
+             for i in range(8)]
+    rest = WarmupRest(today, warmup)
+    result = bot_with(rest).candles("13", 1, st=(21, 1))
+    assert rest.starts[0] <= OPEN - timedelta(days=7)                  # same warm-up window as the strategies
+    assert len(result["candles"]) == 8                                   # only today's bars are drawn
+    assert len(result["supertrend"]) == 8                                # but today's ST already exists at 09:15
+    expected = calculate_supertrend(warmup + today, 21, 1.0)
+    assert result["st"]["value"] == pytest.approx(round(expected.supertrend, 2))
+    assert result["st"]["trend"] == expected.trend
+    assert bot_with(FakeRest(bars(3))).candles("13", 1, st=(1, 1))["status_code"] == 422
+
+
+def test_bot_candles_supertrend_falls_back_to_plain_candles_while_warming_up():
+    class Partial(FakeRest):
+        def cached_intraday(self, instrument, start, end, **kwargs):
+            if start < OPEN:
+                raise DhanApiError("Finalized candles are refreshing in background")
+            return super().cached_intraday(instrument, start, end, **kwargs)
+    result = bot_with(Partial(bars(5))).candles("13", 1, st=(21, 1))
+    assert result["ok"] and len(result["candles"]) == 5 and result["st_pending"] is True
 
 
 def test_clone_and_ladder_commands_forward_their_body():

@@ -31,6 +31,45 @@ def test_state_store_round_trips_position_and_total_quantity_pnl(tmp_path):
     assert saved_trade["entry_stage"] == 1
 
 
+def test_trades_keep_index_level_and_delta_at_entry_and_exit(tmp_path):
+    store = StateStore(tmp_path / "state.sqlite3")
+    market = {"index_price": 25310.5, "delta": 0.52}
+    calls = []
+    def context(strategy_id, security_id):
+        calls.append((strategy_id, security_id))
+        return dict(market)
+    store.market_context = context
+    opened = datetime(2026, 11, 17, 9, 20, tzinfo=IST)
+    position = Position("QS261117CE", "CALL", "45396", "NIFTY 17 NOV 25250 CALL", 25250,
+                        130, 2, 133.6, 143.6, 0, 0.05, opened, strategy_id="EXISTING")
+    store.record_entry(position, "live")
+    market.update(index_price=25290.0, delta=0.41)
+    store.record_exit(position.trade_id, TradeResult(
+        Fill("X", "QS261117CX", "45396", 130, 116.225, datetime(2026, 11, 17, 9, 22, tzinfo=IST)),
+        "1M Close Below VWAP", -2258.75))
+    trade = store.status(trading_date="2026-11-17")["trades"][0]
+    assert (trade["entry_index_price"], trade["exit_index_price"]) == (25310.5, 25290.0)
+    assert (trade["entry_delta"], trade["exit_delta"]) == (0.52, 0.41)
+    assert calls == [("EXISTING", "45396"), ("EXISTING", "45396")]
+    logged = store.trade_log(start="2026-11-17")[0]
+    assert logged["entry_index_price"] == 25310.5 and logged["exit_delta"] == 0.41
+
+
+def test_missing_or_failing_market_context_never_blocks_a_trade(tmp_path):
+    store = StateStore(tmp_path / "state.sqlite3")
+    def broken(strategy_id, security_id):
+        raise RuntimeError("feed gone")
+    store.market_context = broken
+    opened = datetime(2026, 11, 17, 9, 20, tzinfo=IST)
+    position = Position("T1", "PUT", "9", "PUT", 25300, 65, 1, 90, 100, 0, 0.05, opened)
+    store.record_entry(position, "paper")
+    store.market_context = lambda s, i: {"index_price": float("nan"), "delta": None}
+    store.record_exit("T1", TradeResult(Fill("X", "T1X", "9", 65, 95, opened), "t", 325))
+    trade = store.status()["trades"][0]
+    assert trade["status"] == "CLOSED" and trade["profit_loss"] == 325
+    assert trade["entry_index_price"] is None and trade["exit_index_price"] is None
+
+
 def test_runtime_dashboard_settings_are_persisted_per_mode(tmp_path):
     store = StateStore(tmp_path / "state.sqlite3")
     values = {"lots": 2, "max_loss_per_trade": 750.0,

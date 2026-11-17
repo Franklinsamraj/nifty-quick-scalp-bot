@@ -13,6 +13,8 @@ from . import premium_strikes
 STRIKE_MODES = ('ATM', 'PREMIUM')
 PREMIUM_USES = ('TRADE', 'BOTH')
 PREMIUM_REFRESH_SECONDS = 60
+# Strikes from ATM: +N = N strikes in the money, -N = N out of the money.
+MAX_STRIKE_OFFSET = 10
 
 
 def instrument_to_dict(inst):
@@ -94,9 +96,9 @@ class NiftyStWorker(IndexConsensusWorker):
         percent = integer(values.get('funds_percent', previous['funds_percent']),
                           'Funds percent (0 for fixed lots, 1–100 for funds sizing)', 0, 100)
         call_offset = integer(values.get('call_strike_offset', previous['call_strike_offset']),
-                              'CE strike offset', -1, 1)
+                              'CE strike offset', -MAX_STRIKE_OFFSET, MAX_STRIKE_OFFSET)
         put_offset = integer(values.get('put_strike_offset', previous['put_strike_offset']),
-                             'PE strike offset', -1, 1)
+                             'PE strike offset', -MAX_STRIKE_OFFSET, MAX_STRIKE_OFFSET)
         strike_mode = str(values.get('strike_mode', previous['strike_mode'])).upper()
         if strike_mode not in STRIKE_MODES:
             raise ValueError('Strike selection must be ATM or PREMIUM')

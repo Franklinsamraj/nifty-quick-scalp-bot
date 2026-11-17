@@ -40,7 +40,7 @@ def series(sid):
 SERIES = {sid: series(sid) for sid in BASE_PRICE}
 
 
-def candles(security_id, tf):
+def candles(security_id, tf, st=None):
     if tf not in (1, 3, 5):
         return {"ok": False, "status_code": 422, "error": "tf must be 1, 3 or 5"}
     bars = SERIES.get(security_id)
@@ -49,9 +49,19 @@ def candles(security_id, tf):
     if security_id == "51001":
         return {"ok": False, "status_code": 202, "pending": True, "error": "refreshing"}
     bars = aggregate_1m_to_3m(bars) if tf == 3 else aggregate_1m_to_5m(bars) if tf == 5 else bars
-    return {"ok": True, "security_id": security_id, "symbol": "X", "tf": tf,
-            "candles": [{"time": int(b.timestamp.timestamp()) + 19800, "open": b.open, "high": b.high,
-                         "low": b.low, "close": b.close, "volume": b.volume} for b in bars]}
+    payload = {"ok": True, "security_id": security_id, "symbol": "X", "tf": tf,
+               "candles": [{"time": int(b.timestamp.timestamp()) + 19800, "open": b.open, "high": b.high,
+                            "low": b.low, "close": b.close, "volume": b.volume} for b in bars]}
+    if st:
+        from quick_scalp_live.indicators import supertrend_series
+        line = [{"time": int(b.timestamp.timestamp()) + 19800, "value": round(v, 2), "trend": t}
+                for b, (v, t) in zip(bars, supertrend_series(bars, int(st[0]), float(st[1]))) if v is not None]
+        last = line[-1] if line else None
+        payload.update(supertrend=line, st={"period": int(st[0]), "multiplier": float(st[1]),
+                       "value": last and last["value"], "trend": last and last["trend"],
+                       "closed_value": line[-2]["value"] if len(line) > 1 else None,
+                       "closed_trend": line[-2]["trend"] if len(line) > 1 else None})
+    return payload
 
 
 def iso(minutes_ago):
@@ -64,7 +74,10 @@ def trade(i, sid, sec, symbol, side, mins_in, mins_out, pin, pout, qty, mode="pa
                 entry_time=iso(mins_in), exit_time=iso(mins_out) if closed else None, entry_price=pin,
                 exit_price=pout, quantity=qty, remaining_quantity=0 if closed else qty,
                 profit_loss=round((pout - pin) * qty, 2) if closed else None,
-                status="CLOSED" if closed else "OPEN", execution_mode=mode, lots=1)
+                status="CLOSED" if closed else "OPEN", execution_mode=mode, lots=1,
+                # index level and delta captured at entry / exit (analysis columns)
+                entry_index_price=22540.0 + i * 3, exit_index_price=(22540.0 + i * 3 + (12 if side == "CALL" else -9)) if closed else None,
+                entry_delta=0.52 if side == "CALL" else -0.48, exit_delta=(0.61 if side == "CALL" else -0.55) if closed else None)
 
 
 DEPLOYMENTS = [
@@ -182,7 +195,11 @@ def status():
                                       conditions={"blocking_reason": "IN_TRADE"},
                                       contracts={"CALL": dict(security_id="46001", symbol="NIFTY-22550-CE", strike=22550, ltp=150.5),
                                                  "PUT": dict(security_id="46002", symbol="NIFTY-22500-PE", strike=22500, ltp=118.0)}),
-        deployments=DEPLOYMENTS)
+        deployments=DEPLOYMENTS,
+        option_greeks={"46001": dict(delta=0.5321, iv=11.2, at=NOW.isoformat(), age_seconds=8),
+                       "46002": dict(delta=-0.4412, iv=12.0, at=NOW.isoformat(), age_seconds=8),
+                       "46003": dict(delta=0.6105, iv=11.5, at=NOW.isoformat(), age_seconds=8)},
+        index_prices={"13": last("13"), "51": last("51")})
 
 
 def control(action, payload):

@@ -42,6 +42,10 @@ MARKET_OPEN = time(9, 15)
 QUICK_SCALP_PREWARM_AT = time(9, 15, 5)
 PREPARE_AT = time(9, 16)
 MARKET_CLOSED = time(15, 31)
+GREEKS_REFRESH_SECONDS = 30      # option-chain delta refresh for the dashboard and trade records
+GREEKS_MAX_AGE_SECONDS = 120     # older deltas are not shown or recorded
+# Option exchange -> the index whose option chain carries those contracts' greeks.
+OPTION_UNDERLYING = {'NSE_FNO': ('13', 'IDX_I'), 'BSE_FNO': ('51', 'IDX_I')}
 
 
 def next_minute(value: datetime) -> datetime:
@@ -57,6 +61,7 @@ class TradingBot:
             settings.client_id, settings.access_token, settings.api_base_url,
             settings.request_timeout)
         self.store = StateStore(settings.state_database)
+        self.store.market_context = self._trade_market_context
         retired_positions = self.store.retired_live_positions()
         if retired_positions:
             raise BrokerError("Close or reconcile saved live positions before removing their strategies: "
@@ -106,6 +111,12 @@ class TradingBot:
         self.broker: ExecutionBroker = self.paper_broker
         self.events: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=20000)
         self._history_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix='contract-history')
+        # Option deltas come from Dhan's option chain on their own thread, so they never
+        # queue behind (or delay) contract history work.
+        self._greeks_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='option-greeks')
+        self._option_greeks: dict[str, dict[str, Any]] = {}
+        self._greeks_future = None
+        self._greeks_checked = 0.0
         self._published_status = None
         self._last_status_publish = 0.0
         self.control_events: queue.Queue[tuple[str, dict[str, Any],
@@ -467,17 +478,32 @@ class TradingBot:
         except queue.Empty:
             return {"ok": False, "status_code": 504, "error": "trading engine did not answer in time"}
 
-    def candles(self, security_id: str, tf: int = 1) -> dict[str, Any]:
+    def candles(self, security_id: str, tf: int = 1,
+                st: tuple[int, float] | None = None) -> dict[str, Any]:
         """Today's candles for the dashboard charts.
 
         Runs on a web-server thread and never touches the trading queue. It reads
         the history service (no HTTP in the caller; refreshes happen on its own
         paced thread) and appends the forming 1m bar from the live builder.
         Times are shifted +5:30 so Lightweight Charts, which labels in UTC, shows IST.
+
+        With ``st=(period, multiplier)`` the payload also carries that Supertrend for
+        today's bars, computed over the same 7-day warm-up the strategies use, so the
+        chart line matches the bot's values. Until the warm-up is cached the candles
+        are returned without it (``st_pending``).
         """
         sid = str(security_id)
         if tf not in (1, 3, 5):
             return {"ok": False, "status_code": 422, "error": "tf must be 1, 3 or 5"}
+        if st is not None:
+            try:
+                period, multiplier = int(st[0]), float(st[1])
+            except (TypeError, ValueError, IndexError):
+                return {"ok": False, "status_code": 422, "error": "st must be period,multiplier"}
+            if not (2 <= period <= 100 and 0.1 <= multiplier <= 10 and math.isfinite(multiplier)):
+                return {"ok": False, "status_code": 422, "error": "Supertrend period 2-100, multiplier 0.1-10"}
+            st = (period, multiplier)
+            return self._candles_with_supertrend(sid, tf, st)
         instrument = getattr(self, "_subscribed_instruments", {}).get(sid)
         if instrument is None:
             return {"ok": False, "status_code": 404, "error": "Instrument is not subscribed yet"}
@@ -510,6 +536,66 @@ class TradingBot:
                                 "close": bar.close, "volume": bar.volume} for bar in bars]}
         with lock:
             cache[(sid, tf)] = (mono, payload)
+            if len(cache) > 64:
+                cache.clear()
+        return payload
+
+    def _candles_with_supertrend(self, sid: str, tf: int, st: tuple[int, float]) -> dict[str, Any]:
+        from .indicators import supertrend_series
+        instrument = getattr(self, "_subscribed_instruments", {}).get(sid)
+        if instrument is None:
+            return {"ok": False, "status_code": 404, "error": "Instrument is not subscribed yet"}
+        rest = getattr(self, "rest", None)
+        if rest is None or getattr(rest, "_history_service", None) is None:
+            return {"ok": False, "status_code": 503, "error": "Candle history is unavailable"}
+        lock = self.__dict__.setdefault("_candle_lock", threading.Lock())
+        cache = self.__dict__.setdefault("_candle_cache", {})
+        mono = time_module.monotonic()
+        key = (sid, tf, st)
+        with lock:
+            hit = cache.get(key)
+            if hit and mono - hit[0] < 2.0:
+                return hit[1]
+        now = datetime.now(IST)
+        day_open = datetime.combine(now.date(), MARKET_OPEN, IST)
+        try:
+            # Same warm-up window as the strategies' indicator history.
+            bars = list(rest.cached_intraday(instrument, day_open - timedelta(days=7), now))
+        except DhanApiError:
+            plain = self.candles(sid, tf)       # today's chart now; the line follows once cached
+            if plain.get("ok"):
+                plain = dict(plain, st_pending=True,
+                             st={"period": st[0], "multiplier": st[1]})
+            return plain
+        running = self.builder.running(sid)
+        if running is not None and (not bars or running.timestamp > bars[-1].timestamp):
+            bars.append(running)
+        if tf == 3:
+            bars = aggregate_1m_to_3m(bars)
+        elif tf == 5:
+            bars = aggregate_1m_to_5m(bars)
+        series = supertrend_series(bars, st[0], st[1])
+        candles, line = [], []
+        closed_value = closed_trend = None
+        for bar, (value, trend) in zip(bars, series):
+            if bar.timestamp < day_open:
+                continue
+            stamp = int(bar.timestamp.timestamp()) + 19800
+            candles.append({"time": stamp, "open": bar.open, "high": bar.high, "low": bar.low,
+                            "close": bar.close, "volume": bar.volume})
+            if value is not None and trend in ("UP", "DOWN"):
+                line.append({"time": stamp, "value": round(value, 2), "trend": trend})
+                if bar.timestamp + timedelta(minutes=tf) <= now:
+                    closed_value, closed_trend = round(value, 2), trend
+        last = line[-1] if line else None
+        payload = {"ok": True, "security_id": sid, "symbol": instrument.symbol, "tf": tf,
+                   "candles": candles, "supertrend": line,
+                   "st": {"period": st[0], "multiplier": st[1],
+                          "value": last["value"] if last else None,
+                          "trend": last["trend"] if last else None,
+                          "closed_value": closed_value, "closed_trend": closed_trend}}
+        with lock:
+            cache[key] = (mono, payload)
             if len(cache) > 64:
                 cache.clear()
         return payload
@@ -1293,9 +1379,10 @@ class TradingBot:
         service = getattr(self.rest, '_history_service', None)
         if service is not None:
             service.stop()
-        executor = getattr(self, '_history_executor', None)
-        if executor is not None:
-            executor.shutdown(wait=False, cancel_futures=True)
+        for name in ('_history_executor', '_greeks_executor'):
+            executor = getattr(self, name, None)
+            if executor is not None:
+                executor.shutdown(wait=False, cancel_futures=True)
         self.telegram.stop()
         self.dashboard.stop()
         self.existing_worker.set_phase("STOPPED")
@@ -2305,6 +2392,10 @@ class TradingBot:
         if trading_window and self.prepared:
             self._market_data_watchdog(now)
             self._prune_subscriptions()
+            try:
+                self._refresh_option_greeks()
+            except Exception as exc:          # display/analysis data only; never stop the timer
+                LOG.warning('Option greeks refresh skipped: %s', exc)
         if (trading_window and self.market_feed.connected
                 and self.market_feed.last_message_at > 0
                 and time_module.monotonic() - self.market_feed.last_message_at
@@ -2376,6 +2467,87 @@ class TradingBot:
         # Session times stop new entries but no longer force-close positions at
         # 15:15. Targets, stops, retrace and configured signal exits remain live.
         # VWMA's separate 15:10 policy remains in its strategy implementation.
+
+    # ------------------------------------------------------------ option greeks
+    def _refresh_option_greeks(self) -> None:
+        """Every 30 s, read deltas for the subscribed option contracts from Dhan's option
+        chain (one paced request per index and expiry) on the greeks thread."""
+        if not getattr(self, 'credentials_ready', False) or self.operational_halted:
+            return
+        if not hasattr(self, '_greeks_executor'):
+            return
+        future = self._greeks_future
+        if future is not None:
+            if not future.done():
+                return
+            self._greeks_future = None
+            try:
+                self._option_greeks.update(future.result())
+            except Exception as exc:
+                LOG.warning('Option greeks lookup failed: %s', exc)
+        mono = time_module.monotonic()
+        if mono - self._greeks_checked < GREEKS_REFRESH_SECONDS:
+            return
+        self._greeks_checked = mono
+        wanted: dict[tuple[str, str, date], set[str]] = {}
+        for instrument in list(self._subscribed_instruments.values()):
+            underlying = OPTION_UNDERLYING.get(instrument.exchange_segment)
+            if underlying and instrument.expiry is not None:
+                wanted.setdefault((*underlying, instrument.expiry), set()).add(str(instrument.security_id))
+        if not wanted:
+            return
+        rest = self.rest
+
+        def lookup() -> dict[str, dict[str, Any]]:
+            found: dict[str, dict[str, Any]] = {}
+            for (index_id, segment, expiry), ids in wanted.items():
+                try:
+                    chain = rest.fresh_option_chain(expiry, index_id, segment)
+                except Exception as exc:
+                    LOG.warning('Option chain for greeks unavailable (%s %s): %s', index_id, expiry, exc)
+                    continue
+                stamp = time_module.monotonic()
+                for row in chain.values():
+                    for kind in ('ce', 'pe'):
+                        option = row.get(kind) if isinstance(row, dict) else None
+                        if not isinstance(option, dict) or str(option.get('security_id')) not in ids:
+                            continue
+                        greeks = option.get('greeks') or {}
+                        try:
+                            delta = float(greeks.get('delta'))
+                        except (TypeError, ValueError):
+                            continue
+                        if not math.isfinite(delta):
+                            continue
+                        iv = option.get('implied_volatility')
+                        found[str(option['security_id'])] = {
+                            'delta': round(delta, 4),
+                            'iv': round(float(iv), 2) if isinstance(iv, (int, float)) and math.isfinite(iv) else None,
+                            'mono': stamp, 'at': datetime.now(IST).isoformat(timespec='seconds')}
+            return found
+
+        self._greeks_future = self._greeks_executor.submit(lookup)
+
+    def _fresh_greeks(self, security_id: str) -> dict[str, Any] | None:
+        value = getattr(self, '_option_greeks', {}).get(str(security_id))
+        if value and time_module.monotonic() - value['mono'] <= GREEKS_MAX_AGE_SECONDS:
+            return value
+        return None
+
+    def _greeks_snapshot(self) -> dict[str, dict[str, Any]]:
+        mono = time_module.monotonic()
+        return {sid: {'delta': value['delta'], 'iv': value['iv'], 'at': value['at'],
+                      'age_seconds': round(mono - value['mono'])}
+                for sid, value in list(getattr(self, '_option_greeks', {}).items())
+                if mono - value['mono'] <= GREEKS_MAX_AGE_SECONDS}
+
+    def _trade_market_context(self, strategy_id: str, security_id: str) -> dict[str, Any]:
+        """Index level and option delta recorded with each trade entry and exit."""
+        index_id = (getattr(self.settings, 'sensex_security_id', '51')
+                    if str(strategy_id).startswith('SENSEX_') else self.settings.nifty_security_id)
+        greeks = self._fresh_greeks(security_id)
+        return {'index_price': self.latest_prices.get(str(index_id)),
+                'delta': greeks['delta'] if greeks else None}
 
     def _required_market_instruments(self) -> dict[str, tuple[set[str], set[str], Instrument]]:
         required: dict[str, tuple[set[str], set[str], Instrument]] = {}
@@ -2982,6 +3154,9 @@ class TradingBot:
             "index_consensus_strategy": consensus_status,
             "nifty_st_arm_strategy": st_arm_status,
             "deployments": self.deployments.status(self.latest_prices),
+            "option_greeks": self._greeks_snapshot(),
+            "index_prices": {str(sid): self.latest_prices.get(str(sid)) for sid in (
+                self.settings.nifty_security_id, getattr(self.settings, 'sensex_security_id', '51'))},
             "sensex_index_consensus_strategy": next((value for value in sensex_statuses if value.get("strategy_id") == "SENSEX_INDEX_CONSENSUS"), {}),
             "sensex_existing_strategy": sensex_existing_status,
             "sensex_ma_crossover_strategy": sensex_merged_status,
