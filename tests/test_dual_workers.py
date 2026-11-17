@@ -630,13 +630,34 @@ def test_rich_telegram_notifications(tmp_path):
         mode="live",
         strategy_name="NIFTY VWMA (S2)",
         symbol="NIFTY 25000 CE",
+        entry_price=100.0,
+        entry_time=now,
+        exit_time=exit_time,
+        trade_id="trade-123",
+        sold_lots=1,
+        remaining_lots=1,
+        day_pnl=3150.0,
+        exit_order_id="exit-456",
     )
     assert len(sent) == 3
     m3 = sent[-1]
-    assert "PARTIAL EXIT — NIFTY VWMA (S2) (🔴 LIVE)" in m3
-    assert "Sold Qty:</b> <b>65 Qty @ ₹110.00" in m3
-    assert "Remaining:</b> <b>65 Qty" in m3
-    assert "₹+650.00" in m3
+    assert "🟢 <b>PARTIAL EXIT FILLED | NIFTY VWMA (S2)</b>" in m3
+    assert "Result:</b> PROFIT · <b>LIVE" in m3
+    assert "Exited:</b> 1 lot(s) / 65 qty" in m3
+    assert "Position remaining:</b> 1 lot(s) / 65 qty" in m3
+    assert "Move captured:</b> +10.00 points" in m3
+    assert "Gross partial P/L:</b> ₹+650.00" in m3
+    assert "Strategy live day gross P/L:</b> ₹+3150.00" in m3
+    assert "Held:</b> 4m 45s" in m3
+    assert "Exit order:</b> exit-456" in m3
+
+    telegram.notify_partial_exit_filled(
+        side="PUT", strike=25000.0, sold_quantity=65, remaining_quantity=65,
+        exit_price=95.0, reason="Manual Partial Exit", trade_pnl=-325.0,
+        mode="live", strategy_name="NIFTY VWMA (S2)", entry_price=100.0,
+    )
+    assert sent[-1].startswith("🔴 <b>PARTIAL EXIT FILLED")
+    assert "Result:</b> LOSS" in sent[-1]
 
 
 def test_existing_worker_entry_correlation_and_recovery(tmp_path):

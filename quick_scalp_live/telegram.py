@@ -431,24 +431,47 @@ class TelegramBot:
         strategy_name: str = "NIFTY VWMA 3/3 Scalp",
         symbol: str | None = None,
         entry_price: float | None = None,
+        entry_time: Any = None,
         exit_time: Any = None,
+        trade_id: str | None = None,
+        sold_lots: int | None = None,
+        remaining_lots: int | None = None,
+        day_pnl: float | None = None,
+        exit_order_id: str | None = None,
     ) -> None:
         if str(mode).lower() != "live":
             return
-        mode_str = "🔴 LIVE" if str(mode).lower() == "live" else "📝 PAPER"
         sym_str = symbol or f"NIFTY {side} {strike:g}"
-        ex_time_str = ""
-        if exit_time:
-            ex_time_str = exit_time.strftime("%H:%M:%S") if hasattr(exit_time, "strftime") else str(exit_time)[11:19]
+        pnl_icon = "🟢" if trade_pnl > 0 else "🔴" if trade_pnl < 0 else "⚪"
+        outcome = "PROFIT" if trade_pnl > 0 else "LOSS" if trade_pnl < 0 else "FLAT"
+        move = exit_price - entry_price if entry_price is not None else None
+        duration = ""
+        if isinstance(entry_time, datetime) and isinstance(exit_time, datetime):
+            elapsed = max(0, int((exit_time - entry_time).total_seconds()))
+            minutes, seconds = divmod(elapsed, 60)
+            duration = f"<b>Held:</b> {minutes}m {seconds}s\n"
 
+        sold_size = f"{sold_lots} lot(s) / {sold_quantity} qty" if sold_lots is not None else f"{sold_quantity} qty"
+        remaining_size = (
+            f"{remaining_lots} lot(s) / {remaining_quantity} qty"
+            if remaining_lots is not None else f"{remaining_quantity} qty"
+        )
         msg = (
-            f"🎯 <b>PARTIAL EXIT — {html.escape(strategy_name)} ({mode_str})</b>\n\n"
-            f"• <b>Contract:</b> {html.escape(sym_str)}\n"
-            f"• <b>Sold Qty:</b> <b>{sold_quantity} Qty @ ₹{exit_price:.2f}</b>\n"
-            f"• <b>Remaining:</b> <b>{remaining_quantity} Qty</b>\n"
-            + (f"• <b>Exit Time:</b> <code>{ex_time_str} IST</code>\n" if ex_time_str else "")
-            + f"• <b>Partial P/L:</b> <b>₹{trade_pnl:+.2f}</b>\n"
-            f"• <b>Reason:</b> {html.escape(reason)}"
+            f"{pnl_icon} <b>PARTIAL EXIT FILLED | {html.escape(strategy_name)}</b>\n"
+            f"<b>Result:</b> {outcome} · <b>LIVE</b>\n\n"
+            + _optional("Trade", trade_id)
+            + f"<b>Contract:</b> {html.escape(sym_str)} ({html.escape(side)})\n"
+            + f"<b>Exited:</b> {sold_size}\n"
+            + (f"<b>Entry:</b> ₹{entry_price:.2f}\n" if entry_price is not None else "")
+            + f"<b>Exit:</b> ₹{exit_price:.2f}\n"
+            + (f"<b>Move captured:</b> {move:+.2f} points\n" if move is not None else "")
+            + f"<b>Gross partial P/L:</b> ₹{trade_pnl:+.2f}\n"
+            + (f"<b>Strategy live day gross P/L:</b> ₹{day_pnl:+.2f}\n" if day_pnl is not None else "")
+            + f"\n<b>Position remaining:</b> {remaining_size}\n"
+            + f"<b>Reason:</b> {html.escape(reason)}\n"
+            + (f"<b>Filled at:</b> {_ist_time(exit_time)}\n" if exit_time else "")
+            + duration
+            + _optional("Exit order", exit_order_id)
         )
         self.send(msg)
 

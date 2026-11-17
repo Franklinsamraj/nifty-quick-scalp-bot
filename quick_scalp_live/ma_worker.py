@@ -473,7 +473,13 @@ class MaCrossoverWorker(TradeControls):
                 side=p.side, strike=p.strike, sold_quantity=result.exit_fill.quantity,
                 remaining_quantity=p.remaining_quantity or 0, exit_price=result.exit_fill.average_price,
                 reason=reason, trade_pnl=result.pnl, mode=self.mode,
-                strategy_name=self.strategy_name, symbol=p.symbol)
+                strategy_name=self.strategy_name, symbol=p.symbol,
+                entry_price=p.entry_price, entry_time=p.entry_time,
+                exit_time=result.exit_fill.timestamp, trade_id=p.trade_id,
+                sold_lots=result.exit_fill.quantity // inst.lot_size,
+                remaining_lots=(p.remaining_quantity or 0) // inst.lot_size,
+                day_pnl=self.realized_pnl,
+                exit_order_id=result.exit_fill.order_id)
             return {"ok": True, "message": f"Exited {lots} lot(s) ({result.exit_fill.quantity} qty) at ₹{result.exit_fill.average_price:.2f}",
                     "exit_price": result.exit_fill.average_price,
                     "quantity": result.exit_fill.quantity, "pnl": result.pnl}

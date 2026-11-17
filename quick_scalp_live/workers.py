@@ -910,7 +910,13 @@ class ExistingStrategyWorker(TradeControls):
                     exit_price=result.exit_fill.average_price,
                     reason=reason, trade_pnl=result.pnl,
                     mode=self.mode, strategy_name=self.strategy_name,
-                    symbol=pos.symbol)
+                    symbol=pos.symbol, entry_price=pos.entry_price,
+                    entry_time=pos.entry_time, exit_time=result.exit_fill.timestamp,
+                    trade_id=pos.trade_id,
+                    sold_lots=result.exit_fill.quantity // instrument.lot_size,
+                    remaining_lots=(pos.remaining_quantity or 0) // instrument.lot_size,
+                    day_pnl=self.risk.realized_pnl,
+                    exit_order_id=result.exit_fill.order_id)
                 return {"ok": True, "message": f"Exited {lots} lot(s) ({result.exit_fill.quantity} qty) at ₹{result.exit_fill.average_price:.2f}"}
             except Exception as exc:
                 LOG.exception("[S1] Partial exit failed")
@@ -1841,7 +1847,13 @@ class VwmaStrategyWorker(TradeControls):
                     trade_pnl=result.pnl,
                     mode=self.mode,
                     strategy_name=f"{getattr(self.settings, 'index_name', 'NIFTY')} VWMA (S2)",
-                    symbol=pos.symbol)
+                    symbol=pos.symbol, entry_price=pos.entry_price,
+                    entry_time=pos.entry_time, exit_time=result.exit_fill.timestamp,
+                    trade_id=pos.trade_id,
+                    sold_lots=result.exit_fill.quantity // instrument.lot_size,
+                    remaining_lots=(pos.remaining_quantity or 0) // instrument.lot_size,
+                    day_pnl=self.strategy.realized_pnl,
+                    exit_order_id=result.exit_fill.order_id)
                 return {"ok": True, "message": f"Exited {target_lots} lot(s) ({result.exit_fill.quantity} qty) at ₹{result.exit_fill.average_price:.2f}"}
             except Exception as exc:
                 LOG.exception("[VWMA] Partial exit failed")
