@@ -81,6 +81,11 @@ def test_deployment_routes_forward_to_the_control_action():
     assert edited.status_code == 200
     assert calls[-1] == ("deployment_control", {
         "target_price": 90, "command": "position", "id": "NIFTY_N23_INDEX_CONSENSUS"})
+    trailed = client.post("/api/deployments/NIFTY_N23_INDEX_CONSENSUS/trail", auth=AUTH, headers=HEADERS,
+                          json={"mode": "HELD_ST_3M", "lots": 1})
+    assert trailed.status_code == 200
+    assert calls[-1] == ("deployment_control", {
+        "mode": "HELD_ST_3M", "lots": 1, "command": "trail", "id": "NIFTY_N23_INDEX_CONSENSUS"})
     assert client.post("/api/deployments/NIFTY_QS1_EXISTING/destroy",
                        auth=AUTH, headers=HEADERS).status_code == 404
     assert client.post("/api/deployments/NIFTY_QS1_EXISTING/start", auth=AUTH).status_code == 403

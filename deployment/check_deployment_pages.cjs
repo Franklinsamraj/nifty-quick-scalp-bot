@@ -64,9 +64,26 @@ const until = async (page, fn, arg, timeout = 10000) => {
       await live1.locator('details.posedit [data-k=target]').fill('140');
       assert(/\+19\.00 pts/.test(await live1.locator('[data-hint=target]').textContent()), 'target hint shows points from entry');
       const posted = page.waitForRequest(r => r.url().endsWith('/api/deployments/NIFTY_N25_INDEX_CONSENSUS/position'));
-      await live1.locator('details.posedit button[type=submit]').click();
+      await live1.locator('form[data-form=tgt] button[type=submit]').click();
       assert.deepEqual(JSON.parse((await posted).postData()), { target_price: 140 });
-      await until(page, () => /saved|updated/i.test(document.querySelector('#positions .card details.posedit [data-msg]')?.textContent || ''));
+      await until(page, () => /saved|updated/i.test(document.querySelector('#positions .card form[data-form=tgt] [data-msg]')?.textContent || ''));
+      // the other exit controls: N2 exit rule, retrace and partial exit
+      assert.equal(await live1.locator('form[data-form=trail] [data-k=mode]').inputValue(), 'INDEX_ST_3M');
+      await live1.locator('form[data-form=trail] [data-k=mode]').selectOption('HELD_ST_3M');
+      const trailed = page.waitForRequest(r => r.url().endsWith('/api/deployments/NIFTY_N25_INDEX_CONSENSUS/trail'));
+      await live1.locator('form[data-form=trail] button[type=submit]').click();
+      assert.deepEqual(JSON.parse((await trailed).postData()), { mode: 'HELD_ST_3M', lots: 3 });
+      await live1.locator('form[data-form=retrace] [data-k=points]').fill('8');
+      const retraced = page.waitForRequest(r => r.url().endsWith('/api/deployments/NIFTY_N25_INDEX_CONSENSUS/position'));
+      await live1.locator('form[data-form=retrace] button[type=submit]').click();
+      assert.deepEqual(JSON.parse((await retraced).postData()), { retrace_points: 8, retrace_percent: 0 });
+      await live1.locator('form[data-form=partial] [data-k=lots]').fill('1');
+      await live1.locator('form[data-form=partial] [data-k=price]').fill('138');
+      await live1.locator('form[data-form=partial] [data-k=rule]').selectOption('INDEX_ST_1M');
+      const partial = page.waitForRequest(r => r.url().endsWith('/api/deployments/NIFTY_N25_INDEX_CONSENSUS/position'));
+      await live1.locator('form[data-form=partial] button[type=submit]').click();
+      assert.deepEqual(JSON.parse((await partial).postData()),
+                       { partial_exit_lots: 1, partial_exit_price: 138, partial_exit_rule: 'INDEX_ST_1M' });
       // exit is two-step: the first click only arms it
       await live1.locator('[data-a=exit]').click();
       assert.equal(await live1.locator('[data-a=exit]').textContent(), 'Confirm exit');

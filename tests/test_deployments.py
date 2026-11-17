@@ -203,6 +203,21 @@ def test_position_command_edits_only_the_open_position(tmp_path):
     bad = bot.deployments.handle(dict(command="position", id=sid, target_price=-1))
     assert bad["ok"] is False and worker.position.target_price == pytest.approx(104.5)
 
+    # The other open-position exit controls, as on the built-in strategies.
+    retrace = bot.deployments.handle(dict(command="position", id=sid, retrace_points=6, retrace_percent=0))
+    assert retrace["ok"], retrace
+    assert worker.position.exit_plan["retrace_points"] == 6 and worker.position.exit_plan["retrace_percent"] == 0
+    assert bot.deployments.handle(dict(command="position", id=sid, retrace_points=0, retrace_percent=20))["ok"]
+    assert worker.position.exit_plan["retrace_percent"] == 20
+    trail = bot.deployments.handle(dict(command="trail", id=sid, mode="VWAP_1M", lots=1))
+    assert trail["ok"], trail
+    assert worker.position.exit_plan["trailing_mode"] == "VWAP_1M" and worker.position.exit_plan["trailing_lots"] == 1
+    bad_trail = bot.deployments.handle(dict(command="trail", id=sid, mode="NOT_A_RULE", lots=1))
+    assert bad_trail["ok"] is False and bad_trail["status_code"] == 422
+    no_partial = bot.deployments.handle(dict(command="position", id=sid, partial_exit_lots=1, partial_exit_price=110))
+    assert no_partial["ok"] is False and no_partial["status_code"] == 422      # Quick Scalp has no partial exit
+    assert worker.trade_controls()["target_points"] == 10                       # saved settings still untouched
+
 
 def test_paper_deployments_never_feed_the_live_pnl_lock_or_policy(tmp_path):
     bot = make_bot(tmp_path)

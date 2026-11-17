@@ -463,14 +463,8 @@ class DeploymentManager:
             if command == "ladder":
                 return worker.configure_exit_ladder(payload.get("exit_ladder") or [],
                                                     payload.get("target_percent"))
-            if command == "position":
-                # Edit the open position only (target / stop); saved parameters are untouched.
-                if worker.position is None:
-                    return _fail(409, "No open position")
-                target, stop = payload.get("target_price"), payload.get("stop_price")
-                if target is None and stop is None:
-                    return _fail(422, "Send target_price and/or stop_price")
-                return worker.modify_position(target, stop)
+            if command in ("position", "trail"):
+                return self._edit_position(worker, command, payload)
             if command == "update":
                 return self._update(sid, worker, payload)
             if command in ("start", "resume"):
@@ -484,6 +478,29 @@ class DeploymentManager:
             return _fail(404, "Unknown deployment command")
         except (ValueError, TypeError, KeyError) as exc:
             return _fail(422, str(exc))
+
+    @staticmethod
+    def _edit_position(worker: Any, command: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Open-position exit edits, mirroring the built-in strategies' modify-position
+        and position-trailing actions. Saved deployment parameters are untouched."""
+        if worker.position is None:
+            return _fail(409, "No open position")
+        if command == "trail":
+            # Quick Scalp: trailing mode + lots it closes; N2: exit rule for all remaining lots.
+            return worker.configure_trailing(payload.get("mode"), payload.get("lots", 1))
+        if "retrace_points" in payload or "retrace_percent" in payload:
+            return worker.modify_retrace_points(payload.get("retrace_points"),
+                                                payload.get("retrace_percent", 0))
+        if "partial_exit_lots" in payload:
+            if not isinstance(worker, IndexConsensusWorker):
+                return _fail(422, "Partial exits are not available for Quick Scalp")
+            return worker.configure_partial_exit(payload["partial_exit_lots"],
+                                                 payload.get("partial_exit_price"),
+                                                 payload.get("partial_exit_rule"))
+        target, stop = payload.get("target_price"), payload.get("stop_price")
+        if target is None and stop is None:
+            return _fail(422, "Nothing to change on the open position")
+        return worker.modify_position(target, stop)
 
     def _create(self, payload: dict[str, Any]) -> dict[str, Any]:
         kind = str(payload.get("type", "")).upper()
