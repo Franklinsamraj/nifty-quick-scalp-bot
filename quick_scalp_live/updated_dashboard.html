@@ -109,6 +109,28 @@ th{color:var(--muted);font-weight:600;font-size:11px;text-transform:uppercase;le
 td.r,th.r{text-align:right}
 .banner{display:none;margin:0 0 12px;padding:8px 12px;border-radius:10px;background:color-mix(in srgb,var(--down) 14%,var(--panel));border:1px solid var(--down);font-size:13px}
 .banner.on{display:block}
+/* state alerts: halt (red), paused after restart / floor hit (amber) */
+.alerts{display:grid;gap:8px;margin:0 0 10px}
+.alert{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;border-radius:12px;padding:9px 14px;font-size:13px;border:1px solid}
+.alert b{font-weight:800}.alert .grow{flex:1 1 260px;min-width:0}
+.alert.halt{background:color-mix(in srgb,var(--down) 18%,var(--panel));border-color:var(--down)}
+.alert.warn{background:color-mix(in srgb,var(--warn) 14%,var(--panel));border-color:color-mix(in srgb,var(--warn) 60%,var(--border))}
+.alert .btn{padding:5px 12px;font-size:12px}
+/* global controls */
+details.gctl{background:var(--panel);border:1px solid var(--border);border-radius:12px;margin:-4px 0 14px;box-shadow:var(--shadow)}
+details.gctl>summary{cursor:pointer;padding:8px 14px;font-size:12.5px;display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;color:var(--muted)}
+details.gctl>summary b{color:var(--text)}
+.gbody{display:grid;gap:12px;padding:4px 14px 14px}
+.gbtns{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.gbtns .btn[hidden]{display:none}
+.gforms{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px}
+.gform{border:1px solid var(--border);border-radius:10px;padding:10px 12px;display:grid;gap:8px;background:var(--soft)}
+.gform h4{margin:0;font-size:12px;text-transform:uppercase;letter-spacing:.5px;color:var(--muted)}
+.gform label{display:grid;gap:3px;font-size:12px;color:var(--muted);font-weight:600}
+.gform input,.gform select{border:1px solid var(--border);background:var(--panel);color:var(--text);border-radius:8px;padding:6px 8px;font:inherit;font-size:12.5px;min-width:0}
+.gform .row2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.gform .foot{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between}
+.gform .btn{padding:5px 12px;font-size:12px}
 .viewseg{display:inline-flex;border:1px solid var(--border);border-radius:12px;overflow:hidden;background:var(--panel);box-shadow:var(--shadow)}
 .viewseg button{border:0;background:transparent;color:var(--muted);padding:7px 20px;font:inherit;font-size:14px;font-weight:700;cursor:pointer;min-width:84px}
 .viewseg button.on[data-view="live"]{background:var(--down);color:#fff}
@@ -198,10 +220,47 @@ footer{margin:8px 0 28px;color:var(--muted);font-size:12px;display:flex;flex-wra
 </div>
 <main>
   <div class="banner" id="banner" role="alert"></div>
+  <div class="alerts" id="alerts" aria-live="polite"></div>
   <div class="moneystrip">
     <section class="summary" id="summary" aria-label="Day summary"></section>
     <section class="summary funds" id="funds" aria-label="Dhan account funds"></section>
   </div>
+  <details class="gctl" id="gctl">
+    <summary><b>Global controls</b><span id="gsum"></span></summary>
+    <div class="gbody">
+      <div class="gbtns">
+        <button class="btn" type="button" data-g="pauseall" title="Stop new entries on every strategy (live and paper). Open positions keep their exits.">Pause all</button>
+        <button class="btn primary" type="button" data-g="startall" id="gStartAll">Start all</button>
+        <button class="btn danger" type="button" data-g="halt" id="gHalt" title="Pauses every strategy and stops feeds and alerts. Does NOT close positions.">Emergency Halt</button>
+        <button class="btn primary" type="button" data-g="resume" id="gResume" hidden>Resume monitoring</button>
+        <span class="lmsg" id="gmsg"></span>
+      </div>
+      <div class="gforms">
+        <form class="gform" data-gf="profit">
+          <h4>Profit halt</h4>
+          <label>Halt when after-charges P&amp;L (account flat) exceeds ₹<input data-k="closed_profit_halt_rupees" type="number" min="1" step="1" placeholder="off"></label>
+          <div class="foot"><span class="viewnote">Blank turns it off. A halt pauses everything; it closes nothing.</span><button class="btn primary" type="submit">Save</button></div>
+          <div class="lmsg" data-msg></div>
+        </form>
+        <form class="gform" data-gf="floor">
+          <h4>Daily P&amp;L floor (live)</h4>
+          <label>Exit and pause all if live P&amp;L falls back to ₹<input data-k="threshold" type="number" step="1" placeholder="off"></label>
+          <div class="foot"><span class="viewnote" data-k="floornote">A trailing floor: it must be below today's running P&amp;L.</span><button class="btn primary" type="submit">Save</button></div>
+          <div class="lmsg" data-msg></div>
+        </form>
+        <form class="gform" data-gf="policy">
+          <h4>Entry policy</h4>
+          <div class="row2">
+            <label>Parallel positions<select data-k="allow_parallel_strategy_positions"><option value="true">Allowed</option><option value="false">Not allowed</option></select></label>
+            <label>Opposite positions<select data-k="allow_opposite_strategy_positions"><option value="false">Not allowed</option><option value="true">Allowed</option></select></label>
+          </div>
+          <label>Live daily loss gate (₹)<input data-k="global_max_daily_loss_rupees" type="number" min="1" step="1" placeholder="off"></label>
+          <div class="foot"><span class="viewnote">Deployments are exempt from the parallel/opposite rules.</span><button class="btn primary" type="submit">Save</button></div>
+          <div class="lmsg" data-msg></div>
+        </form>
+      </div>
+    </div>
+  </details>
   <div class="board">
     <section id="posSec" aria-labelledby="posTitle">
       <div class="sechead"><h2 id="posTitle">Open positions</h2><span class="count" id="posCount">0</span></div>
@@ -1175,6 +1234,7 @@ function render(status){
   renderIdle();
   renderSummary(models,status);
   renderFunds(status,models);
+  renderAlerts(status,models);
   syncChartUi();
   refreshChart(false);
 }
@@ -1192,6 +1252,98 @@ function noneLine(host,html){
   if(el.innerHTML!==html)el.innerHTML=html;
   if(host.lastElementChild!==el)host.appendChild(el);
 }
+
+/* ---------- halt / pause alerts and global controls ---------- */
+function put(url,body){
+  return fetch(url,{method:'PUT',cache:'no-store',headers:{'Content-Type':'application/json','X-Requested-With':'quick-scalp-dashboard'},body:JSON.stringify(body||{})})
+    .then(function(r){return r.json().catch(function(){return {}}).then(function(j){if(!r.ok||j.ok===false)throw new Error(j.detail||j.error||('Request failed ('+r.status+')'));return j})});
+}
+function money0(v){var n=num(v);return n===null?'—':inr(n,0)}
+var alertSig='';
+function renderAlerts(status,models){
+  var g=status.global_risk||{},rows=[],paused=(status.recovery||{}).restart_paused_strategies||[];
+  if(g.operational_halted){
+    rows.push('<div class="alert halt" data-alert="halt"><span class="grow">⛔ <b>Bot halted'+(g.halted_at?' since '+esc(editTime(g.halted_at)):'')+'</b> — '+
+      esc(g.halt_reason||'Emergency Halt')+'. Every strategy is paused and feeds and alerts are stopped. Open positions are <b>not</b> closed.'+
+      (/Profit halt/.test(g.halt_reason||'')&&num(g.closed_profit_halt_rupees)!==null?' Resuming while profit is still above '+esc(money0(g.closed_profit_halt_rupees))+' halts again; raise or turn off the profit halt first.':'')+
+      '</span><button class="btn primary" type="button" data-g="resume">Resume monitoring</button></div>');
+  }else{
+    var mine=models.filter(function(m){return paused.indexOf(m.s.strategy_id||m.def.key)>=0&&m.s.manual_paused});
+    if(mine.length)rows.push('<div class="alert warn" data-alert="restart"><span class="grow">⏸ <b>'+mine.length+' '+view.toUpperCase()+' strateg'+(mine.length===1?'y is':'ies are')+
+      ' paused since the last restart</b> and take no entries until started: '+esc(mine.map(function(m){return m.def.title}).join(', '))+
+      '</span><button class="btn primary" type="button" data-g="startall">Start all '+view.toUpperCase()+'</button></div>');
+  }
+  if(g.global_pnl_lock_triggered)rows.push('<div class="alert warn" data-alert="floor"><span class="grow">🔒 <b>Daily P&amp;L floor '+esc(money0(g.global_pnl_lock))+' was hit</b> — strategies were paused.</span></div>');
+  var sig=rows.join('');if(sig!==alertSig){alertSig=sig;$('alerts').innerHTML=sig}
+  // panel summary and button state
+  setHtml($('gsum'),(g.operational_halted?'<b class="neg">HALTED</b> · ':'')+'profit halt <b>'+(num(g.closed_profit_halt_rupees)===null?'off':esc(money0(g.closed_profit_halt_rupees)))+'</b>'+
+    ' · daily floor <b>'+(num(g.global_pnl_lock)===null?'off':esc(money0(g.global_pnl_lock)))+'</b>'+
+    ' · parallel '+(g.allow_parallel_strategy_positions===false?'no':'yes')+' · opposite '+(g.allow_opposite_strategy_positions?'yes':'no'));
+  $('gHalt').hidden=!!g.operational_halted;$('gResume').hidden=!g.operational_halted;
+  setText($('gStartAll'),'Start all '+view.toUpperCase());
+  fillGlobalForms(g);
+}
+function fillGlobalForms(g){
+  document.querySelectorAll('#gctl form[data-gf]').forEach(function(f){
+    if(f.contains(document.activeElement)||f.getAttribute('data-dirty'))return;   // never overwrite an edit
+    var set=function(k,v){var el=f.querySelector('[data-k="'+k+'"]');if(el&&el.tagName!=='SPAN'){var t=v===null||v===undefined?'':String(v);if(el.value!==t)el.value=t}};
+    var kind=f.getAttribute('data-gf');
+    if(kind==='profit')set('closed_profit_halt_rupees',num(g.closed_profit_halt_rupees));
+    if(kind==='floor')set('threshold',num(g.global_pnl_lock));
+    if(kind==='policy'){set('allow_parallel_strategy_positions',g.allow_parallel_strategy_positions===false?'false':'true');
+      set('allow_opposite_strategy_positions',g.allow_opposite_strategy_positions?'true':'false');set('global_max_daily_loss_rupees',num(g.global_max_daily_loss))}
+  });
+}
+function gsay(el,cls,text){el.className='lmsg '+cls;el.textContent=text}
+function bulk(kind){
+  var msg=$('gmsg'),all=collect(lastStatus||{}),list;
+  if(kind==='pauseall'){
+    list=all.filter(function(m){return m.group!=='off'&&!m.s.manual_paused});
+    if(!list.length){gsay(msg,'','Everything is already paused');return}
+    if(!window.confirm('Pause new entries on all '+list.length+' running strateg'+(list.length===1?'y':'ies')+' (live and paper)? Open positions keep their exits.'))return;
+  }else{
+    list=all.filter(function(m){return m.mode===view&&m.group!=='off'&&m.s.manual_paused});
+    if(!list.length){gsay(msg,'','Nothing is paused in '+view.toUpperCase());return}
+    if(!window.confirm('Start '+list.length+' '+view.toUpperCase()+' strateg'+(list.length===1?'y':'ies')+': '+list.map(function(m){return m.def.title}).join(', ')+'?'+
+      (view==='live'?'\n\nThey place REAL orders when their entry conditions are met.':'')))return;
+  }
+  var action=kind==='pauseall'?'pause':'start',done=0,failed=[];
+  gsay(msg,'',(action==='pause'?'Pausing':'Starting')+' '+list.length+'…');
+  list.reduce(function(chain,m){return chain.then(function(){var req=actionRequest(m,action);
+    return post(req[0],req[1]).then(function(){done++}).catch(function(e){failed.push(m.def.title+': '+e.message)})})},Promise.resolve())
+    .then(function(){gsay(msg,failed.length?'bad':'good',(action==='pause'?'Paused ':'Started ')+done+(failed.length?' · failed: '+failed.join('; '):''));poll()});
+}
+function haltOrResume(kind){
+  var msg=$('gmsg');
+  if(kind==='halt'&&!window.confirm('Emergency Halt pauses every strategy and stops market/order feeds and Telegram alerts. It does NOT close broker positions. Continue?'))return;
+  if(kind==='resume'&&!window.confirm('Resume feeds and alerts? Every strategy stays paused until you start it.'))return;
+  gsay(msg,'',kind==='halt'?'Halting…':'Resuming…');
+  post(kind==='halt'?'/api/operations/emergency-halt':'/api/operations/resume-monitoring',{})
+    .then(function(r){gsay(msg,'good',r.message||'Done');poll()}).catch(function(e){gsay(msg,'bad',e.message);banner(e.message)});
+}
+document.addEventListener('click',function(e){
+  var b=e.target.closest('[data-g]');if(!b)return;var g=b.getAttribute('data-g');
+  if(g==='pauseall'||g==='startall')bulk(g);else haltOrResume(g);
+});
+document.querySelectorAll('#gctl form[data-gf]').forEach(function(f){
+  f.addEventListener('input',function(){f.setAttribute('data-dirty','1')});
+  f.addEventListener('change',function(){f.setAttribute('data-dirty','1')});
+  f.addEventListener('submit',function(e){
+    e.preventDefault();var kind=f.getAttribute('data-gf'),msg=f.querySelector('[data-msg]'),val=function(k){return f.querySelector('[data-k="'+k+'"]').value};
+    var url,body;
+    if(kind==='profit'){var v=val('closed_profit_halt_rupees');
+      if(v===''&&!window.confirm('Turn the profit halt off? The bot will keep trading however much profit is made.'))return;
+      url='/risk/entry-policy';body={closed_profit_halt_rupees:v===''?null:Number(v)}}
+    else if(kind==='floor'){var t=val('threshold');url='/risk/pnl-lock';body={threshold:t===''?null:Number(t)}}
+    else{var gate=val('global_max_daily_loss_rupees');url='/risk/entry-policy';
+      body={allow_parallel_strategy_positions:val('allow_parallel_strategy_positions')==='true',
+            allow_opposite_strategy_positions:val('allow_opposite_strategy_positions')==='true',
+            global_max_daily_loss_rupees:gate===''?null:Number(gate)}}
+    gsay(msg,'','Saving…');
+    put(url,body).then(function(r){f.removeAttribute('data-dirty');gsay(msg,'good',r.message||'Saved');poll()})
+      .catch(function(err){gsay(msg,'bad',err.message)});
+  });
+});
 function banner(text){var b=$('banner');b.textContent=text||'';b.className='banner'+(text?' on':'')}
 function poll(){
   if(polling||document.hidden)return;polling=true;

@@ -42,6 +42,17 @@ MARKET_OPEN = time(9, 15)
 QUICK_SCALP_PREWARM_AT = time(9, 15, 5)
 PREPARE_AT = time(9, 16)
 MARKET_CLOSED = time(15, 31)
+DEFAULT_PROFIT_HALT_RUPEES = 20000.0
+
+
+def _profit_halt_value(raw: Any) -> float | None:
+    """A saved/entered profit-halt threshold: positive rupees, or None (disabled)."""
+    if raw in (None, '', 0, 0.0):
+        return None
+    value = float(raw)
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError('Profit halt must be a positive amount, or blank to disable it')
+    return value
 GREEKS_REFRESH_SECONDS = 30      # option-chain delta refresh for the dashboard and trade records
 GREEKS_MAX_AGE_SECONDS = 120     # older deltas are not shown or recorded
 # Option exchange -> the index whose option chain carries those contracts' greeks.
@@ -77,6 +88,13 @@ class TradingBot:
         self.global_pnl_lock_triggered = bool(
             saved_policy.get("global_pnl_lock_triggered", False))
         self.operational_halted = bool(saved_policy.get("operational_halted", False))
+        # Why / when the bot halted (shown on the Dashboard); kept until monitoring resumes.
+        self.halt_reason = saved_policy.get("halt_reason") if self.operational_halted else None
+        self.halted_at = saved_policy.get("halted_at") if self.operational_halted else None
+        # After-charges profit halt: Rs20,000 unless changed on the Dashboard; None disables it.
+        self.closed_profit_halt_rupees = (
+            _profit_halt_value(saved_policy["closed_profit_halt_rupees"])
+            if "closed_profit_halt_rupees" in saved_policy else DEFAULT_PROFIT_HALT_RUPEES)
         for name in (
                 "allow_parallel_strategy_positions",
                 "allow_opposite_strategy_positions"):
@@ -430,8 +448,10 @@ class TradingBot:
                     overall = sum(self._number(row, "realizedProfit", "realizedPnl")
                                   + self._number(row, "unrealizedProfit", "unrealizedPnl")
                                   for row in snapshot["positions"])
-                    if overall - charges > 20000:
-                        self._emergency_halt()
+                    limit = getattr(self, 'closed_profit_halt_rupees', DEFAULT_PROFIT_HALT_RUPEES)
+                    if limit is not None and overall - charges > limit:
+                        self._emergency_halt(reason=f'Profit halt: after-charges P&L Rs{overall - charges:,.0f} '
+                                                    f'above Rs{limit:,.0f}')
                         return False, "AFTER_CHARGES_PROFIT_HALT"
 
         # The overall daily loss gate applies only to real-money entries.
@@ -718,6 +738,10 @@ class TradingBot:
             "global_pnl_lock_triggered": getattr(
                 self, "global_pnl_lock_triggered", False),
             "operational_halted": getattr(self, "operational_halted", False),
+            "halt_reason": getattr(self, "halt_reason", None),
+            "halted_at": getattr(self, "halted_at", None),
+            "closed_profit_halt_rupees": getattr(self, "closed_profit_halt_rupees",
+                                                 DEFAULT_PROFIT_HALT_RUPEES),
         }
         self.store.save_runtime_settings("global", values, strategy_id="GLOBAL")
 
@@ -947,9 +971,12 @@ class TradingBot:
         return result
 
     def _enforce_closed_profit_halt(self, *, before_entry: bool = False) -> bool:
-        """Halt at > Rs20,000 net account profit, only after live exposure is flat."""
+        """Halt above the profit-halt threshold (net account profit), only once live exposure is flat."""
         if getattr(self, 'operational_halted', False):
             return True
+        limit = getattr(self, 'closed_profit_halt_rupees', DEFAULT_PROFIT_HALT_RUPEES)
+        if limit is None:
+            return False
         if not hasattr(self, '_account_snapshot_at'):
             return False
         if any(worker.position is not None and worker.mode == 'live'
@@ -959,13 +986,13 @@ class TradingBot:
         net = account.get('approx_pnl_after_charges')
         if (account.get('error') or account.get('has_open_positions') is not False
                 or not isinstance(net, (int, float)) or isinstance(net, bool)
-                or not math.isfinite(net) or net <= 20000):
+                or not math.isfinite(net) or net <= limit):
             return False
         self.store.event('CRITICAL', 'CLOSED_PROFIT_KILL_SWITCH',
-                         strategy_id='GLOBAL', threshold=20000,
+                         strategy_id='GLOBAL', threshold=limit,
                          approx_pnl_after_charges=net,
                          estimated_charges=account.get('estimated_charges'))
-        self._emergency_halt()
+        self._emergency_halt(reason=f'Profit halt: after-charges P&L Rs{net:,.0f} above Rs{limit:,.0f}')
         return True
 
     def _enqueue(self, kind: str, value: Any) -> None:
@@ -1132,9 +1159,11 @@ class TradingBot:
                 "message": "Dhan credentials verified; market and order feeds are reconnecting",
                 "token_validity": profile.get("tokenValidity")}
 
-    def _emergency_halt(self) -> dict[str, Any]:
+    def _emergency_halt(self, reason: str = 'Emergency Halt pressed') -> dict[str, Any]:
         """Stop engine inputs and alerts while leaving the dashboard available."""
         self.operational_halted = True
+        self.halt_reason = reason
+        self.halted_at = datetime.now(IST).isoformat(timespec='seconds')
         self._stop_entry_snapshot_refresh()
         manual = getattr(self, 'manual_positions', None)
         if manual is not None:
@@ -1157,7 +1186,7 @@ class TradingBot:
         service = getattr(self.rest, '_history_service', None)
         if service is not None:
             service.stop()
-        self.store.event("CRITICAL", "OPERATIONAL_HALT", source="dashboard",
+        self.store.event("CRITICAL", "OPERATIONAL_HALT", source="dashboard", reason=reason,
                          strategy_id="GLOBAL")
         return {"ok": True,
                 "message": "Bot halted: entries, feeds and Telegram alerts stopped; dashboard remains available"}
@@ -1172,6 +1201,7 @@ class TradingBot:
             return {"ok": False, "status_code": 401,
                     "error": f"Dhan credential validation failed: {exc}"}
         self.operational_halted = False
+        self.halt_reason = self.halted_at = None
         start_history = getattr(self.rest, 'start_history_service', None)
         if start_history is not None:
             start_history()
@@ -2252,6 +2282,13 @@ class TradingBot:
                     return {"ok": False, "status_code": 422,
                             "error": "global_max_daily_loss_rupees must be a positive number or blank"}
             values["global_max_daily_loss_rupees"] = loss_limit
+            if "closed_profit_halt_rupees" in payload:
+                try:
+                    self.closed_profit_halt_rupees = _profit_halt_value(payload["closed_profit_halt_rupees"])
+                except (TypeError, ValueError) as exc:
+                    return {"ok": False, "status_code": 422, "error": str(exc)}
+                self.store.event("WARNING", "PROFIT_HALT_THRESHOLD_SET", strategy_id="GLOBAL",
+                                 threshold=self.closed_profit_halt_rupees)
             for name, value in values.items():
                 object.__setattr__(self.settings, name, value)
             if hasattr(self, "global_pnl_lock"):
@@ -3337,6 +3374,10 @@ class TradingBot:
             "sensex_existing_strategy": sensex_existing_status,
             "sensex_ma_crossover_strategy": sensex_merged_status,
             "global_risk": {
+                "halt_reason": getattr(self, "halt_reason", None),
+                "halted_at": getattr(self, "halted_at", None),
+                "closed_profit_halt_rupees": getattr(self, "closed_profit_halt_rupees",
+                                                      DEFAULT_PROFIT_HALT_RUPEES),
                 "combined_realized_pnl": combined_pnl,
                 "live_realized_pnl": pnl_by_mode["live"]["realized_pnl"],
                 "paper_realized_pnl": pnl_by_mode["paper"]["realized_pnl"],

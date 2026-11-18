@@ -63,6 +63,29 @@ const until = async (page, fn, arg, timeout = 10000) => {
       assert.deepEqual(await page.$$eval('#waiting .card h3', els => els.map(e => e.textContent)), ['Nifty Quick Scalp']);
       assert.equal(await page.locator('.empty, #empty').count(), 0, 'no placeholder card');
       assert(/Today · LIVE/.test(await page.textContent('#summary')));
+      // global controls: summary shows the profit halt and policy; no halt banner while running
+      assert(/profit halt ₹20,000/.test(await page.textContent('#gsum')), 'profit halt in the controls summary');
+      assert.equal(await page.locator('.alert.halt').count(), 0, 'no halt banner while running');
+      await page.click('#gctl > summary');
+      assert.equal(await page.evaluate(() => getComputedStyle(document.getElementById('gResume')).display), 'none', 'Resume hidden while running');
+      assert.equal(await page.inputValue('#gctl [data-k=closed_profit_halt_rupees]'), '20000');
+      await page.fill('#gctl [data-k=closed_profit_halt_rupees]', '30000');
+      const savedHalt = page.waitForRequest(r => r.url().endsWith('/risk/entry-policy') && r.method() === 'PUT');
+      await page.click('#gctl form[data-gf=profit] button[type=submit]');
+      assert.deepEqual(JSON.parse((await savedHalt).postData()), { closed_profit_halt_rupees: 30000 });
+      // a halted bot gets a red banner with the reason and a Resume action
+      // render and read in one step: the 2 s poll redraws the real (running) state right after
+      const halted = await page.evaluate(async () => {
+        const s = await (await fetch('/api/status')).json();
+        Object.assign(s.global_risk, { operational_halted: true, halted_at: new Date().toISOString(),
+                                       halt_reason: 'Profit halt: after-charges P&L Rs21,691 above Rs20,000' });
+        window.__updated.render(s);
+        const banner = document.querySelector('.alert.halt');
+        return { text: banner ? banner.textContent : '', resume: !!(banner && banner.querySelector('[data-g=resume]')),
+                 haltHidden: getComputedStyle(document.getElementById('gHalt')).display === 'none' };
+      });
+      assert(/Bot halted since \d\d:\d\d/.test(halted.text) && /Profit halt/.test(halted.text) && /halts again/.test(halted.text), halted.text);
+      assert(halted.resume && halted.haltHidden, 'resume action shown, Emergency Halt hidden while halted');
       assert(/Floating\+₹4,063peak \+₹5,211/.test(await page.textContent('#summary')), 'floating tile shows the peak');
       // the Dhan account's funds, margin used and available margin
       const funds = await page.textContent('#funds');
@@ -150,6 +173,9 @@ const until = async (page, fn, arg, timeout = 10000) => {
       assert.deepEqual(await page.$$eval('#idle .t', els => els.map(e => e.textContent)),
                        ['Sensex Quick Scalp', 'N2 · 5m exit'], 'paused strategies are listed, not carded');
       assert(/Today · PAPER/.test(await page.textContent('#summary')));
+      // paper strategies paused since the restart are called out with a Start-all action
+      assert(/paused since the last restart/.test(await page.textContent('#alerts')), 'restart-pause banner');
+      assert(/Sensex Quick Scalp/.test(await page.textContent('.alert.warn')), 'names the paused strategies');
       const paperPos = page.locator('#positions .card').first();
       assert(/NIFTY-22500-PE/.test(await paperPos.locator('.posbox').textContent()));
       // booked + floating: N2 booked 715, floating (118-121)*130 = -390  => +325

@@ -747,8 +747,9 @@ def test_closed_profit_halt_requires_flat_valid_net_profit(tmp_path, net, open_p
     bot._dhan_account_snapshot = lambda **kwargs: dict(
         approx_pnl_after_charges=net, has_open_positions=open_position,
         error=error, estimated_charges=500)
-    def halt():
+    def halt(reason='Emergency Halt pressed'):
         calls.append('halt')
+        assert 'Profit halt' in reason and '20,000' in reason
         bot.operational_halted = True
     bot._emergency_halt = halt
     assert bot._enforce_closed_profit_halt() is expected
@@ -756,6 +757,41 @@ def test_closed_profit_halt_requires_flat_valid_net_profit(tmp_path, net, open_p
     if expected:
         assert bot._enforce_closed_profit_halt()
         assert calls == ['halt']
+
+
+def policy_bot(tmp_path):
+    bot = reset_bot(tmp_path)
+    for name, value in (("allow_parallel_strategy_positions", True), ("allow_opposite_strategy_positions", False),
+                        ("global_max_daily_loss_rupees", None)):
+        setattr(bot.settings, name, value)
+    bot.global_pnl_lock, bot.global_pnl_lock_triggered = None, False
+    return bot
+
+
+@pytest.mark.parametrize('threshold,net,expected', [(30000, 25000, False), (30000, 30000.5, True), (None, 99999, False)])
+def test_profit_halt_threshold_is_configurable_and_can_be_disabled(tmp_path, threshold, net, expected):
+    bot = policy_bot(tmp_path)
+    bot._account_snapshot_at = 0
+    bot.operational_halted = False
+    result = bot._handle_control('cross_strategy_settings', {'closed_profit_halt_rupees': threshold})
+    assert result['ok'] and bot.closed_profit_halt_rupees == threshold
+    bot._dhan_account_snapshot = lambda **kwargs: dict(
+        approx_pnl_after_charges=net, has_open_positions=False, error=None, estimated_charges=500)
+    halted = []
+    bot._emergency_halt = lambda reason='': halted.append(reason)
+    bot._enforce_closed_profit_halt()
+    assert bool(halted) is expected
+    saved = bot.store.load_runtime_settings('global', strategy_id='GLOBAL')
+    assert saved['closed_profit_halt_rupees'] == threshold                 # kept across restarts
+
+
+@pytest.mark.parametrize('bad', [-5, 'abc', float('nan')])
+def test_profit_halt_threshold_rejects_bad_values(tmp_path, bad):
+    bot = policy_bot(tmp_path)
+    before = getattr(bot, 'closed_profit_halt_rupees', 20000.0)
+    result = bot._handle_control('cross_strategy_settings', {'closed_profit_halt_rupees': bad})
+    assert result['ok'] is False and result['status_code'] == 422
+    assert getattr(bot, 'closed_profit_halt_rupees', 20000.0) == before
 
 
 def test_closed_profit_halt_waits_for_tracked_live_position(tmp_path):
