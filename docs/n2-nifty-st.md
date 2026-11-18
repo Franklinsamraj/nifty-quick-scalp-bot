@@ -47,6 +47,23 @@ Sensex S2 now requires all three indices on both 5m and 3m. N4 retains its Nifty
 The session simulator's N2 preset uses Nifty 5m direction, Nifty 3m arming, and Nifty 1m plus the option-pair 1m confirmation; its documented
 approximate fill and re-entry limitations still apply.
 
+## Premium and delta strike selection
+
+Strike selection can be ATM ± offset, the strike trading nearest a target
+premium (e.g. ₹200), or the strike whose |delta| is nearest a target. With
+"order only", signals stay on the ATM/offset pair and only the order uses the
+picked strike; with "monitor and trade", the picked pair is also watched for the
+1m confirmation. The pick refreshes from the option chain every 60 s while flat
+and keeps the current strike while it stays within 25% of the premium target (or
+0.05 of the delta target).
+
+Only strikes that are actually trading are considered: a row with zero volume
+today, or a last price more than 1.5× outside its live bid/ask, is skipped. Far
+out-of-the-money strikes otherwise keep an old reference price. On 18 Nov 2026
+the Sensex 67500 PE showed 198.45 with no trades and a 0.25/3.95 quote, and was
+picked as the "₹200 PUT"; it never ticked, so every PUT entry was skipped on a
+stale quote. A picked strike that stops trading is replaced on the next refresh.
+
 ## Available-funds sizing and strike offsets
 
 N2 entry settings support fixed lots (the existing default), or maximum whole

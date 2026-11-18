@@ -150,6 +150,27 @@ def test_pick_nearest_premium_with_hysteresis():
     assert premium_strikes.pick({}, 200) is None
 
 
+
+def test_untraded_strikes_with_stale_last_price_are_never_picked():
+    # Real 18 Nov Sensex rows: far-OTM PEs keep an old last_price near 200 with no trades.
+    def pe(price, volume, oi, bid, ask, delta):
+        return {"pe": {"last_price": price, "volume": volume, "oi": oi, "top_bid_price": bid,
+                       "top_ask_price": ask, "greeks": {"delta": delta}}}
+    chain = {"67500.000000": pe(198.45, 0, 0, 0.25, 3.95, 0),
+             "67900.000000": pe(246.85, 0, 0, 0.15, 7.95, 0),
+             "81400.000000": pe(157.15, 36241360, 661180, 156.9, 157.35, -0.29),
+             "81500.000000": pe(190.65, 76350400, 1979400, 190.05, 190.6, -0.33),
+             "81600.000000": pe(228.2, 36009860, 850920, 227.35, 227.95, -0.38)}
+    assert set(premium_strikes.premiums(chain, "PUT")) == {81400.0, 81500.0, 81600.0}
+    assert premium_strikes.pick_pair(chain, 200)["PUT"] == 81500.0
+    # a held pick that stops trading is dropped instead of kept by hysteresis
+    assert premium_strikes.pick(premium_strikes.premiums(chain, "PUT"), 200, 67500.0) == 81500.0
+    assert premium_strikes.pick_pair_by_delta(chain, 0.38)["PUT"] == 81600.0
+    # a last price far outside a live quote is stale even with some volume
+    assert not premium_strikes.tradable({"last_price": 200, "volume": 5, "top_bid_price": 1, "top_ask_price": 4})
+    assert premium_strikes.tradable({"last_price": 200})          # rows without quote fields still count
+
+
 class FakeRest:
     def __init__(self):
         self.chain_calls = 0
