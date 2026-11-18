@@ -216,7 +216,7 @@ const until = async (page, fn, arg, timeout = 10000) => {
       assert.equal(await page.locator('#newFields [data-k]').count(), 10);       // Quick Scalp fields
       assert.equal(await page.inputValue('#new_entry_lots'), '3');                // from existing_strategy.trade_controls
       await page.check('input[name=type][value=N2]');
-      assert.equal(await page.locator('#newFields [data-k]').count(), 17);        // N2 fields
+      assert.equal(await page.locator('#newFields [data-k]').count(), 18);        // N2 fields (incl. target delta)
       assert(await page.locator('#newFields [data-k=target_premium]').evaluate(e => e.closest('.field').hidden), 'premium fields hidden for ATM');
       // lots 0 = size from available funds: the % field appears only then
       assert(await page.locator('#newFields [data-k=funds_percent]').evaluate(e => e.closest('.field').hidden), 'funds % hidden for fixed lots');
@@ -225,6 +225,14 @@ const until = async (page, fn, arg, timeout = 10000) => {
       await page.fill('#new_entry_lots', '2');
       await page.selectOption('#newFields [data-k=strike_mode]', 'PREMIUM');
       assert(!(await page.locator('#newFields [data-k=target_premium]').evaluate(e => e.closest('.field').hidden)), 'premium fields shown');
+      // Sensex ST: N2's form on Sensex, with delta strike selection
+      await page.check('input[name=type][value=ST_SENSEX]');
+      assert.equal(await page.locator('#newFields [data-k]').count(), 18, 'Sensex ST has the N2 fields');
+      await page.selectOption('#newFields [data-k=strike_mode]', 'DELTA');
+      const hidden = key => page.locator(`#newFields [data-k=${key}]`).evaluate(e => e.closest('.field').hidden);
+      assert(!(await hidden('target_delta')) && !(await hidden('premium_use')) && await hidden('target_premium'),
+             'DELTA shows target delta and its use, not the premium target');
+      assert(/Sensex 3m Supertrend/.test(await page.textContent('#newFields')), 'Sensex wording in the help');
       await page.check('input[name=type][value=QS_NIFTY]');
       await page.check('input[name=mode][value=live]');
       assert.equal(await page.textContent('#deploy'), 'Deploy to LIVE');

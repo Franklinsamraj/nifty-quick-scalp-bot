@@ -215,6 +215,76 @@ def test_premium_lookup_is_throttled(tmp_path, monkeypatch):
     assert rest.chain_calls == 0
 
 
+# ----------------------------------------------------------- delta strikes
+DELTA_CHAIN = {f"{strike}.000000": {"ce": {"last_price": 100, "security_id": strike + 1, "greeks": {"delta": ce}},
+                                    "pe": {"last_price": 100, "security_id": strike + 2, "greeks": {"delta": pe}}}
+               for strike, ce, pe in ((24900, 0.71, -0.28), (25000, 0.56, -0.43), (25100, 0.41, -0.58),
+                                      (25200, 0.27, -0.72))}
+
+
+def test_pick_nearest_delta_with_hysteresis():
+    assert premium_strikes.pick_pair_by_delta(DELTA_CHAIN, 0.5) == {"CALL": 25000.0, "PUT": 25000.0}
+    assert premium_strikes.pick_pair_by_delta(DELTA_CHAIN, 0.3) == {"CALL": 25200.0, "PUT": 24900.0}
+    calls = premium_strikes.deltas(DELTA_CHAIN, "CALL")
+    assert premium_strikes.pick_delta(calls, 0.45, 25000.0) == 25100.0   # 0.56 is 0.11 away: moves to 0.41
+    assert premium_strikes.pick_delta(calls, 0.52, 25000.0) == 25000.0   # kept while within +/-0.05
+    assert premium_strikes.pick_delta(calls, 0.45, 25100.0) == 25100.0
+    assert premium_strikes.pick_delta({}, 0.5) is None and premium_strikes.pick_delta(calls, 1.2) is None
+
+
+class DeltaRest(FakeRest):
+    def fresh_option_chain(self, expiry, sid, seg):
+        self.chain_calls += 1
+        return DELTA_CHAIN
+
+
+def delta_worker(tmp_path, monkeypatch, use, target=0.3):
+    w = setup_worker(tmp_path, monkeypatch)
+    w.expiry = NOW.date()
+    call = Instrument("3001", "NSE_FNO", "OPTIDX", "N 25200 CE", 25200, "CALL", NOW.date(), 65, 0.05)
+    put = Instrument("3002", "NSE_FNO", "OPTIDX", "N 24900 PE", 24900, "PUT", NOW.date(), 65, 0.05)
+    monkeypatch.setattr("quick_scalp_live.ma_worker.MaCrossoverWorker._contracts",
+                        lambda self, rest, spot, now, strikes=None: (call, put))
+    w.update_trade_controls({"strike_mode": "DELTA", "target_delta": target, "premium_use": use,
+                             "exit_rule": "INDEX_ST_3M"})
+    added = []
+    w._premium_maintain(NOW, DeltaRest(), added.extend)
+    return w, call, put, added
+
+
+def test_delta_both_mode_monitors_and_trades_the_delta_strikes(tmp_path, monkeypatch):
+    w, *_ = delta_worker(tmp_path, monkeypatch, "BOTH")
+    assert w._premium_picks == {"CALL": 25200.0, "PUT": 24900.0}
+    assert w._selected_strikes(25040) == (25200.0, 24900.0)   # monitored strikes follow delta, not ATM
+    status = w.status({})["premium_strikes"]
+    assert status["basis"] == "DELTA" and status["target"] == 0.3 and status["mode"] == "BOTH"
+
+
+def test_delta_trade_mode_orders_the_delta_strike(tmp_path, monkeypatch):
+    w, call, put, added = delta_worker(tmp_path, monkeypatch, "TRADE")
+    assert added == [call, put]
+    w.on_tick(Tick("3001", NOW, 61.0))
+    w.enter("CALL", NOW + timedelta(seconds=2))
+    assert w.position.security_id == "3001" and w.position.entry_price == 61.0
+
+
+@pytest.mark.parametrize("bad", [0, 0.01, 0.99, 1.5, "x"])
+def test_target_delta_is_validated(tmp_path, monkeypatch, bad):
+    w = setup_worker(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match="delta"):
+        w.update_trade_controls({"strike_mode": "DELTA", "target_delta": bad})
+    assert w.trade_controls()["strike_mode"] == "ATM"
+
+
+def test_entry_signature_separates_index_and_delta_target(tmp_path, monkeypatch):
+    w = setup_worker(tmp_path, monkeypatch)
+    w.update_trade_controls({"strike_mode": "DELTA", "target_delta": 0.4, "premium_use": "BOTH"})
+    signature = w.entry_signature()
+    assert "NIFTY" in signature and 0.4 in signature
+    w.update_trade_controls({"target_delta": 0.45})
+    assert w.entry_signature() != signature
+
+
 # ------------------------------------------------- Quick Scalp funds sizing
 def qs_funds_worker(tmp_path, monkeypatch, available, percent):
     w = make_worker(ExistingStrategyWorker, tmp_path, monkeypatch)

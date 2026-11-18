@@ -219,6 +219,42 @@ def test_position_command_edits_only_the_open_position(tmp_path):
     assert worker.trade_controls()["target_points"] == 10                       # saved settings still untouched
 
 
+def test_sensex_st_deploys_n2_rules_on_sensex(tmp_path):
+    from quick_scalp_live.nifty_st_worker import NiftyStWorker
+    bot = make_bot(tmp_path)
+    # the engine's Sensex settings: Sensex index, BSE options, 100-point strikes
+    bot._sensex_settings = SimpleNamespace(**{**vars(bot.settings), "index_name": "SENSEX",
+                                              "nifty_security_id": "51", "ma_crossover_nifty_security_id": "51",
+                                              "option_exchange_segment": "BSE_FNO", "strike_step": 100})
+    created = create(bot, "ST_SENSEX", "Sensex ST weekly",
+                     params={"strike_mode": "DELTA", "target_delta": 0.4, "premium_use": "BOTH"})
+    sid = created["deployment"]["strategy_id"]
+    assert sid == "SENSEX_ST1_INDEX_CONSENSUS" and is_deployment_id(sid)
+    worker = bot.deployments.deployed[sid]
+    assert isinstance(worker, NiftyStWorker) and worker.mode == "paper" and worker.manual_paused
+    assert worker.settings.index_name == "SENSEX" and worker.settings.option_exchange_segment == "BSE_FNO"
+    assert worker.index_key == "SENSEX" and list(worker.indices) == ["SENSEX"]
+    assert worker.nifty.security_id == "51"
+    assert worker._selected_strikes(83012) == (83000, 83000)                 # ATM on 100-point strikes
+    controls = worker.trade_controls()
+    assert (controls["strike_mode"], controls["target_delta"], controls["premium_use"]) == ("DELTA", 0.4, "BOTH")
+    signal = worker._signal()
+    assert set(signal.checks["CALL"]) == {"SENSEX_5M", "SENSEX_3M"}
+    assert "WAITING" in signal.blocking_reason and "SENSEX" in signal.blocking_reason
+    assert worker.entry_signature()[1] == "SENSEX"                          # never combined with Nifty N2
+    from quick_scalp_live.broker import DhanLiveBroker
+    assert DhanLiveBroker._position_exchange(SimpleNamespace(_exchange_by_security={}),
+                                             SimpleNamespace(strategy_id=sid, security_id="9")) == "BSE_FNO"
+
+
+def test_sensex_st_needs_sensex_enabled(tmp_path):
+    bot = make_bot(tmp_path)
+    object.__setattr__(bot.settings, "sensex_enabled", False) if not isinstance(bot.settings, SimpleNamespace) \
+        else setattr(bot.settings, "sensex_enabled", False)
+    refused = create(bot, "ST_SENSEX", "Sensex ST")
+    assert refused["ok"] is False and refused["status_code"] == 422
+
+
 def test_paper_deployments_never_feed_the_live_pnl_lock_or_policy(tmp_path):
     bot = make_bot(tmp_path)
     create(bot, "QS_NIFTY")

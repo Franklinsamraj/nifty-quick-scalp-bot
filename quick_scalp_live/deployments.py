@@ -50,13 +50,18 @@ LIVE_CONFIRMATION = "LIVE"
 
 # The id *format* is load-bearing (see trade_controls.is_s1, broker exchange and
 # stop-anchoring rules): QS ids must end _EXISTING, Sensex ids must start
-# SENSEX_, N2 ids must end _INDEX_CONSENSUS and must not start SENSEX_.
+# SENSEX_ (BSE_FNO orders), N2-family ids (N2 and Sensex ST) must end
+# _INDEX_CONSENSUS; a Nifty N2 id must not start SENSEX_.
 TYPES: dict[str, dict[str, str]] = {
     "QS_NIFTY": dict(label="Nifty Quick Scalp", prefix="NIFTY_QS", suffix="_EXISTING"),
     "QS_SENSEX": dict(label="Sensex Quick Scalp", prefix="SENSEX_QS", suffix="_EXISTING"),
     "N2": dict(label="Nifty Supertrend (N2)", prefix="NIFTY_N2", suffix="_INDEX_CONSENSUS"),
+    # N2's rules on Sensex: Sensex 5m+3m ST(21,1) arm, option 1m confirmation, weekly expiry.
+    "ST_SENSEX": dict(label="Sensex ST", prefix="SENSEX_ST", suffix="_INDEX_CONSENSUS"),
 }
-ID_PATTERN = re.compile(r"^(NIFTY_QS|SENSEX_QS|NIFTY_N2)\d{1,5}(_EXISTING|_INDEX_CONSENSUS)$")
+ST_TYPES = ("N2", "ST_SENSEX")             # NiftyStWorker deployments (combined entries allowed)
+SENSEX_TYPES = ("QS_SENSEX", "ST_SENSEX")  # built on the Sensex settings
+ID_PATTERN = re.compile(r"^(NIFTY_QS|SENSEX_QS|NIFTY_N2|SENSEX_ST)\d{1,5}(_EXISTING|_INDEX_CONSENSUS)$")
 
 # Parameters accepted from the UI. Values are validated by the workers' own
 # update_trade_controls(), the single source of truth for ranges and rules.
@@ -65,8 +70,8 @@ QS_PARAMS = ("entry_lots", "funds_percent", "target_points", "target_percent", "
 N2_PARAMS = ("entry_lots", "target_points", "target_percent", "sl_points", "exit_rule",
              "exit_ladder", "partial_exit_lots", "partial_exit_price", "partial_exit_rule",
              "retrace_points", "retrace_percent", "funds_percent", "strike_mode",
-             "call_strike_offset", "put_strike_offset", "target_premium", "premium_use")
-ALLOWED_PARAMS = {"QS_NIFTY": QS_PARAMS, "QS_SENSEX": QS_PARAMS, "N2": N2_PARAMS}
+             "call_strike_offset", "put_strike_offset", "target_premium", "target_delta", "premium_use")
+ALLOWED_PARAMS = {"QS_NIFTY": QS_PARAMS, "QS_SENSEX": QS_PARAMS, "N2": N2_PARAMS, "ST_SENSEX": N2_PARAMS}
 
 
 def param_specs() -> dict[str, list[dict[str, Any]]]:
@@ -97,7 +102,8 @@ def param_specs() -> dict[str, list[dict[str, Any]]]:
         dict(key="retrace_multiplier", label="Retrace multiplier", kind="number", min=0.05, default=1.5),
         dict(key="retrace_percent", label="Retrace %", kind="select", default=0, options=[0, 10, 20]),
     ]
-    n2 = [
+    def st_specs(index):
+      return [
         dict(key="entry_lots", label="Lots", kind="int", min=0, max=100, default=1,
              help="0 = size each entry from available funds"),
         funds,
@@ -109,7 +115,7 @@ def param_specs() -> dict[str, list[dict[str, Any]]]:
              help="0 = no fixed stop"),
         dict(key="exit_rule", label="Trail / exit rule", kind="select", default="INDEX_ST_3M",
              options=sorted(NiftyStWorker.EXIT_RULES),
-             help="INDEX_ST_3M = hold until the Nifty 3m Supertrend reverses"),
+             help=f"INDEX_ST_3M = hold until the {index} 3m Supertrend reverses"),
         dict(key="exit_ladder", label="Profit-booking ladder", kind="ladder", default=[],
              help="Up to 3 levels: target in points or % of premium, exit lots or % of open lots. "
                   "Use instead of the single partial exit below."),
@@ -120,20 +126,24 @@ def param_specs() -> dict[str, list[dict[str, Any]]]:
         dict(key="retrace_points", label="Retrace points", kind="number", min=0, default=0),
         dict(key="retrace_percent", label="Retrace %", kind="select", default=0, options=[0, 10, 20]),
         dict(key="strike_mode", label="Strike selection", kind="select", default="ATM",
-             options=["ATM", "PREMIUM"],
-             help="ATM = ATM/ITM offsets below; PREMIUM = strike whose premium is nearest the target"),
+             options=["ATM", "PREMIUM", "DELTA"],
+             help="ATM = ATM +/- the offsets below; PREMIUM = strike whose premium is nearest the target; "
+                  "DELTA = strike whose delta is nearest the target delta"),
         dict(key="call_strike_offset", label="CE strike offset", kind="int", min=-10, max=10, default=0,
              help="Strikes from ATM: 2 = two strikes ITM, -3 = three strikes OTM (up to ±10)"),
         dict(key="put_strike_offset", label="PE strike offset", kind="int", min=-10, max=10, default=0,
              help="Strikes from ATM: 2 = two strikes ITM, -3 = three strikes OTM (up to ±10)"),
         dict(key="target_premium", label="Target premium (Rs)", kind="number", min=5, default=200,
              show_if=dict(strike_mode="PREMIUM")),
-        dict(key="premium_use", label="Premium strike is used for", kind="select", default="TRADE",
-             options=["TRADE", "BOTH"], show_if=dict(strike_mode="PREMIUM"),
-             help="TRADE = ATM/ITM gives the signal, the order buys the premium strike; "
-                  "BOTH = the premium strike gives the signal and is traded"),
-    ]
-    return {"QS_NIFTY": qs, "QS_SENSEX": qs, "N2": n2}
+        dict(key="target_delta", label="Target delta", kind="number", min=0.05, max=0.95, default=0.5,
+             show_if=dict(strike_mode="DELTA"),
+             help="0.50 = ATM-like; 0.30 = OTM; 0.70 = ITM. Uses the option chain's greeks, refreshed every minute"),
+        dict(key="premium_use", label="Picked strike is used for", kind="select", default="TRADE",
+             options=["TRADE", "BOTH"], show_if=dict(strike_mode=["PREMIUM", "DELTA"]),
+             help="TRADE = ATM/ITM gives the signal, the order buys the picked strike; "
+                  "BOTH = the picked strike gives the signal and is traded"),
+      ]
+    return {"QS_NIFTY": qs, "QS_SENSEX": qs, "N2": st_specs("Nifty"), "ST_SENSEX": st_specs("Sensex")}
 
 
 def _fail(status: int, message: str) -> dict[str, Any]:
@@ -325,7 +335,7 @@ class DeploymentManager:
 
     # ----------------------------------------------------------------- build
     def _settings_for(self, kind: str) -> Any:
-        return self.bot._sensex_settings if kind == "QS_SENSEX" else self.bot._paper_settings
+        return self.bot._sensex_settings if kind in SENSEX_TYPES else self.bot._paper_settings
 
     def _build(self, spec: dict[str, Any]) -> Any:
         bot, kind, sid = self.bot, spec["type"], spec["id"]
@@ -335,7 +345,7 @@ class DeploymentManager:
         if live:
             if getattr(bot, "live_broker", None) is None:
                 raise ValueError("Live broker is not configured")
-            live_broker = (CombinedEntryBroker(bot.live_broker, self) if kind == "N2"
+            live_broker = (CombinedEntryBroker(bot.live_broker, self) if kind in ST_TYPES
                            else bot.live_broker)
         if kind in ("QS_NIFTY", "QS_SENSEX"):
             worker = ExistingStrategyWorker(
@@ -515,7 +525,7 @@ class DeploymentManager:
             return _fail(422, "name must be 1-40 characters")
         if self.active_count() >= MAX_ACTIVE:
             return _fail(409, f"At most {MAX_ACTIVE} active deployments; retire one first")
-        if kind == "QS_SENSEX" and not getattr(self.bot.settings, "sensex_enabled", False):
+        if kind in SENSEX_TYPES and not getattr(self.bot.settings, "sensex_enabled", False):
             return _fail(422, "Sensex is disabled in configuration")
         params = self._clean_params(kind, payload.get("params"))
         if mode == "live":

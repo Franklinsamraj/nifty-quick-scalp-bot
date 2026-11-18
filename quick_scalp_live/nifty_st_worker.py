@@ -1,4 +1,8 @@
-"""N2: aligned completed Nifty 5m/3m arm, then option 1m confirmation."""
+"""N2 / Sensex ST: aligned completed index 5m/3m ST(21,1) arm, then option 1m confirmation.
+
+The index comes from settings.index_name (NIFTY for N2, SENSEX for Sensex ST); strikes,
+expiry (nearest weekly), lot size and exchange all follow those settings.
+"""
 from dataclasses import asdict
 from datetime import date, datetime, time, timedelta
 from types import SimpleNamespace
@@ -10,7 +14,11 @@ from .trade_controls import integer, positive
 from .ma_worker import IST
 from . import premium_strikes
 
-STRIKE_MODES = ('ATM', 'PREMIUM')
+# ATM: ATM +/- offset. PREMIUM: strike trading nearest a target premium. DELTA: strike whose
+# |delta| is nearest a target (from the option chain's greeks).
+STRIKE_MODES = ('ATM', 'PREMIUM', 'DELTA')
+PICKED_STRIKE_MODES = ('PREMIUM', 'DELTA')
+DEFAULT_TARGET_DELTA = 0.5
 PREMIUM_USES = ('TRADE', 'BOTH')
 PREMIUM_REFRESH_SECONDS = 60
 # Strikes from ATM: +N = N strikes in the money, -N = N out of the money.
@@ -60,9 +68,10 @@ class NiftyStWorker(IndexConsensusWorker):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.strategy_name = 'Nifty ST'
+        self.index_key = str(getattr(self.settings, 'index_name', 'NIFTY')).upper()
+        self.strategy_name = 'Sensex ST' if self.index_key == 'SENSEX' else 'Nifty ST'
         # Keep the existing strategy ID so settings, trades and risk state persist.
-        self.indices = {'NIFTY': self.nifty}
+        self.indices = {self.index_key: self.nifty}
         self._premium_picks = {}
         self._premium_future = None
         self._premium_key = None
@@ -82,14 +91,15 @@ class NiftyStWorker(IndexConsensusWorker):
         mode = str(saved.get('strike_mode', 'ATM')).upper()
         controls['strike_mode'] = mode if mode in STRIKE_MODES else 'ATM'
         controls['target_premium'] = float(saved.get('target_premium', 200) or 200)
+        controls['target_delta'] = float(saved.get('target_delta', DEFAULT_TARGET_DELTA) or DEFAULT_TARGET_DELTA)
         use = str(saved.get('premium_use', 'TRADE')).upper()
         controls['premium_use'] = use if use in PREMIUM_USES else 'TRADE'
         return controls
 
     def _premium_mode(self, controls=None):
-        """None, 'TRADE' (ATM/offset signal, premium-strike order) or 'BOTH'."""
+        """None, 'TRADE' (ATM/offset signal, picked-strike order) or 'BOTH' for PREMIUM/DELTA."""
         controls = controls or self.trade_controls()
-        return controls['premium_use'] if controls['strike_mode'] == 'PREMIUM' else None
+        return controls['premium_use'] if controls['strike_mode'] in PICKED_STRIKE_MODES else None
 
     def update_trade_controls(self, values):
         previous = self.trade_controls()
@@ -101,22 +111,28 @@ class NiftyStWorker(IndexConsensusWorker):
                              'PE strike offset', -MAX_STRIKE_OFFSET, MAX_STRIKE_OFFSET)
         strike_mode = str(values.get('strike_mode', previous['strike_mode'])).upper()
         if strike_mode not in STRIKE_MODES:
-            raise ValueError('Strike selection must be ATM or PREMIUM')
+            raise ValueError('Strike selection must be ATM, PREMIUM or DELTA')
         target_premium = positive(values.get('target_premium', previous['target_premium']),
                                   'Target premium')
         if not 5 <= target_premium <= 5000:
             raise ValueError('Target premium must be between 5 and 5000 rupees')
+        try:
+            target_delta = float(values.get('target_delta', previous['target_delta']))
+        except (TypeError, ValueError):
+            raise ValueError('Target delta must be a number between 0.05 and 0.95')
+        if not 0.05 <= target_delta <= 0.95:
+            raise ValueError('Target delta must be between 0.05 and 0.95')
         premium_use = str(values.get('premium_use', previous['premium_use'])).upper()
         if premium_use not in PREMIUM_USES:
-            raise ValueError('Premium strike use must be TRADE or BOTH')
-        if strike_mode == 'PREMIUM' and premium_use == 'TRADE':
+            raise ValueError('Picked strike use must be TRADE or BOTH')
+        if strike_mode in PICKED_STRIKE_MODES and premium_use == 'TRADE':
             rules = (str(values.get('exit_rule', previous['exit_rule'])).upper(),
                      str(values.get('partial_exit_rule', previous['partial_exit_rule'])).upper())
             if any(rule.startswith(('HELD_', 'OPPOSITE_')) for rule in rules):
-                raise ValueError('With the premium strike used only for the order, exits must follow '
-                                 'the Nifty index Supertrend (INDEX_ST_*), not held/opposite option rules')
-        premium_changed = (strike_mode, target_premium, premium_use) != (
-            previous['strike_mode'], previous['target_premium'], previous['premium_use'])
+                raise ValueError(f'With the picked strike used only for the order, exits must follow '
+                                 f'the {self.index_key.title()} index Supertrend (INDEX_ST_*), not held/opposite option rules')
+        premium_changed = (strike_mode, target_premium, target_delta, premium_use) != (
+            previous['strike_mode'], previous['target_premium'], previous['target_delta'], previous['premium_use'])
         offset_changed = (call_offset != previous['call_strike_offset'] or
                           put_offset != previous['put_strike_offset'] or premium_changed)
         self._updating_sizing = percent != previous['funds_percent'] or offset_changed
@@ -130,7 +146,7 @@ class NiftyStWorker(IndexConsensusWorker):
         saved.pop('strike_offset', None)
         saved.update(funds_percent=percent, call_strike_offset=call_offset,
                      put_strike_offset=put_offset, strike_mode=strike_mode,
-                     target_premium=target_premium, premium_use=premium_use)
+                     target_premium=target_premium, target_delta=round(target_delta, 3), premium_use=premium_use)
         if premium_changed:
             self._premium_picks, self._trade_contracts = {}, {}
             self._premium_checked, self._premium_future = 0.0, None
@@ -206,7 +222,7 @@ class NiftyStWorker(IndexConsensusWorker):
                 self.store.event('WARNING', 'PREMIUM_STRIKE_REFRESH_FAILED',
                                  strategy_id=self.strategy_id, error=str(exc))
                 return
-            if self._premium_key != (controls['target_premium'], use):
+            if self._premium_key != self._pick_key(controls, use):
                 return     # settings changed while the lookup ran
             self._apply_premium(picks, contracts, use, add)
             return
@@ -214,14 +230,17 @@ class NiftyStWorker(IndexConsensusWorker):
         if self._premium_checked and mono - self._premium_checked < PREMIUM_REFRESH_SECONDS:
             return
         self._premium_checked = mono
-        target, current = controls['target_premium'], dict(self._premium_picks)
+        by_delta = controls['strike_mode'] == 'DELTA'
+        target = controls['target_delta'] if by_delta else controls['target_premium']
+        current = dict(self._premium_picks)
         expiry, nifty = self.expiry, self.nifty
 
         def lookup():
             chain = rest.fresh_option_chain(expiry, nifty.security_id, nifty.exchange_segment)
-            picks = premium_strikes.pick_pair(chain, target, current)
+            picks = (premium_strikes.pick_pair_by_delta(chain, target, current) if by_delta
+                     else premium_strikes.pick_pair(chain, target, current))
             if picks.get('CALL') is None or picks.get('PUT') is None:
-                raise ValueError('Option chain has no priced CE/PE strikes')
+                raise ValueError('Option chain has no CE/PE ' + ('deltas' if by_delta else 'priced strikes'))
             contracts = None
             if use == 'TRADE':
                 call, put = super(IndexConsensusWorker, self)._contracts(
@@ -229,13 +248,18 @@ class NiftyStWorker(IndexConsensusWorker):
                 contracts = {'CALL': call, 'PUT': put}
             return picks, contracts
 
-        self._premium_key = (target, use)
+        self._premium_key = self._pick_key(controls, use)
         executor = getattr(self, 'history_executor', None)
         if executor is not None:
             self._premium_future = executor.submit(lookup)
             return
         picks, contracts = lookup()
         self._apply_premium(picks, contracts, use, add)
+
+    @staticmethod
+    def _pick_key(controls, use):
+        by_delta = controls['strike_mode'] == 'DELTA'
+        return (controls['strike_mode'], controls['target_delta'] if by_delta else controls['target_premium'], use)
 
     def _apply_premium(self, picks, contracts, use, add):
         self._premium_error = None
@@ -297,10 +321,11 @@ class NiftyStWorker(IndexConsensusWorker):
         """Deployments with equal signatures take identical entries (same signal,
         same strikes), so their entry orders may be combined."""
         c = self.trade_controls()
-        return (type(self).__name__, self.mode, self.product_type, c['strike_mode'],
+        return (type(self).__name__, self.index_key, self.mode, self.product_type, c['strike_mode'],
                 c['call_strike_offset'], c['put_strike_offset'],
-                c['target_premium'] if c['strike_mode'] == 'PREMIUM' else None,
-                c['premium_use'] if c['strike_mode'] == 'PREMIUM' else None)
+                c['target_premium'] if c['strike_mode'] == 'PREMIUM' else
+                c['target_delta'] if c['strike_mode'] == 'DELTA' else None,
+                c['premium_use'] if c['strike_mode'] in PICKED_STRIKE_MODES else None)
 
     def would_enter_now(self, side, now):
         """Side-effect-free copy of this worker's entry gate for ``side``.
@@ -448,21 +473,22 @@ class NiftyStWorker(IndexConsensusWorker):
                                    timeframe_minutes=timeframe_minutes)
         readings = {minutes: super(NiftyStWorker, self)._signal(
             now, timeframe_minutes=minutes) for minutes in (5, 3)}
-        trends = {minutes: signal.values.get('NIFTY', {}).get('trend')
+        key = self.index_key
+        trends = {minutes: signal.values.get(key, {}).get('trend')
                   for minutes, signal in readings.items()}
         valid = all(trend in {'UP', 'DOWN'} for trend in trends.values())
-        checks = {side: {f'NIFTY_{minutes}M': trend == direction
+        checks = {side: {f'{key}_{minutes}M': trend == direction
                          for minutes, trend in trends.items()}
                   for side, direction in (('CALL', 'UP'), ('PUT', 'DOWN'))}
         counts = {side: sum(row.values()) for side, row in checks.items()}
         armed = next((side for side, count in counts.items()
                       if valid and count == 2), None)
-        reason = ('WAITING_FOR_COMPLETED_NIFTY_5M_3M' if not valid else
-                  'ENTRY_READY' if armed else 'WAITING_FOR_NIFTY_5M_3M_ALIGNMENT')
+        reason = (f'WAITING_FOR_COMPLETED_{key}_5M_3M' if not valid else
+                  'ENTRY_READY' if armed else f'WAITING_FOR_{key}_5M_3M_ALIGNMENT')
         return SimpleNamespace(valid=valid, entry_side=armed, armed_side=armed,
                                blocking_reason=reason, checks=checks, counts=counts,
                                required_count=2, timeframe_minutes=5,
-                               values={f'NIFTY_{minutes}M': {**signal.values['NIFTY'],
+                               values={f'{key}_{minutes}M': {**signal.values[key],
                                        'fresh': signal.valid, 'timeframe_minutes': minutes}
                                        for minutes, signal in readings.items()})
 
@@ -489,8 +515,12 @@ class NiftyStWorker(IndexConsensusWorker):
         result['strike_refresh_pending'] = bool(getattr(self, '_force_strike_refresh', False)
                                                  or getattr(self, '_strike_refresh_future', None))
         result['strategy_name'] = self.strategy_name
+        controls = self.trade_controls()
         result['premium_strikes'] = dict(
             mode=self._premium_mode(), picks=dict(self._premium_picks),
+            basis=controls['strike_mode'] if controls['strike_mode'] in PICKED_STRIKE_MODES else None,
+            target=(controls['target_delta'] if controls['strike_mode'] == 'DELTA'
+                    else controls['target_premium']),
             trade_contracts={side: dict(symbol=inst.symbol, strike=inst.strike,
                                         security_id=inst.security_id,
                                         ltp=getattr(self._quotes.get(inst.security_id), 'price', None))

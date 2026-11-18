@@ -311,7 +311,7 @@ function collect(status){
   BASE.forEach(function(d){var s=status[d.statusKey];if(s&&s.strategy_id)out.push(modelOf(d,s,trades))});
   (status.deployments||[]).forEach(function(row){
     if(row.retired||!row.deployment)return;
-    var dep=row.deployment, sensex=dep.type==='QS_SENSEX';
+    var dep=row.deployment, sensex=dep.type==='QS_SENSEX'||dep.type==='ST_SENSEX';
     var base='/api/deployments/'+encodeURIComponent(row.strategy_id);
     out.push(modelOf({key:row.strategy_id,statusKey:null,title:dep.name,kind:dep.label,tone:'dep',
       indexId:sensex?'51':'13',indexName:sensex?'SENSEX':'NIFTY',deployment:true,type:dep.type,
@@ -458,7 +458,8 @@ function chipsHtml(m,activeSec){
 function chipLtp(it){return it.ltp!=null?'₹'+px(it.ltp):'—'}
 function premiumNote(m){
   var ps=m.s.premium_strikes;if(!(ps&&ps.mode))return '';
-  return ps.mode==='TRADE'?'signal on ATM/ITM · order at ≈₹'+esc((m.tc||{}).target_premium||'')+' premium':'signal + order at ≈₹'+esc((m.tc||{}).target_premium||'')+' premium';
+  var tc=m.tc||{},what=(ps.basis||tc.strike_mode)==='DELTA'?'Δ≈'+Number(ps.target!=null?ps.target:tc.target_delta).toFixed(2):'≈₹'+esc(tc.target_premium||'')+' premium';
+  return ps.mode==='TRADE'?'signal on ATM/ITM · order at '+what:'signal + order at '+what;
 }
 
 function renderMonitor(c,m){
@@ -498,7 +499,7 @@ function conditionGroups(m){
   if(ix&&ix.checks){
     var opt=ix.option_signals||{};
     ['CALL','PUT'].forEach(function(side){var dir=side==='CALL'?'up':'down',opp=side==='CALL'?'PUT':'CALL',items=[];
-      Object.keys(ix.checks[side]||{}).forEach(function(k){var v=(ix.values||{})[k]||{};items.push({ok:!!ix.checks[side][k],label:k.replace('NIFTY_','Nifty ').replace(/M$/,'m')+' ST '+dir,val:v.trend?String(v.trend).toLowerCase()+(v.fresh===false?' (stale)':''):''})});
+      Object.keys(ix.checks[side]||{}).forEach(function(k){var v=(ix.values||{})[k]||{};items.push({ok:!!ix.checks[side][k],label:indexKeyLabel(k)+' ST '+dir,val:v.trend?String(v.trend).toLowerCase()+(v.fresh===false?' (stale)':''):''})});
       var mine=opt[side]||{},other=opt[opp]||{};
       items.push({ok:!!mine.green,label:(side==='CALL'?'CE':'PE')+' 1m ST green',val:(mine.trend||'—').toLowerCase()+(mine.fresh===false?' (stale)':'')});
       items.push({ok:other.trend==='DOWN'&&other.fresh!==false,label:(side==='CALL'?'PE':'CE')+' 1m ST red',val:(other.trend||'—').toLowerCase()});
@@ -506,6 +507,9 @@ function conditionGroups(m){
   }
   return groups;
 }
+// 'SENSEX_5M' -> 'Sensex 5m', 'NIFTY_3M' -> 'Nifty 3m'
+function indexKeyLabel(k){var m=/^([A-Z]+)_(\d+)M$/.exec(String(k));if(!m)return String(k).replace(/_/g,' ');
+  return (m[1]==='BANKNIFTY'?'Bank Nifty':m[1].charAt(0)+m[1].slice(1).toLowerCase())+' '+m[2]+'m'}
 function reasonText(r){if(!r)return '';var t=String(r).replace(/_/g,' ').toLowerCase();return t.charAt(0).toUpperCase()+t.slice(1)}
 function renderConditions(c,m){
   var box=f(c,'conds'),groups=m.pos?[]:conditionGroups(m);
@@ -637,7 +641,7 @@ function trailNote(p){
 }
 
 /* ---------- open-position target / stop editor ---------- */
-function isN2(m){return m.def.type==='N2'||m.def.key.indexOf('INDEX_CONSENSUS')>=0}
+function isN2(m){return m.def.type==='N2'||m.def.type==='ST_SENSEX'||m.def.key.indexOf('INDEX_CONSENSUS')>=0}
 function tick(v){return Math.round(v/0.05)*0.05}
 var N2_RULES=[['INDEX_ST','index'],['HELD_ST','held strike'],['OPPOSITE_ST','opposite strike']];
 var QS_TRAILS=[['VWAP_1M','Option 1m close below VWAP'],['SUPERTREND_1M','Option 1m Supertrend'],['SUPERTREND_3M','Option 3m Supertrend'],
