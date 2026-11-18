@@ -23,7 +23,8 @@ index security ID 51, BSE_FNO option contracts and exchange-provided lot sizes.
 - **N2 Nifty ST / Sensex ST:** completed index 5m + 3m Supertrend (21,1) arm,
   then selected-option green and opposite-option red on completed 1m candles.
   Sensex ST also requires Nifty 50 3m to agree before it arms; its exits use
-  Sensex alone. An opt-in adaptive exit trails the index 5m ST while the index
+  Sensex alone. A Sensex strike that stops ticking for 60 s is skipped and that
+  side moves one strike ITM until a strike that trades is found. An opt-in adaptive exit trails the index 5m ST while the index
   15m ST agrees with the position, and the 3m ST otherwise. See [N2](docs/n2-nifty-st.md).
 
 For a call entry, the index and call charts must be bullish and the put charts

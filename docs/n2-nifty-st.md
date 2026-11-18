@@ -65,6 +65,19 @@ and Bank Nifty are not checked. The entry table therefore shows three index chec
 re-entry also needs Sensex 3m and Nifty 3m aligned. Exits are unchanged:
 the index exit rules follow the Sensex index only.
 
+**Stale strike → one strike ITM.** While flat, Sensex ST watches every
+contract it monitors or would order. If one has not ticked for 60 s while the
+Sensex index and at least one of its other option contracts ticked within the
+last 10 s, that strike is marked stale for the rest of the day. That side then
+moves one strike in the money (CALL 100 points lower, PUT 100 points higher),
+and its 1m history is loaded at once. If the new strike is also quiet after its
+own 60 s, the side moves another strike ITM, up to 5 strikes. This applies in
+ATM, premium and delta modes and to order-only contracts. The rule is skipped
+when every option is quiet (a feed problem, not a strike problem), when the
+index feed is not live, outside 09:16–15:30, and while a position is open, so a
+held contract is never changed. Each move logs `STALE_STRIKE_MOVED_ITM`, and the
+card's Monitoring row lists the skipped strikes. Nifty ST is unchanged.
+
 Sensex S2 now requires all three indices on both 5m and 3m. N4 retains its Nifty 3m arm.
 The session simulator's N2 preset uses Nifty 5m direction, Nifty 3m arming, and Nifty 1m plus the option-pair 1m confirmation; its documented
 approximate fill and re-entry limitations still apply.
@@ -84,7 +97,8 @@ today, or a last price more than 1.5× outside its live bid/ask, is skipped. Far
 out-of-the-money strikes otherwise keep an old reference price. On 18 Nov 2026
 the Sensex 67500 PE showed 198.45 with no trades and a 0.25/3.95 quote, and was
 picked as the "₹200 PUT"; it never ticked, so every PUT entry was skipped on a
-stale quote. A picked strike that stops trading is replaced on the next refresh.
+stale quote. A picked strike that stops trading is replaced on the next refresh;
+on Sensex ST a picked strike that stops ticking also moves ITM (see above).
 
 ## Available-funds sizing and strike offsets
 

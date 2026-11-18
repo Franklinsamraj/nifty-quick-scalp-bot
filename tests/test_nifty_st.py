@@ -331,7 +331,7 @@ def make_sensex_st(tmp_path, monkeypatch, trends):
     from quick_scalp_live.telegram import TelegramBot
     from test_dual_workers import make_test_settings
     settings = make_test_settings(
-        tmp_path, index_name='SENSEX', ma_crossover_nifty_security_id='51',
+        tmp_path, index_name='SENSEX', strike_step=100, ma_crossover_nifty_security_id='51',
         ma_crossover_nifty_exchange_segment='IDX_I', ma_crossover_product_type='INTRADAY',
         ma_crossover_entry_lots=1, ma_crossover_exit_lots=1, ma_crossover_target_points=20,
         ma_crossover_enabled=True, max_loss_per_trade=100000,
@@ -469,3 +469,109 @@ def test_adaptive_exit_is_an_n2_option_and_status_shows_15m(tmp_path, monkeypatc
     assert w.configure_trailing('INDEX_ST_3M')['ok']
     assert w.configure_trailing('INDEX_ST_ADAPTIVE_15M')['ok']
     assert w.position.exit_plan['exit_rule'] == 'INDEX_ST_ADAPTIVE_15M'
+
+
+def stale_sensex(tmp_path, monkeypatch, call_age=90, put_age=0, index_age=0):
+    """Sensex ST at NOW (10:00) whose CALL/PUT/index last ticked ``*_age`` seconds ago."""
+    from dataclasses import replace
+    w = make_sensex_st(tmp_path, monkeypatch, {'51': 'UP', '13': 'UP', '2001': 'UP', '2002': 'DOWN'})
+    w._quotes['51'] = Tick('51', NOW - timedelta(seconds=index_age), 83020)
+    w._quotes['2001'] = Tick('2001', NOW - timedelta(seconds=call_age), 150)
+    w._quotes['2002'] = Tick('2002', NOW - timedelta(seconds=put_age), 150)
+    w._option_watch_since = {'2001': NOW - timedelta(minutes=5), '2002': NOW - timedelta(minutes=5)}
+    call, put = w.call, w.put
+    monkeypatch.setattr(
+        'quick_scalp_live.ma_worker.MaCrossoverWorker._contracts',
+        lambda self, rest, spot, now, strikes:
+        (replace(call, strike=strikes[0], security_id=f'C{strikes[0]:.0f}'),
+         replace(put, strike=strikes[1], security_id=f'P{strikes[1]:.0f}')))
+    w.logged = []
+    monkeypatch.setattr(w.store, 'event', lambda level, event, **payload: w.logged.append((event, payload)))
+    return w
+
+
+def test_sensex_stale_strike_moves_one_strike_itm_until_one_trades(tmp_path, monkeypatch):
+    w = stale_sensex(tmp_path, monkeypatch)
+    added, rest = [], SimpleNamespace(intraday=lambda *args: [])
+    assert w.check_dynamic_strike_switch(83020, NOW, rest, added.extend)
+    assert (w.call.strike, w.put.strike) == (82900, 83000)       # CE one strike ITM, PE unchanged
+    assert w._stale_strikes == {'CALL': {83000}, 'PUT': set()}
+    assert [c.security_id for c in added] == ['C82900', 'P83000']
+    events = [payload for event, payload in w.logged if event == 'STALE_STRIKE_MOVED_ITM']
+    assert len(events) == 1 and events[0]['next_strike'] == 82900 and events[0]['security_id'] == '2001'
+
+    # 82900 is quiet too: after its own 60 s grace (from when it became watched) it is skipped as well.
+    for seconds in (1, 62):
+        later = NOW + timedelta(seconds=seconds)
+        w._quotes['51'] = Tick('51', later, 83020)
+        w._quotes[w.put.security_id] = Tick(w.put.security_id, later, 150)
+        w._check_stale_strikes(later)
+        assert w._stale_strikes['CALL'] == ({83000} if seconds == 1 else {83000, 82900})
+    assert w.check_dynamic_strike_switch(83020, later, rest, added.extend)
+    assert w.call.strike == 82800 and w._stale_strikes['CALL'] == {83000, 82900}
+    assert w.status({})['stale_strikes'] == {'CALL': [82900, 83000], 'PUT': []}
+
+    w.reset_day(NOW.date())
+    assert w._stale_strikes == {'CALL': set(), 'PUT': set()}
+
+
+def test_sensex_put_moves_up_when_stale(tmp_path, monkeypatch):
+    w = stale_sensex(tmp_path, monkeypatch, call_age=0, put_age=120)
+    assert w.check_dynamic_strike_switch(83020, NOW, SimpleNamespace(intraday=lambda *a: []), lambda _: None)
+    assert (w.call.strike, w.put.strike) == (83000, 83100)
+
+
+@pytest.mark.parametrize('ages', [
+    dict(call_age=90, put_age=90),            # every option is quiet: feed problem, not a strike problem
+    dict(call_age=90, index_age=30),          # index feed not live
+    dict(call_age=30),                        # inside the 60 s grace
+])
+def test_sensex_stale_check_needs_a_live_feed_and_the_full_grace(tmp_path, monkeypatch, ages):
+    w = stale_sensex(tmp_path, monkeypatch, **ages)
+    w._check_stale_strikes(NOW)
+    assert w._stale_strikes == {'CALL': set(), 'PUT': set()}
+    assert not getattr(w, '_force_strike_refresh', False)
+
+
+def test_stale_grace_restarts_when_a_contract_is_watched_again(tmp_path, monkeypatch):
+    w = stale_sensex(tmp_path, monkeypatch)
+    w._option_watch_since = {}                # 2001 just became watched
+    w._check_stale_strikes(NOW)
+    assert not w._stale_strikes['CALL']
+    w._quotes['51'] = Tick('51', NOW + timedelta(seconds=60), 83020)
+    w._quotes['2002'] = Tick('2002', NOW + timedelta(seconds=60), 150)
+    w._check_stale_strikes(NOW + timedelta(seconds=60))
+    assert w._stale_strikes['CALL'] == {83000}
+
+
+def test_stale_check_is_sensex_only_and_never_with_a_position(tmp_path, monkeypatch):
+    w = stale_sensex(tmp_path, monkeypatch)
+    w.position = SimpleNamespace(security_id='2001')
+    w._check_stale_strikes(NOW)
+    assert not w._stale_strikes['CALL']
+    n2 = setup_worker(tmp_path / 'n2', monkeypatch)
+    assert n2.stale_strike_itm_fallback is False
+
+
+def test_picked_strikes_step_itm_past_stale_strikes(tmp_path, monkeypatch):
+    w = stale_sensex(tmp_path, monkeypatch, call_age=0)
+    w.update_trade_controls({'strike_mode': 'DELTA', 'target_delta': 0.35, 'premium_use': 'BOTH'})
+    w._premium_picks = {'CALL': 82500.0, 'PUT': 81900.0}
+    w._stale_strikes['PUT'].add(81900.0)
+    assert w._selected_strikes(83020) == (82500.0, 82000.0)
+    w.call, w.put = (SimpleNamespace(strike=82500.0, security_id='C'),
+                     SimpleNamespace(strike=82000.0, security_id='P'))
+    w._force_strike_refresh = False
+    w._apply_premium(dict(w._premium_picks), None, 'BOTH', lambda _: None)
+    assert not w._force_strike_refresh        # the ITM replacement counts as the picked strike
+
+    # TRADE: the order contract is resolved past the stale strike too.
+    w.update_trade_controls({'strike_mode': 'PREMIUM', 'target_premium': 200, 'premium_use': 'TRADE'})
+    w._stale_strikes['CALL'].add(82500.0)
+    w.expiry = NOW.date()
+    chain = {'82500': {'ce': {'last_price': 200, 'volume': 5}, 'pe': {'last_price': 900, 'volume': 5}},
+             '81900': {'ce': {'last_price': 900, 'volume': 5}, 'pe': {'last_price': 200, 'volume': 5}}}
+    rest = SimpleNamespace(fresh_option_chain=lambda *args: chain)
+    added = []
+    w._premium_maintain(NOW, rest, added.extend)
+    assert {side: c.strike for side, c in w._trade_contracts.items()} == {'CALL': 82400.0, 'PUT': 82000.0}

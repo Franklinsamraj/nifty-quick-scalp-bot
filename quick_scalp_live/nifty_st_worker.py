@@ -29,6 +29,13 @@ NIFTY_SECURITY_ID = '13'
 ADAPTIVE_EXIT_RULE = 'INDEX_ST_ADAPTIVE_15M'
 ADAPTIVE_ALIGNED_RULE = 'INDEX_ST_5M'
 ADAPTIVE_UNALIGNED_RULE = 'INDEX_ST_3M'
+# Sensex ST: a monitored or order strike that has not ticked for this long, while the
+# index and another of the worker's option contracts are ticking, is stale. It is
+# skipped for the rest of the day and the side moves one strike in the money, again
+# and again, until a strike that trades is found (at most this many strikes ITM).
+STALE_STRIKE_SECONDS = 60
+STALE_STRIKE_MAX_ITM_STEPS = 5
+OPTION_FEED_ALIVE_SECONDS = 10
 
 
 def instrument_to_dict(inst):
@@ -89,6 +96,8 @@ class NiftyStWorker(IndexConsensusWorker):
         self._premium_checked = 0.0
         self._premium_error = None
         self._trade_contracts = {}
+        self.stale_strike_itm_fallback = self.index_key == 'SENSEX'
+        self._reset_stale_strikes()
 
     def trade_controls(self):
         controls = super().trade_controls()
@@ -186,7 +195,73 @@ class NiftyStWorker(IndexConsensusWorker):
 
     update_runtime_settings = update_trade_controls
 
+    def reset_day(self, trading_date):
+        super().reset_day(trading_date)
+        self._reset_stale_strikes()
+
+    # ------------------------------------------------------- stale strikes
+    def _reset_stale_strikes(self):
+        self._stale_strikes = {'CALL': set(), 'PUT': set()}
+        self._option_watch_since = {}
+
+    def _itm_adjusted(self, side, strike, stale=None):
+        """``strike`` moved in the money past the strikes marked stale today."""
+        if strike is None:
+            return None
+        stale = (self._stale_strikes if stale is None else stale).get(side) or ()
+        move = -self.settings.strike_step if side == 'CALL' else self.settings.strike_step
+        for _ in range(STALE_STRIKE_MAX_ITM_STEPS):
+            if strike not in stale:
+                break
+            strike += move
+        return strike
+
+    def _check_stale_strikes(self, now):
+        """Mark a watched contract stale when it stops ticking; its side moves ITM."""
+        if (not self.stale_strike_itm_fallback or now is None or not self.prepared
+                or self.position is not None
+                or getattr(self, '_strike_refresh_future', None) is not None):
+            return
+        if not time(9, 16) <= now.time() < time(15, 30):
+            return
+        index = self._quotes.get(self.nifty.security_id)
+        if index is None or not 0 <= (now - index.timestamp).total_seconds() <= OPTION_FEED_ALIVE_SECONDS:
+            return            # index feed is not live: no strike can be judged
+        watched = [(side, inst, 'monitor') for side, inst in (('CALL', self.call), ('PUT', self.put)) if inst]
+        watched += [(side, inst, 'order') for side, inst in self._trade_contracts.items() if inst]
+        # A contract's grace period starts when it becomes watched (again).
+        self._option_watch_since = since = {
+            inst.security_id: self._option_watch_since.get(inst.security_id, now) for _, inst, _ in watched}
+        session_open = now.replace(hour=9, minute=15, second=0, microsecond=0)
+
+        def last_tick(inst):
+            quote = self._quotes.get(inst.security_id)
+            return getattr(quote, 'timestamp', None)
+
+        alive = {inst.security_id for _, inst, _ in watched
+                 if last_tick(inst) and 0 <= (now - last_tick(inst)).total_seconds() <= OPTION_FEED_ALIVE_SECONDS}
+        for side, inst, use in watched:
+            if inst.strike in self._stale_strikes[side] or not alive - {inst.security_id}:
+                continue      # already skipped, or the option feed itself is quiet
+            seen = max(t for t in (last_tick(inst), since[inst.security_id], session_open) if t)
+            if (now - seen).total_seconds() < STALE_STRIKE_SECONDS:
+                continue
+            self._stale_strikes[side].add(inst.strike)
+            tick = last_tick(inst)
+            self.store.event('WARNING', 'STALE_STRIKE_MOVED_ITM', strategy_id=self.strategy_id,
+                             side=side, use=use, strike=inst.strike, security_id=inst.security_id,
+                             symbol=inst.symbol, last_tick=tick.isoformat() if tick else None,
+                             next_strike=self._itm_adjusted(side, inst.strike))
+            if use == 'monitor':
+                self._force_strike_refresh = True
+            else:
+                self._premium_checked = 0.0          # re-resolve the order contract now
+
     def _selected_strikes(self, spot):
+        call, put = self._base_strikes(spot)
+        return self._itm_adjusted('CALL', call), self._itm_adjusted('PUT', put)
+
+    def _base_strikes(self, spot):
         picks = self._premium_picks
         if (self._premium_mode() == 'BOTH' and picks.get('CALL') is not None
                 and picks.get('PUT') is not None):
@@ -210,6 +285,11 @@ class NiftyStWorker(IndexConsensusWorker):
         return list(self._trade_contracts.values())
 
     def check_dynamic_strike_switch(self, spot, now, rest, add):
+        try:
+            self._check_stale_strikes(now)
+        except Exception as exc:   # the stale check must never break strike selection
+            self.store.event('WARNING', 'STALE_STRIKE_CHECK_FAILED',
+                             strategy_id=self.strategy_id, error=str(exc))
         try:
             self._premium_maintain(now, rest, add)
         except Exception as exc:   # premium lookup must never break the ATM path
@@ -245,6 +325,7 @@ class NiftyStWorker(IndexConsensusWorker):
         target = controls['target_delta'] if by_delta else controls['target_premium']
         current = dict(self._premium_picks)
         expiry, nifty = self.expiry, self.nifty
+        stale = {side: set(strikes) for side, strikes in self._stale_strikes.items()}
 
         def lookup():
             chain = rest.fresh_option_chain(expiry, nifty.security_id, nifty.exchange_segment)
@@ -255,7 +336,8 @@ class NiftyStWorker(IndexConsensusWorker):
             contracts = None
             if use == 'TRADE':
                 call, put = super(IndexConsensusWorker, self)._contracts(
-                    rest, 0, now, (picks['CALL'], picks['PUT']))
+                    rest, 0, now, (self._itm_adjusted('CALL', picks['CALL'], stale),
+                                   self._itm_adjusted('PUT', picks['PUT'], stale)))
                 contracts = {'CALL': call, 'PUT': put}
             return picks, contracts
 
@@ -281,7 +363,8 @@ class NiftyStWorker(IndexConsensusWorker):
                 self._trade_contracts = dict(contracts)
                 add(list(contracts.values()))
         elif use == 'BOTH' and self.call and self.put and (
-                self.call.strike, self.put.strike) != (picks['CALL'], picks['PUT']):
+                self.call.strike, self.put.strike) != (self._itm_adjusted('CALL', picks['CALL']),
+                                                       self._itm_adjusted('PUT', picks['PUT'])):
             self._force_strike_refresh = True
 
     def enter(self, side, now, reference_price=None):
@@ -291,7 +374,8 @@ class NiftyStWorker(IndexConsensusWorker):
         picks = self._premium_picks
         if use == 'BOTH':
             held = self.call if side == 'CALL' else self.put
-            if held is None or picks.get(side) is None or held.strike != picks[side]:
+            if (held is None or picks.get(side) is None
+                    or held.strike != self._itm_adjusted(side, picks[side])):
                 self.entry_gate_reason = 'PREMIUM_STRIKE_NOT_READY'
                 self.set_phase('ENTRY_BLOCKED', 'Waiting for the premium strike to be monitored')
                 return
@@ -563,6 +647,7 @@ class NiftyStWorker(IndexConsensusWorker):
         result['strike_refresh_pending'] = bool(getattr(self, '_force_strike_refresh', False)
                                                  or getattr(self, '_strike_refresh_future', None))
         result['strategy_name'] = self.strategy_name
+        result['stale_strikes'] = {side: sorted(strikes) for side, strikes in self._stale_strikes.items()}
         controls = self.trade_controls()
         result['premium_strikes'] = dict(
             mode=self._premium_mode(), picks=dict(self._premium_picks),

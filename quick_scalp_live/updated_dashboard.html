@@ -521,9 +521,16 @@ function premiumNote(m){
   return ps.mode==='TRADE'?'signal on ATM/ITM · order at '+what:'signal + order at '+what;
 }
 
+// Sensex ST skips strikes that stopped ticking and moves that side one strike ITM.
+function staleNote(m){var st=m.s.stale_strikes;if(!st)return '';
+  var parts=['CALL','PUT'].filter(function(side){return st[side]&&st[side].length}).map(function(side){
+    return (side==='CALL'?'CE ':'PE ')+st[side].map(function(k){return esc(String(Math.round(k)))}).join(', ')});
+  return parts.length?'stale, moved ITM past: '+parts.join(' · '):'';
+}
+
 function renderMonitor(c,m){
   var host=f(c,'mon'),items=monitored(m);
-  var active=chartedSecs(m),note=premiumNote(m);
+  var active=chartedSecs(m),note=[premiumNote(m),staleNote(m)].filter(Boolean).join(' · ');
   if(!items.length){var e='<span class="lbl">Monitoring</span><span class="dim">strikes appear once the strategy prepares</span>';if(c.monSig!==e){c.monSig=e;host.innerHTML=e}return}
   // Rebuild only when the set of chips changes; prices and deltas are updated in place.
   var sig=JSON.stringify(items.map(function(it){return [it.sec,it.label,it.symbol,it.role]}))+'|'+active+'|'+note+'|'+(m.pos&&m.pos.security_id);
