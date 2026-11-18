@@ -20,6 +20,10 @@ index security ID 51, BSE_FNO option contracts and exchange-provided lot sizes.
   on both 1m and 3m. Index Supertrend (10,1) on 1m and (10,2) on 3m must agree.
 - **S3 MA:** 9 EMA versus 14 SMA of HLC3 for index, call and put, on both
   1m and 3m. The same two index Supertrend confirmations apply.
+- **N2 Nifty ST / Sensex ST:** completed index 5m + 3m Supertrend (21,1) arm,
+  then selected-option green and opposite-option red on completed 1m candles.
+  Sensex ST also requires Nifty 50 3m to agree before it arms; its exits use
+  Sensex alone. See [N2](docs/n2-nifty-st.md).
 
 For a call entry, the index and call charts must be bullish and the put charts
 bearish; reverse those directions for a put entry. These six chart checks plus

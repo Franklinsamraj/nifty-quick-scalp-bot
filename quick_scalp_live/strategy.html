@@ -157,7 +157,7 @@ function call(method,url,body){
 }
 var BASE_KEY={QS_NIFTY:'existing_strategy',QS_SENSEX:'sensex_existing_strategy',N2:'index_consensus_strategy'};  // Sensex ST starts from its own defaults
 var DESC={QS_NIFTY:'Buys the strike that clears the 09:15 high and VWAP on Nifty options.',QS_SENSEX:'The same Quick Scalp rules on Sensex options.',N2:'Enters Nifty options on completed-candle Supertrend alignment; exits by your chosen Supertrend rule.',
-  ST_SENSEX:'N2\'s rules on Sensex weekly options: Sensex 5m + 3m Supertrend (21,1) arm, option 1m confirmation; strike by ATM ± offset, premium or delta.'};
+  ST_SENSEX:'N2\'s rules on Sensex weekly options: Sensex 5m + 3m and Nifty 50 3m Supertrend (21,1) arm, option 1m confirmation; strike by ATM ± offset, premium or delta.'};
 
 /* ---------- form generation from the server schema ---------- */
 function defaults(kind){

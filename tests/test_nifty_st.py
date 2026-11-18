@@ -321,3 +321,65 @@ def test_supertrend_exit_rejects_removed_rule_and_ignores_pre_entry_bar(tmp_path
                         lambda *args:SimpleNamespace(trend='DOWN',supertrend=100))
     w._check_signal_exit(NOW)
     assert w.position is not None
+
+
+def make_sensex_st(tmp_path, monkeypatch, trends):
+    """Sensex ST worker whose index/option Supertrends come from ``trends`` by security id."""
+    from quick_scalp_live.broker import PaperBroker
+    from quick_scalp_live.models import Instrument
+    from quick_scalp_live.store import StateStore
+    from quick_scalp_live.telegram import TelegramBot
+    from test_dual_workers import make_test_settings
+    settings = make_test_settings(
+        tmp_path, index_name='SENSEX', ma_crossover_nifty_security_id='51',
+        ma_crossover_nifty_exchange_segment='IDX_I', ma_crossover_product_type='INTRADAY',
+        ma_crossover_entry_lots=1, ma_crossover_exit_lots=1, ma_crossover_target_points=20,
+        ma_crossover_enabled=True, max_loss_per_trade=100000,
+        ma_crossover_mandatory_exit_time=NOW.replace(hour=15, minute=15).time())
+    w = NiftyStWorker(settings, StateStore(settings.state_database), PaperBroker(),
+                      TelegramBot('', '', lambda: {}, lambda a, p: {}))
+    w.reset_day(NOW.date())
+    w.call = Instrument('2001', 'BSE_FNO', 'OPTIDX', 'SENSEX CALL', 83000, 'CALL', NOW.date(), 20, 0.05)
+    w.put = Instrument('2002', 'BSE_FNO', 'OPTIDX', 'SENSEX PUT', 83000, 'PUT', NOW.date(), 20, 0.05)
+    w._rest, w.manual_paused, w.prepared = None, False, True
+    for sid in ('51', '13', '2001', '2002'):
+        w.candles[sid] = [Candle(sid, NOW-timedelta(minutes=i), 100, 101, 99, 100, 1)
+                          for i in range(10, 0, -1)]
+        w._quotes[sid] = Tick(sid, NOW, 100)
+
+    def st(bars, period, multiplier):
+        trend = trends[bars[-1].security_id]
+        return SimpleNamespace(trend=trend, supertrend=99 if trend == 'UP' else 101)
+    monkeypatch.setattr('quick_scalp_live.index_consensus_worker.calculate_supertrend', st)
+    return w
+
+
+@pytest.mark.parametrize('direction,side', [('UP', 'CALL'), ('DOWN', 'PUT')])
+def test_sensex_st_entry_also_needs_nifty_3m(tmp_path, monkeypatch, direction, side):
+    against = 'DOWN' if direction == 'UP' else 'UP'
+    options = {'2001': direction, '2002': against}
+    trends = {'51': direction, '13': against, **options}
+    w = make_sensex_st(tmp_path, monkeypatch, trends)
+    assert tuple(w.indices) == ('SENSEX', 'NIFTY') and w.strategy_name == 'Sensex ST'
+    signal = w._signal(NOW)
+    assert set(signal.checks[side]) == {'SENSEX_5M', 'SENSEX_3M', 'NIFTY_3M'}
+    assert signal.required_count == 3 and signal.counts[side] == 2
+    assert signal.entry_side is None
+    assert signal.blocking_reason == 'WAITING_FOR_SENSEX_5M_3M_NIFTY_3M_ALIGNMENT'
+    assert signal.values['NIFTY_3M']['timeframe_minutes'] == 3
+    assert 'NIFTY_5M' not in signal.values and 'BANKNIFTY_3M' not in signal.values  # only Nifty 3m
+    w.evaluate_entry(NOW, lambda *args: (True, 'OK'))
+    assert w.position is None                                   # Nifty 3m disagrees
+
+    trends['13'] = direction
+    w.__dict__.pop('_readings_cache', None)                     # readings are memoised per bar list
+    signal = w._signal(NOW)
+    assert signal.entry_side == side and signal.blocking_reason == 'ENTRY_READY'
+    w.evaluate_entry(NOW, lambda *args: (True, 'OK'))
+    assert w.position and w.position.side == side
+
+
+def test_nifty_st_still_ignores_bank_nifty(tmp_path, monkeypatch):
+    w = setup_worker(tmp_path, monkeypatch)
+    assert w.confirm_index_names == () and tuple(w.indices) == ('NIFTY',)
+    assert w._signal(NOW).blocking_reason == 'ENTRY_READY'

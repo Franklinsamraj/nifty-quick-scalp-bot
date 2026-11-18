@@ -32,6 +32,17 @@ saved settings and risk state.
   A new flat entry may proceed when entry conditions are met without requiring
   a signal break/restoration; entry windows, quote and account risk gates remain.
 
+## Sensex ST
+
+Sensex ST (deployment type `ST_SENSEX`, ids `SENSEX_ST<n>_INDEX_CONSENSUS`)
+runs N2's rules on Sensex weekly options (BSE_FNO, 100-point strikes), with
+one extra entry gate: **Nifty 50 completed 3m Supertrend (21,1) must agree
+with the Sensex 5m and 3m direction** (green for CALL, red for PUT). Nifty 5m
+and Bank Nifty are not checked. The entry table therefore shows three index checks (Sensex
+5m, Sensex 3m, Nifty 3m) before the option 1m pair. A partial-exit
+re-entry also needs Sensex 3m and Nifty 3m aligned. Exits are unchanged:
+the index exit rules follow the Sensex index only.
+
 Sensex S2 now requires all three indices on both 5m and 3m. N4 retains its Nifty 3m arm.
 The session simulator's N2 preset uses Nifty 5m direction, Nifty 3m arming, and Nifty 1m plus the option-pair 1m confirmation; its documented
 approximate fill and re-entry limitations still apply.

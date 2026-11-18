@@ -253,11 +253,13 @@ class IndexConsensusWorker(MaCrossoverWorker):
         # pair can provide the fresh 1m entry confirmation.
         return tuple(self.indices)
 
-    def _signal(self, now=None, *, include_running=False, timeframe_minutes=None):
+    def _signal(self, now=None, *, include_running=False, timeframe_minutes=None, names=None):
         now = now or datetime.now(IST)
         self._refresh_finalized_index_histories(now)
         timeframe_minutes = timeframe_minutes or getattr(self, 'entry_timeframe_minutes', 3)
-        names = self._entry_index_names() if timeframe_minutes in (3, 5) else tuple(self.indices)
+        if names is None:
+            names = self._entry_index_names() if timeframe_minutes in (3, 5) else tuple(self.indices)
+        names = tuple(names)
         bars = {name: self.candles.get(self.indices[name].security_id, []) for name in names}
         if getattr(self, 'entry_current_day_only', False):
             entry_day = now.astimezone(IST).date()

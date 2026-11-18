@@ -23,6 +23,7 @@ PREMIUM_USES = ('TRADE', 'BOTH')
 PREMIUM_REFRESH_SECONDS = 60
 # Strikes from ATM: +N = N strikes in the money, -N = N out of the money.
 MAX_STRIKE_OFFSET = 10
+NIFTY_SECURITY_ID = '13'
 
 
 def instrument_to_dict(inst):
@@ -72,6 +73,11 @@ class NiftyStWorker(IndexConsensusWorker):
         self.strategy_name = 'Sensex ST' if self.index_key == 'SENSEX' else 'Nifty ST'
         # Keep the existing strategy ID so settings, trades and risk state persist.
         self.indices = {self.index_key: self.nifty}
+        # Sensex ST also needs Nifty 50 3m on the entry side (not 5m); exits
+        # stay on the Sensex index alone.
+        self.confirm_index_names = ('NIFTY',) if self.index_key == 'SENSEX' else ()
+        for name in self.confirm_index_names:
+            self.indices[name] = Instrument(NIFTY_SECURITY_ID, 'IDX_I', 'INDEX', 'NIFTY')
         self._premium_picks = {}
         self._premium_future = None
         self._premium_key = None
@@ -471,26 +477,31 @@ class NiftyStWorker(IndexConsensusWorker):
         if timeframe_minutes is not None:
             return super()._signal(now, include_running=include_running,
                                    timeframe_minutes=timeframe_minutes)
-        readings = {minutes: super(NiftyStWorker, self)._signal(
-            now, timeframe_minutes=minutes) for minutes in (5, 3)}
         key = self.index_key
-        trends = {minutes: signal.values.get(key, {}).get('trend')
-                  for minutes, signal in readings.items()}
+        # (index, minutes) gates that must all agree: own index 5m + 3m, plus the
+        # 3m of each confirm index (Nifty 50 for Sensex ST).
+        required = [(key, 5), (key, 3)] + [(name, 3) for name in self.confirm_index_names]
+        readings = {minutes: super(NiftyStWorker, self)._signal(
+            now, timeframe_minutes=minutes,
+            names=tuple(name for name, m in required if m == minutes)) for minutes in (5, 3)}
+        trends = {(name, minutes): readings[minutes].values.get(name, {}).get('trend')
+                  for name, minutes in required}
         valid = all(trend in {'UP', 'DOWN'} for trend in trends.values())
-        checks = {side: {f'{key}_{minutes}M': trend == direction
-                         for minutes, trend in trends.items()}
+        checks = {side: {f'{name}_{minutes}M': trend == direction
+                         for (name, minutes), trend in trends.items()}
                   for side, direction in (('CALL', 'UP'), ('PUT', 'DOWN'))}
         counts = {side: sum(row.values()) for side, row in checks.items()}
         armed = next((side for side, count in counts.items()
-                      if valid and count == 2), None)
-        reason = (f'WAITING_FOR_COMPLETED_{key}_5M_3M' if not valid else
-                  'ENTRY_READY' if armed else f'WAITING_FOR_{key}_5M_3M_ALIGNMENT')
+                      if valid and count == len(required)), None)
+        gates = f'{key}_5M_3M' + ''.join(f'_{name}_3M' for name in self.confirm_index_names)
+        reason = (f'WAITING_FOR_COMPLETED_{gates}' if not valid else
+                  'ENTRY_READY' if armed else f'WAITING_FOR_{gates}_ALIGNMENT')
         return SimpleNamespace(valid=valid, entry_side=armed, armed_side=armed,
                                blocking_reason=reason, checks=checks, counts=counts,
-                               required_count=2, timeframe_minutes=5,
-                               values={f'{key}_{minutes}M': {**signal.values[key],
-                                       'fresh': signal.valid, 'timeframe_minutes': minutes}
-                                       for minutes, signal in readings.items()})
+                               required_count=len(required), timeframe_minutes=5,
+                               values={f'{name}_{minutes}M': {**readings[minutes].values[name],
+                                       'fresh': readings[minutes].valid, 'timeframe_minutes': minutes}
+                                       for name, minutes in required})
 
     _conditions = _signal
 

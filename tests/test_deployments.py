@@ -233,13 +233,14 @@ def test_sensex_st_deploys_n2_rules_on_sensex(tmp_path):
     worker = bot.deployments.deployed[sid]
     assert isinstance(worker, NiftyStWorker) and worker.mode == "paper" and worker.manual_paused
     assert worker.settings.index_name == "SENSEX" and worker.settings.option_exchange_segment == "BSE_FNO"
-    assert worker.index_key == "SENSEX" and list(worker.indices) == ["SENSEX"]
+    assert worker.index_key == "SENSEX" and list(worker.indices) == ["SENSEX", "NIFTY"]
+    assert worker.indices["NIFTY"].security_id == "13"
     assert worker.nifty.security_id == "51"
     assert worker._selected_strikes(83012) == (83000, 83000)                 # ATM on 100-point strikes
     controls = worker.trade_controls()
     assert (controls["strike_mode"], controls["target_delta"], controls["premium_use"]) == ("DELTA", 0.4, "BOTH")
     signal = worker._signal()
-    assert set(signal.checks["CALL"]) == {"SENSEX_5M", "SENSEX_3M"}
+    assert set(signal.checks["CALL"]) == {"SENSEX_5M", "SENSEX_3M", "NIFTY_3M"}
     assert "WAITING" in signal.blocking_reason and "SENSEX" in signal.blocking_reason
     assert worker.entry_signature()[1] == "SENSEX"                          # never combined with Nifty N2
     from quick_scalp_live.broker import DhanLiveBroker
