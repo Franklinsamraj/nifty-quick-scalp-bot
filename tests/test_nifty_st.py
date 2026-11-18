@@ -205,7 +205,7 @@ def test_n2_migrates_removed_exit_rules_to_index_three_minute(tmp_path, monkeypa
     w.store.save_runtime_settings(w.mode, {'exit_rule': legacy, 'exit_rule_version': 3},
                                   w.strategy_id+'_CONTROLS')
     assert w.trade_controls()['exit_rule'] == 'INDEX_ST_3M'
-    assert len(w.EXIT_RULES) == 9
+    assert len(w.EXIT_RULES) == 10          # 9 simple ST rules + adaptive 15m
 
 
 def test_n2_five_minute_exit_uses_nifty_only(tmp_path, monkeypatch):
@@ -383,3 +383,89 @@ def test_nifty_st_still_ignores_bank_nifty(tmp_path, monkeypatch):
     w = setup_worker(tmp_path, monkeypatch)
     assert w.confirm_index_names == () and tuple(w.indices) == ('NIFTY',)
     assert w._signal(NOW).blocking_reason == 'ENTRY_READY'
+
+
+def test_fifteen_minute_aggregation_aligns_to_0915():
+    from quick_scalp_live.marketdata import aggregate_1m_to_15m
+    start = NOW.replace(hour=9, minute=15)
+    bars = [Candle('13', start+timedelta(minutes=i), 100+i, 102+i, 99+i, 101+i, 1) for i in range(40)]
+    result = aggregate_1m_to_15m(bars)
+    assert [c.timestamp for c in result] == [start, start+timedelta(minutes=15)]   # 09:45 group incomplete
+    assert (result[0].open, result[0].close, result[0].high, result[0].low) == (100, 115, 116, 99)
+
+
+def adaptive_worker(tmp_path, monkeypatch, trends, side='CALL'):
+    """N2 with a position and per-(security, minutes) Supertrend trends; NOW (10:00) closes 3m/5m/15m bars."""
+    w = setup_worker(tmp_path, monkeypatch, 'UP' if side == 'CALL' else 'DOWN')
+    start = NOW.replace(hour=9, minute=15)
+    for inst in (w.nifty, w.call, w.put):
+        w.candles[inst.security_id] = [Candle(inst.security_id, start+timedelta(minutes=i), 100, 101, 99, 100, 1)
+                                       for i in range(45)]
+    w.update_trade_controls({'exit_rule': 'INDEX_ST_ADAPTIVE_15M'})
+    w.enter(side, NOW-timedelta(minutes=20), 100)
+    assert w.position.exit_plan['exit_rule'] == 'INDEX_ST_ADAPTIVE_15M'
+
+    def st(bars, period, multiplier):
+        minutes = int((bars[-1].timestamp - bars[-2].timestamp).total_seconds() // 60) if len(bars) > 1 else 1
+        trend = trends.get((bars[-1].security_id, minutes), 'UP' if side == 'CALL' else 'DOWN')
+        return SimpleNamespace(trend=trend, supertrend=99 if trend == 'UP' else 101)
+    monkeypatch.setattr('quick_scalp_live.index_consensus_worker.calculate_supertrend', st)
+    for key in ('_simple_st_cache', '_index_st_cache', '_readings_cache'):
+        w.__dict__.pop(key, None)
+    return w
+
+
+def test_adaptive_exit_trails_5m_while_15m_agrees(tmp_path, monkeypatch):
+    # 15m green for a CALL: the 3m reversal is ignored, the 5m one exits.
+    trends = {('13', 15): 'UP', ('13', 3): 'DOWN', ('13', 5): 'UP'}
+    w = adaptive_worker(tmp_path, monkeypatch, trends)
+    w._check_signal_exit(NOW)
+    assert w.position is not None
+    assert w.position.exit_plan['adaptive_rule'] == 'INDEX_ST_5M'
+    assert w.position.exit_plan['adaptive_15m_trend'] == 'UP'
+    trends[('13', 5)] = 'DOWN'
+    w.__dict__.pop('_simple_st_cache', None)
+    w._check_signal_exit(NOW)
+    assert w.position is None
+    assert '5m close' in w.store.status()['trades'][0]['exit_reason']
+
+
+@pytest.mark.parametrize('side', ['CALL', 'PUT'])
+def test_adaptive_exit_tightens_to_3m_when_15m_disagrees_and_loosens_back(tmp_path, monkeypatch, side):
+    up, down = ('UP', 'DOWN') if side == 'CALL' else ('DOWN', 'UP')
+    trends = {('13', 15): up, ('13', 3): up, ('13', 5): up}
+    w = adaptive_worker(tmp_path, monkeypatch, trends, side)
+    w._check_signal_exit(NOW)
+    assert w.position.exit_plan['adaptive_rule'] == 'INDEX_ST_5M'
+    trends[('13', 15)] = down                      # 15m turns against the position
+    w.__dict__.pop('_index_st_cache', None)
+    w._check_signal_exit(NOW)
+    assert w.position.exit_plan['adaptive_rule'] == 'INDEX_ST_3M'     # 3m still agrees: hold
+    trends[('13', 15)] = up                        # 15m agrees again: back to 5m
+    w.__dict__.pop('_index_st_cache', None)
+    w._check_signal_exit(NOW)
+    assert w.position.exit_plan['adaptive_rule'] == 'INDEX_ST_5M'
+    trends[('13', 15)] = down                      # against again, and 3m has already reversed: exit now
+    trends[('13', 3)] = down
+    for key in ('_index_st_cache', '_simple_st_cache'):
+        w.__dict__.pop(key, None)
+    w._check_signal_exit(NOW)
+    assert w.position is None
+    assert '3m close' in w.store.status()['trades'][0]['exit_reason']
+
+
+def test_adaptive_exit_uses_3m_without_a_15m_reading(tmp_path, monkeypatch):
+    w = adaptive_worker(tmp_path, monkeypatch, {('13', 15): 'NEUTRAL'})
+    w._check_signal_exit(NOW)
+    assert w.position.exit_plan['adaptive_rule'] == 'INDEX_ST_3M'
+    assert w.position.exit_plan['adaptive_15m_trend'] is None
+
+
+def test_adaptive_exit_is_an_n2_option_and_status_shows_15m(tmp_path, monkeypatch):
+    w = adaptive_worker(tmp_path, monkeypatch, {('13', 15): 'UP'})
+    assert 'INDEX_ST_ADAPTIVE_15M' in w.EXIT_RULES
+    status = w.status({})
+    assert status['index_15m']['trend'] == 'UP' and status['index_15m']['index'] == 'NIFTY'
+    assert w.configure_trailing('INDEX_ST_3M')['ok']
+    assert w.configure_trailing('INDEX_ST_ADAPTIVE_15M')['ok']
+    assert w.position.exit_plan['exit_rule'] == 'INDEX_ST_ADAPTIVE_15M'

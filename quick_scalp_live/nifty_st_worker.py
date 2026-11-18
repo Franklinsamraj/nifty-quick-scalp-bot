@@ -24,6 +24,11 @@ PREMIUM_REFRESH_SECONDS = 60
 # Strikes from ATM: +N = N strikes in the money, -N = N out of the money.
 MAX_STRIKE_OFFSET = 10
 NIFTY_SECURITY_ID = '13'
+# Opt-in trailing exit: index 5m ST reversal while the index 15m ST agrees with the
+# position, index 3m ST reversal while it does not. Re-chosen at every check.
+ADAPTIVE_EXIT_RULE = 'INDEX_ST_ADAPTIVE_15M'
+ADAPTIVE_ALIGNED_RULE = 'INDEX_ST_5M'
+ADAPTIVE_UNALIGNED_RULE = 'INDEX_ST_3M'
 
 
 def instrument_to_dict(inst):
@@ -63,7 +68,7 @@ class NiftyStWorker(IndexConsensusWorker):
     # to a new position, not to restoration of a partial lot after its fresh
     # entry conditions pass.
     reentry_reconciles_configured_lots = False
-    EXIT_RULES = set(IndexConsensusWorker.SIMPLE_ST_EXIT_RULES)
+    EXIT_RULES = set(IndexConsensusWorker.SIMPLE_ST_EXIT_RULES) | {ADAPTIVE_EXIT_RULE}
     LEGACY_RULES = {'NIFTY_TWO_OF_THREE_1M', 'PRIMARY_INDEX_3M', 'PRIMARY_INDEX_5M',
                     'HELD_OPTION', 'TWO_INDICES', 'ANY_INDEX'}
 
@@ -513,7 +518,39 @@ class NiftyStWorker(IndexConsensusWorker):
             rule = 'INDEX_ST_3M'
             self.position.exit_plan['exit_rule'] = rule
             self.save_day()
+        if rule == ADAPTIVE_EXIT_RULE:
+            rule = self._adaptive_exit_choice(now)
         self._check_simple_st_exit(now, rule)
+
+    def _index_15m_trend(self):
+        bar, reading = self._index_st_reading(15)
+        trend = getattr(reading, 'trend', None)
+        return (trend if trend in {'UP', 'DOWN'} else None), bar, reading
+
+    def _adaptive_exit_choice(self, now):
+        """Pick the 5m or 3m index ST exit from the latest completed index 15m ST.
+
+        15m in the position's direction (CALL: green, PUT: red) -> 5m reversal;
+        otherwise, including no 15m reading yet, the tighter 3m reversal.
+        """
+        position = self.position
+        trend, bar, _ = self._index_15m_trend()
+        wanted = 'UP' if position.side == 'CALL' else 'DOWN'
+        chosen = ADAPTIVE_ALIGNED_RULE if trend == wanted else ADAPTIVE_UNALIGNED_RULE
+        plan = position.exit_plan
+        if plan.get('adaptive_rule') != chosen:
+            previous = plan.get('adaptive_rule')
+            plan['adaptive_rule'] = chosen
+            plan['adaptive_15m_trend'] = trend
+            plan['adaptive_switched_at'] = now.isoformat(timespec='seconds')
+            self.store.event('INFO', 'ADAPTIVE_EXIT_SWITCHED', strategy_id=self.strategy_id,
+                             trade_id=position.trade_id, from_rule=previous, to_rule=chosen,
+                             index_15m_trend=trend,
+                             index_15m_candle=bar.timestamp.isoformat() if bar else None)
+            self.save_day()
+        elif plan.get('adaptive_15m_trend') != trend:
+            plan['adaptive_15m_trend'] = trend
+        return chosen
 
     def status(self, prices):
         result = super().status(prices)
@@ -537,6 +574,11 @@ class NiftyStWorker(IndexConsensusWorker):
                                         ltp=getattr(self._quotes.get(inst.security_id), 'price', None))
                              for side, inst in self._trade_contracts.items()},
             error=self._premium_error)
+        trend, bar, reading = self._index_15m_trend()
+        result['index_15m'] = dict(
+            index=self.index_key, trend=trend, value=getattr(reading, 'supertrend', None),
+            candle_start=bar.timestamp.isoformat() if bar else None,
+            candle_close=bar.close if bar else None)
         result['index_signals']['index_timeframes_minutes'] = [5, 3]
         result['index_signals']['entry_timeframe'] = 'INDEX_5M_3M_ARM_OPTION_1M_ENTRY'
         if result.get('position'):

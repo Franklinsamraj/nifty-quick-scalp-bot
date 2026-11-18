@@ -115,7 +115,9 @@ def param_specs() -> dict[str, list[dict[str, Any]]]:
              help="0 = no fixed stop"),
         dict(key="exit_rule", label="Trail / exit rule", kind="select", default="INDEX_ST_3M",
              options=sorted(NiftyStWorker.EXIT_RULES),
-             help=f"INDEX_ST_3M = hold until the {index} 3m Supertrend reverses"),
+             help=f"INDEX_ST_3M = hold until the {index} 3m Supertrend reverses. "
+                  f"INDEX_ST_ADAPTIVE_15M = {index} 5m ST reversal while the {index} 15m ST "
+                  f"agrees with the position, 3m ST reversal while it does not"),
         dict(key="exit_ladder", label="Profit-booking ladder", kind="ladder", default=[],
              help="Up to 3 levels: target in points or % of premium, exit lots or % of open lots. "
                   "Use instead of the single partial exit below."),

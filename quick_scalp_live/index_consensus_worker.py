@@ -11,7 +11,7 @@ from .models import Candle, EntrySignal, Fill, Side, Tick
 from uuid import uuid4
 from .models import Instrument
 from .trade_controls import integer, nonnegative, positive
-from .marketdata import DhanRestClient, aggregate_1m_to_3m, aggregate_1m_to_5m
+from .marketdata import DhanRestClient, aggregate_1m_to_3m, aggregate_1m_to_5m, aggregate_1m_to_15m
 from . import exit_ladder
 
 
@@ -745,6 +745,24 @@ class IndexConsensusWorker(MaCrossoverWorker):
                        f'Supertrend {line:.2f} (21,1)',
                        position.last_price or position.entry_price)
         return True
+
+    def _index_st_reading(self, minutes):
+        """Latest completed ST (21,1) of this strategy's own index on ``minutes`` bars.
+
+        Returns (last completed bar or None, reading or None); memoised per 1m list.
+        """
+        instrument = self.indices[self.settings.index_name]
+        raw = self.candles.get(instrument.security_id, [])
+        fingerprint = (id(raw), len(raw), id(raw[-1]) if raw else None)
+        cache = self.__dict__.setdefault('_index_st_cache', {})
+        entry = cache.get(minutes)
+        if entry is None or entry[0] != fingerprint:
+            aggregate = {3: aggregate_1m_to_3m, 5: aggregate_1m_to_5m, 15: aggregate_1m_to_15m}.get(minutes)
+            bars = aggregate(raw) if aggregate else raw
+            reading = calculate_supertrend(bars, 21, 1.0) if bars else None
+            entry = (fingerprint, bars[-1] if bars else None, reading, raw)
+            cache[minutes] = entry
+        return entry[1], entry[2]
 
     def _verify_final_index_st_exit(self, instrument, candle_start, minutes, side, now):
         """Confirm a live-built reversal against Dhan's finalized REST candles."""

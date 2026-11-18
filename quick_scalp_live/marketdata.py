@@ -801,17 +801,27 @@ class ThreeMinuteCandleAggregator:
 
 def aggregate_1m_to_5m(candles: list[Candle]) -> list[Candle]:
     """Complete consecutive 5m groups aligned to the 09:15 exchange open."""
+    return aggregate_1m_aligned(candles, 5)
+
+
+def aggregate_1m_to_15m(candles: list[Candle]) -> list[Candle]:
+    """Complete 15m groups aligned to 09:15 (09:15-09:30, ..., 15:15-15:30)."""
+    return aggregate_1m_aligned(candles, 15)
+
+
+def aggregate_1m_aligned(candles: list[Candle], minutes: int) -> list[Candle]:
+    """Complete ``minutes`` groups aligned to the 09:15 open; a group missing any minute is dropped."""
     groups = {}
     for candle in candles:
         ts = candle.timestamp.astimezone(IST)
         offset = ts.hour * 60 + ts.minute - 555
         if offset < 0:
             continue
-        start = ts.replace(second=0, microsecond=0) - timedelta(minutes=offset % 5)
+        start = ts.replace(second=0, microsecond=0) - timedelta(minutes=offset % minutes)
         groups.setdefault((candle.security_id, start), {})[ts] = candle
     result = []
     for (sid, start), group in groups.items():
-        stamps = [start + timedelta(minutes=i) for i in range(5)]
+        stamps = [start + timedelta(minutes=i) for i in range(minutes)]
         if not all(ts in group for ts in stamps):
             continue
         bars = [group[ts] for ts in stamps]

@@ -575,12 +575,14 @@ function renderConditions(c,m){
   if(!groups.length){box.hidden=true;return}
   box.hidden=false;
   var reason=(m.s.conditions&&m.s.conditions.blocking_reason)||'';
-  var sig=JSON.stringify(groups)+'|'+reason;if(sig===c.condSig)return;c.condSig=sig;
+  var t15=index15mText(m.s.index_15m);
+  var sig=JSON.stringify(groups)+'|'+reason+'|'+t15;if(sig===c.condSig)return;c.condSig=sig;
   f(c,'csum').innerHTML='<span class="k">Entry conditions</span>'+groups.map(function(g){var met=g.items.filter(function(i){return i.ok}).length,n=g.items.length;
     return '<span class="cnt '+(met===n?'all':met?'some':'')+'"><i></i>'+esc(g.title.split(' ')[0])+' '+met+'/'+n+'</span>'}).join('')+
     (reason?'<span class="why">'+esc(reasonText(reason))+'</span>':'');
   f(c,'cbody').innerHTML='<div class="cgrid">'+groups.map(function(g){return '<div><h4>'+esc(g.title)+'</h4><ul>'+g.items.map(function(i){
-    return '<li class="'+(i.ok?'ok':'')+'"><span>'+esc(i.label)+'</span><span class="val">'+esc(i.val)+'</span></li>'}).join('')+'</ul></div>'}).join('')+'</div>';
+    return '<li class="'+(i.ok?'ok':'')+'"><span>'+esc(i.label)+'</span><span class="val">'+esc(i.val)+'</span></li>'}).join('')+'</ul></div>'}).join('')+'</div>'+
+    (t15?'<div class="viewnote">'+esc(t15)+' · not an entry check; used by the adaptive exit</div>':'');
 }
 
 /* ---------- open position ---------- */
@@ -687,7 +689,9 @@ function ladderChips(p){
 }
 function trailNote(p){
   var plan=p.exit_plan||{},bits=[];
-  if(plan.exit_rule)bits.push('Trail: '+String(plan.exit_rule).replace(/_/g,' '));
+  if(plan.exit_rule===ADAPTIVE_RULE){var now=plan.adaptive_rule==='INDEX_ST_5M'?'5m':plan.adaptive_rule==='INDEX_ST_3M'?'3m':'';
+    bits.push('Trail: adaptive'+(now?' · now index '+now+' ST':'')+(plan.adaptive_15m_trend?' (15m '+String(plan.adaptive_15m_trend).toLowerCase()+')':''))}
+  else if(plan.exit_rule)bits.push('Trail: '+String(plan.exit_rule).replace(/_/g,' '));
   else if(plan.trailing_mode&&plan.trailing_mode!=='OFF'){var tl=num(plan.trail_remaining!=null?plan.trail_remaining:plan.trailing_lots);
     bits.push('Trail: '+String(plan.trailing_mode).replace(/_/g,' ')+(tl?' · '+tl+' lot'+(tl===1?'':'s'):''))}
   var rp=num(plan.retrace_percent)||0,rpts=num(plan.retrace_points)||0;
@@ -703,6 +707,9 @@ function trailNote(p){
 function isN2(m){return m.def.type==='N2'||m.def.type==='ST_SENSEX'||m.def.key.indexOf('INDEX_CONSENSUS')>=0}
 function tick(v){return Math.round(v/0.05)*0.05}
 var N2_RULES=[['INDEX_ST','index'],['HELD_ST','held strike'],['OPPOSITE_ST','opposite strike']];
+// 5m index ST exit while the index 15m ST agrees with the position, else 3m.
+var ADAPTIVE_RULE='INDEX_ST_ADAPTIVE_15M';
+function index15mText(t){if(!t||!t.trend)return '';return indexKeyLabel(String(t.index||'')+'_15M')+' ST '+String(t.trend).toLowerCase()+(t.value!=null?' ('+px(t.value)+')':'')}
 var QS_TRAILS=[['VWAP_1M','Option 1m close below VWAP'],['SUPERTREND_1M','Option 1m Supertrend'],['SUPERTREND_3M','Option 3m Supertrend'],
   ['SUPERTREND_10_2_1M','Option 1m Supertrend (10,2)'],['MA_CROSSOVER_1M','Option 1m MA crossover (EMA9/SMA14)']];
 var PARTIAL_RULES=[['OFF','Price target only'],['INDEX_ST_1M','or index 1m ST reversal'],['INDEX_ST_3M','or index 3m ST reversal'],
@@ -712,11 +719,12 @@ function opt(v,label,cur,disabled){return '<option value="'+esc(v)+'"'+(String(v
 function trailFormHtml(m){
   var p=m.pos,plan=p.exit_plan||{};
   if(isN2(m)){
-    var premium=!!plan.trade_instrument,cur=plan.exit_rule||'INDEX_ST_3M',options='';
+    var premium=!!plan.trade_instrument,cur=plan.exit_rule||'INDEX_ST_3M',name=m.def.indexName.charAt(0)+m.def.indexName.slice(1).toLowerCase(),
+      options=opt(ADAPTIVE_RULE,'Adaptive: '+name+' 5m ST while 15m agrees, else 3m',cur);
     N2_RULES.forEach(function(src){[1,3,5].forEach(function(min){var v=src[0]+'_'+min+'M',held=src[0]!=='INDEX_ST';
       options+=opt(v,(src[0]==='INDEX_ST'?m.def.indexName.charAt(0)+m.def.indexName.slice(1).toLowerCase()+' index':src[1])+' '+min+'m Supertrend'+(premium&&held?' (not for premium-strike orders)':''),cur,premium&&held)})});
     return '<form class="lform pe-sec" data-form="trail"><b>Trail / exit rule</b><div class="pe-grid"><label>Exit when <select data-k="mode">'+options+'</select></label><label>&nbsp;<button class="btn primary" type="submit">Apply rule</button></label></div>'+
-      '<div class="viewnote">Applies to all remaining lots; the position exits when this Supertrend reverses.</div><div class="lmsg" data-msg></div></form>';
+      '<div class="viewnote">Applies to all remaining lots; the position exits when this Supertrend reverses.'+(index15mText(m.s.index_15m)?' Now: '+esc(index15mText(m.s.index_15m))+'.':'')+'</div><div class="lmsg" data-msg></div></form>';
   }
   var mode=plan.trailing_mode||'VWAP_1M',lots=num(plan.trail_remaining!=null?plan.trail_remaining:plan.trailing_lots)||openLots(p)||1;
   return '<form class="lform pe-sec" data-form="trail"><b>Trail exit</b><div class="pe-grid"><label>Trail on <select data-k="mode">'+QS_TRAILS.map(function(t){return opt(t[0],t[1],mode)}).join('')+'</select></label>'+

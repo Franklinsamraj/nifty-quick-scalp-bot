@@ -32,6 +32,28 @@ saved settings and risk state.
   A new flat entry may proceed when entry conditions are met without requiring
   a signal break/restoration; entry windows, quote and account risk gates remain.
 
+## Adaptive 15m trailing exit (opt-in)
+
+Exit rule `INDEX_ST_ADAPTIVE_15M` ("Adaptive: 5m ST while 15m agrees, else 3m")
+is available on N2 and Sensex ST: on the strategy/deployment form, on Classic
+(N2) and in the Dashboard's open-position Manage panel. It always uses the
+strategy's own index (Nifty for N2, Sensex for Sensex ST):
+
+| Index 15m ST (21,1) | Index 5m | Index 3m | Trailing exit |
+|---|---|---|---|
+| agrees with the position | aligned | aligned | index **5m** ST reversal |
+| does not agree (or no reading yet) | aligned | aligned | index **3m** ST reversal |
+
+"Agrees" means green for a CALL, red for a PUT, on the latest completed 15m bar
+(09:15–09:30, 09:30–09:45, … built from 1m candles with the 7-day warm-up). The
+choice is re-made at every exit check, both ways: it tightens to 3m when 15m
+turns against the position and loosens back to 5m when 15m agrees again. If it
+tightens while the latest completed 3m bar has already reversed, the position
+exits at once. Each switch is logged as `ADAPTIVE_EXIT_SWITCHED`; the active
+choice and the 15m trend are shown on the position. Retrace, target, partials
+and SL keep working alongside it. The index 15m ST is also shown on N2/Sensex ST
+cards; it is not an entry check.
+
 ## Sensex ST
 
 Sensex ST (deployment type `ST_SENSEX`, ids `SENSEX_ST<n>_INDEX_CONSENSUS`)
