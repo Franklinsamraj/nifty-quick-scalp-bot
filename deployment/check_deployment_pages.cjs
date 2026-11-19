@@ -478,6 +478,37 @@ const until = async (page, fn, arg, timeout = 10000) => {
       await fresh.locator('[data-a=retire]').click();
       await until(page, () => document.querySelectorAll('.dep').length === 5);
       assert(/Retired \([1-9]\)/.test(await page.textContent('#retiredSum')));
+
+      // filters: book chips with counts, active-filter chips, count, search, cards / table switch
+      assert(/5 of 5 deployments/.test(await page.textContent('#fActive')), 'count with no filters');
+      assert(/Live\s*2/i.test(await page.textContent('#fBook')), 'live count on the chip');
+      await page.click('#fBook button[data-v=live]');
+      await until(page, () => document.querySelectorAll('#list .dep').length === 2);
+      assert(/BOOK\s*Live/.test(await page.textContent('#fActive')) && /2 of 5 deployments/.test(await page.textContent('#fActive')), 'active chip and count');
+      await page.click('#fView button[data-v=table]');
+      await page.waitForSelector('.dtable tbody tr.dep');
+      assert.equal(await page.locator('.dtable tbody tr.dep').count(), 2, 'table rows follow the filter');
+      const firstRow = page.locator('.dtable tbody tr.dep').first();
+      await firstRow.locator('[data-a=edit]').click();
+      await page.waitForSelector('.dtable tr.editrow [data-edit] [data-k]');
+      await page.locator('.dtable tbody tr.dep').first().locator('[data-a=edit]').click();
+      await until(page, () => !document.querySelector('.dtable tr.editrow'));
+      await page.click('#fActive button[data-clear=book]');
+      await until(page, () => document.querySelectorAll('.dtable tbody tr.dep').length === 5);
+      await page.fill('#fQ', 'fixed 10');
+      await until(page, () => document.querySelectorAll('.dtable tbody tr.dep').length === 1);
+      await page.click('#fActive button[data-clear=all]');
+      await until(page, () => document.querySelectorAll('.dtable tbody tr.dep').length === 5);
+      assert.equal(await page.inputValue('#fQ'), '', 'clear all empties the search');
+      await page.click('#fState button[data-v=paused]');
+      const pausedN = Number((await page.textContent('#fState button[data-v=paused] b')).trim());
+      await until(page, n => document.querySelectorAll('.dtable tbody tr.dep').length === n, pausedN);
+      assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('strategy-filters')).view), 'table', 'view remembered');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `strategy ${label}: table horizontal scroll`);
+      await page.screenshot({ path: path.join(OUT, `strategy-table-${label}.png`), fullPage: true });
+      await page.click('#fActive button[data-clear=all]');
+      await page.click('#fView button[data-v=cards]');
+      await until(page, () => document.querySelectorAll('#list article.dep').length === 5);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `strategy ${label}: horizontal scroll`);
       await page.screenshot({ path: path.join(OUT, `strategy-${label}.png`), fullPage: true });
       await ctx.close();

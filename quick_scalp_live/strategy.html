@@ -86,6 +86,38 @@ body.landscape .dep .actions .btn{padding:5px 9px;font-size:12.5px;border-radius
 .group{display:inline-flex;gap:6px;align-items:center;font-size:12px;color:var(--muted);margin-top:4px}
 .mode label.live-on{border-color:var(--down)}
 @media (max-width:520px){.lad .lr{grid-template-columns:20px 1fr 1fr}}
+/* ---- deployment filters and the cards / table switch ---- */
+.dfilters{display:flex;flex-direction:column;gap:8px;margin:0 0 12px}
+.drow{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.fchips{display:inline-flex;flex-wrap:wrap;border:1px solid var(--border);border-radius:10px;overflow:hidden;background:var(--panel)}
+.fchips button,.vswitch button{border:0;background:transparent;color:var(--muted);padding:6px 10px;font:600 12px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.3px;text-transform:uppercase;cursor:pointer;white-space:nowrap}
+.fchips button+button,.vswitch button+button{border-left:1px solid var(--border)}
+.fchips button b{color:var(--text);margin-left:4px}
+.fchips button.on,.vswitch button.on{background:var(--accent);color:#fff}.fchips button.on b{color:#fff}
+.vswitch{display:inline-flex;border:1px solid var(--border);border-radius:10px;overflow:hidden;margin-left:auto}
+.drow input[type=search],.drow select{width:auto;min-width:0;padding:6px 9px;font-size:12.5px;border-radius:9px;border:1px solid var(--border);background:var(--panel);color:var(--text);font-family:inherit}
+.drow input[type=search]{flex:1 1 180px;max-width:260px}
+.drow select{flex:0 1 auto;max-width:180px}
+.drow select.set{border-color:var(--accent);color:var(--accent)}
+.fact{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px;color:var(--muted)}
+.fact .fc{display:inline-flex;gap:6px;align-items:center;border:1px solid var(--accent);color:var(--text);border-radius:999px;padding:2px 4px 2px 10px;font-size:12px}
+.fact .fc b{font:700 10px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.6px;color:var(--muted)}
+.fact .fc button{border:0;background:var(--soft);color:var(--muted);border-radius:50%;width:18px;height:18px;line-height:18px;padding:0;cursor:pointer;font-size:12px}
+.fact .clear{border:0;background:transparent;color:var(--accent);cursor:pointer;font:inherit;font-size:12px;padding:2px 4px}
+.fact .count{margin-left:auto;font:600 12px ui-monospace,Menlo,Consolas,monospace}
+.dtable{overflow-x:auto;border:1px solid var(--border);border-radius:14px}
+.dtable table{width:100%;border-collapse:collapse;font-size:12.5px;min-width:880px}
+.dtable th{text-align:left;font:700 10px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.8px;text-transform:uppercase;color:var(--muted);padding:9px 10px;border-bottom:1px solid var(--border);background:var(--soft);white-space:nowrap}
+.dtable td{padding:8px 10px;border-bottom:1px solid var(--border);vertical-align:middle;font-variant-numeric:tabular-nums;white-space:nowrap}
+.dtable td:first-child{white-space:normal;min-width:180px}
+.dtable tr.editrow td{white-space:normal}
+.dtable tr:last-child td{border-bottom:0}
+.dtable td.n{text-align:right}
+.dtable td small{display:block;color:var(--muted);font-size:11px}
+.dtable .acts{display:flex;gap:5px;flex-wrap:nowrap}
+.dtable .acts .btn{padding:4px 9px;font-size:12px;border-radius:8px;white-space:nowrap}
+.dtable tr.editrow td{background:var(--soft);padding:10px 14px}
+.dtable tr.editrow .edit{margin-top:0;border-top:0;padding-top:0}
 </style>
 </head>
 <body>
@@ -118,6 +150,13 @@ body.landscape .dep .actions .btn{padding:5px 9px;font-size:12.5px;border-radius
 
   <section class="panel" aria-labelledby="list-h">
     <div class="cap"><h2 id="list-h" style="margin:0">Deployments</h2><span class="pill" id="cap">0 of 6 active</span></div>
+    <div class="dfilters" id="dfilters">
+      <div class="drow"><div class="fchips" id="fBook" role="group" aria-label="Book"></div><div class="fchips" id="fState" role="group" aria-label="State"></div>
+        <div class="vswitch" id="fView" role="group" aria-label="View"><button type="button" data-v="cards">Cards</button><button type="button" data-v="table">Table</button></div></div>
+      <div class="drow"><input type="search" id="fQ" placeholder="Find by name or id" aria-label="Find a deployment by name or id">
+        <select id="fIndex" aria-label="Index"></select><select id="fType" aria-label="Type"></select><select id="fStrike" aria-label="Strike"></select><select id="fLots" aria-label="Size"></select><select id="fExit" aria-label="Exit"></select></div>
+      <div class="fact" id="fActive" aria-live="polite"></div>
+    </div>
     <div id="list"></div>
     <details class="retired" id="retiredBox" hidden><summary id="retiredSum">Retired</summary><div id="retired"></div></details>
   </section>
@@ -282,6 +321,84 @@ function armBtn(id,action,label,confirmLabel,disabled){
   var on=armed[id+':'+action];
   return '<button class="btn danger'+(on?' armed':'')+'" data-a="'+action+'"'+(disabled?' disabled title="Exit the open position first"':'')+'>'+esc(on?confirmLabel:label)+'</button>';
 }
+/* ---------- filters and view (per-viewer preference) ---------- */
+var FILT={book:'all',state:'any',view:'cards',index:'',type:'',strike:'',lots:'',exit:'',q:''};
+try{var savedF=JSON.parse(localStorage.getItem('strategy-filters')||'{}')||{};Object.keys(FILT).forEach(function(k){if(k!=='q'&&typeof savedF[k]==='string')FILT[k]=savedF[k]})}catch(e){}
+function saveFilters(){try{var o={};Object.keys(FILT).forEach(function(k){if(k!=='q')o[k]=FILT[k]});localStorage.setItem('strategy-filters',JSON.stringify(o))}catch(e){}}
+var EXIT_SHORT={INDEX_ST_ADAPTIVE_15M:'Adaptive 15m',INDEX_ST_3M:'ST 3m',INDEX_ST_5M:'ST 5m',INDEX_ST_1M:'ST 1m'};
+var TRAIL_SHORT={VWAP_1M:'VWAP 1m trail',SUPERTREND_1M:'ST 1m trail',SUPERTREND_3M:'ST 3m trail'};
+function bookOf(r){return String(r.mode||(r.deployment||{}).mode||'paper').toLowerCase()}
+function stateKey(r){return r.manual_paused?'paused':r.position?'intrade':'running'}
+function indexOf(r){var t=(r.deployment||{}).type||'';return /SENSEX/.test(t)||/^SENSEX_/.test(r.strategy_id)?'Sensex':'Nifty'}
+function strikeOf(r){var tc=r.trade_controls||{},m=String(tc.strike_mode||'').toUpperCase();
+  if(m==='PREMIUM')return '≈₹'+(tc.target_premium!=null?tc.target_premium:'?');
+  if(m==='DELTA')return 'Δ'+Number(tc.target_delta||0).toFixed(2);
+  if(tc.call_strike_offset!=null||tc.put_strike_offset!=null){var a=Number(tc.call_strike_offset)||0,b=Number(tc.put_strike_offset)||0;return a||b?'ATM ±'+Math.max(Math.abs(a),Math.abs(b)):'ATM'}
+  return /^QS_/.test((r.deployment||{}).type||'')?'09:15 strike':'ATM'}
+function lotsOf(r){var tc=r.trade_controls||{};return Number(tc.funds_percent)>0?tc.funds_percent+'% funds':(tc.entry_lots!=null?tc.entry_lots+' lot'+(Number(tc.entry_lots)===1?'':'s'):'—')}
+function exitOf(r){var tc=r.trade_controls||{};if(tc.exit_rule)return EXIT_SHORT[tc.exit_rule]||String(tc.exit_rule).replace(/_/g,' ').toLowerCase();
+  if(TRAIL_SHORT[tc.trailing_mode])return TRAIL_SHORT[tc.trailing_mode];return Number(tc.target_points)>0?'Target '+tc.target_points+' pts':'—'}
+var DIMS=[['index','fIndex','Index',indexOf],['type','fType','Type',function(r){return (r.deployment||{}).label||'—'}],['strike','fStrike','Strike',strikeOf],['lots','fLots','Size',lotsOf],['exit','fExit','Exit',exitOf]];
+function passes(r,skip){
+  if(skip!=='book'&&FILT.book!=='all'&&bookOf(r)!==FILT.book)return false;
+  if(skip!=='state'&&FILT.state!=='any'&&stateKey(r)!==FILT.state)return false;
+  for(var i=0;i<DIMS.length;i++){var d=DIMS[i];if(FILT[d[0]]&&d[3](r)!==FILT[d[0]])return false}
+  var q=FILT.q.trim().toLowerCase();
+  if(q&&(String((r.deployment||{}).name)+' '+r.strategy_id+' '+((r.deployment||{}).label||'')).toLowerCase().indexOf(q)<0)return false;
+  return true}
+var dimSig={};
+function renderFilters(live,shown){
+  var bookN=function(b){return live.filter(function(r){return passes(r,'book')&&(b==='all'||bookOf(r)===b)}).length};
+  var stateN=function(k){return live.filter(function(r){return passes(r,'state')&&(k==='any'||stateKey(r)===k)}).length};
+  $('fBook').innerHTML=[['all','All'],['live','Live'],['paper','Paper']].map(function(b){return '<button type="button" data-v="'+b[0]+'" class="'+(FILT.book===b[0]?'on':'')+'" aria-pressed="'+(FILT.book===b[0])+'">'+b[1]+'<b>'+bookN(b[0])+'</b></button>'}).join('');
+  $('fState').innerHTML=[['any','Any state'],['running','Running'],['intrade','In trade'],['paused','Paused']].map(function(b){return '<button type="button" data-v="'+b[0]+'" class="'+(FILT.state===b[0]?'on':'')+'" aria-pressed="'+(FILT.state===b[0])+'">'+b[1]+(b[0]==='any'?'':'<b>'+stateN(b[0])+'</b>')+'</button>'}).join('');
+  Array.prototype.forEach.call($('fView').children,function(b){var on=b.getAttribute('data-v')===FILT.view;b.className=on?'on':'';b.setAttribute('aria-pressed',on?'true':'false')});
+  DIMS.forEach(function(d){
+    var seen={};live.forEach(function(r){seen[d[3](r)]=1});if(FILT[d[0]])seen[FILT[d[0]]]=1;
+    var vals=Object.keys(seen).sort(),sig=vals.join('|')+'#'+FILT[d[0]],el=$(d[1]);
+    el.className=FILT[d[0]]?'set':'';
+    if(dimSig[d[0]]===sig)return;dimSig[d[0]]=sig;
+    el.innerHTML='<option value="">'+esc(d[2])+': all</option>'+vals.map(function(v){return '<option value="'+esc(v)+'"'+(v===FILT[d[0]]?' selected':'')+'>'+esc(v)+'</option>'}).join('');
+  });
+  var chips=[];
+  if(FILT.book!=='all')chips.push(['book','Book',FILT.book.charAt(0).toUpperCase()+FILT.book.slice(1)]);
+  if(FILT.state!=='any')chips.push(['state','State',{running:'Running',intrade:'In trade',paused:'Paused'}[FILT.state]]);
+  DIMS.forEach(function(d){if(FILT[d[0]])chips.push([d[0],d[2],FILT[d[0]]])});
+  if(FILT.q.trim())chips.push(['q','Find',FILT.q.trim()]);
+  $('fActive').innerHTML=chips.map(function(c){return '<span class="fc"><b>'+esc(c[1].toUpperCase())+'</b>'+esc(c[2])+'<button type="button" data-clear="'+c[0]+'" aria-label="Remove '+esc(c[1])+' filter">×</button></span>'}).join('')+
+    (chips.length?'<button class="clear" type="button" data-clear="all">Clear all</button>':'')+'<span class="count">'+shown+' of '+live.length+' deployment'+(live.length===1?'':'s')+'</span>';
+}
+function clearFilter(k){if(k==='all'){FILT.book='all';FILT.state='any';DIMS.forEach(function(d){FILT[d[0]]=''});FILT.q='';$('fQ').value=''}
+  else if(k==='book')FILT.book='all';else if(k==='state')FILT.state='any';else if(k==='q'){FILT.q='';$('fQ').value=''}else FILT[k]='';saveFilters();renderList()}
+$('fBook').addEventListener('click',function(e){var b=e.target.closest('button[data-v]');if(!b)return;FILT.book=b.getAttribute('data-v');saveFilters();renderList()});
+$('fState').addEventListener('click',function(e){var b=e.target.closest('button[data-v]');if(!b)return;FILT.state=b.getAttribute('data-v');saveFilters();renderList()});
+$('fView').addEventListener('click',function(e){var b=e.target.closest('button[data-v]');if(!b)return;FILT.view=b.getAttribute('data-v');saveFilters();renderList()});
+$('fActive').addEventListener('click',function(e){var b=e.target.closest('button[data-clear]');if(b)clearFilter(b.getAttribute('data-clear'))});
+$('fQ').addEventListener('input',function(){FILT.q=this.value;renderList()});
+DIMS.forEach(function(d){$(d[1]).addEventListener('change',function(){FILT[d[0]]=this.value;saveFilters();renderList()})});
+function rowHtml(row){
+  var d=row.deployment,id=row.strategy_id,st=stateOf(row),p=row.position,open=!!p,tc=row.trade_controls||{},paused=!!row.manual_paused,mode=bookOf(row),other=mode==='live'?'paper':'live';
+  var tgt=Number(tc.target_percent)>0?tc.target_percent+'%':(Number(tc.target_points)>0?tc.target_points+' pts':'off');
+  var h='<tr class="dep" data-id="'+esc(id)+'"><td><b>'+esc(d.name)+'</b><small>'+esc(id)+'</small></td>'+
+    '<td><span class="pill '+mode+'">'+mode.toUpperCase()+'</span></td><td><span class="pill '+st[1]+'"><i></i>'+esc(st[0])+'</span></td>'+
+    '<td>'+esc(d.label)+'<small>'+esc(indexOf(row))+'</small></td><td>'+esc(strikeOf(row))+'</td><td>'+esc(lotsOf(row))+'</td>'+
+    '<td>'+esc(tgt)+(tc.sl_points!=null?'<small>SL '+esc(tc.sl_points)+'</small>':'')+'</td><td>'+esc(exitOf(row))+'</td>'+
+    '<td class="n '+cls(row.realized_pnl)+'">'+esc(inr(row.realized_pnl))+'</td>'+
+    '<td>'+(open?esc((p.symbol||'')+' @ '+Number(p.entry_price).toFixed(2)):'<span class="sub">flat</span>')+'</td>'+
+    '<td><div class="acts">'+(paused?'<button class="btn primary" data-a="start">Start</button>':'<button class="btn" data-a="pause">Pause</button>')+
+      '<button class="btn" data-a="edit">'+(editOpen[id]?'Close':'Edit')+'</button>'+(open?armBtn(id,'exit','Exit','Confirm exit'):'')+
+      '<button class="btn" data-a="clone" data-mode="'+other+'" title="Run a copy in '+other.toUpperCase()+'">Copy → '+other.toUpperCase()+'</button>'+armBtn(id,'retire','Retire','Confirm retire',open)+'</div></td></tr>';
+  if(editOpen[id]){
+    var specs=DATA.params[d.type]||[],vals={};specs.forEach(function(sp){vals[sp.key]=tc[sp.key]!=null?tc[sp.key]:sp.default});fundsView(vals,tc.funds_percent);
+    h+='<tr class="dep editrow" data-id="'+esc(id)+'"><td colspan="11"><div class="edit on" data-edit="'+esc(id)+'"><p class="hint">Saved settings apply to the next entry; an open position keeps its own exit plan (edit that on the Dashboard).</p><div class="fields">'+
+      specs.map(function(sp){return fieldHtml('e'+id,sp,vals[sp.key])}).join('')+'</div><div class="err" data-err></div><div class="actions"><button class="btn primary" data-a="save">Save parameters</button></div></div></td></tr>';
+  }
+  return h;
+}
+function tableHtml(rows){
+  return '<div class="dtable"><table><thead><tr><th>Deployment</th><th>Book</th><th>State</th><th>Type</th><th>Strike</th><th>Size</th><th>Target</th><th>Exit</th><th>Booked</th><th>Position</th><th>Actions</th></tr></thead><tbody>'+
+    rows.map(rowHtml).join('')+'</tbody></table></div>';
+}
 var GROUPS={},NAMES={};
 function renderList(){
   var live=DATA.deployments.filter(function(r){return !r.retired}),gone=DATA.deployments.filter(function(r){return r.retired});
@@ -294,12 +411,18 @@ function renderList(){
   var ae=document.activeElement;
   // Never rebuild the list while someone is typing in an edit form (buttons must not block it).
   if(ae&&ae.matches&&ae.matches('input,select')&&ae.closest('[data-edit]'))return;
-  $('list').innerHTML=live.length?live.map(depHtml).join(''):'<div class="empty">No deployments yet. Create one on the left — it will start paused.</div>';
+  var shown=live.filter(function(r){return passes(r)});
+  renderFilters(live,shown.length);
+  $('dfilters').hidden=!live.length;
+  $('list').innerHTML=!live.length?'<div class="empty">No deployments yet. Create one on the left — it will start paused.</div>':
+    !shown.length?'<div class="empty">No deployment matches these filters. <button class="btn" type="button" data-clear="all">Clear all</button></div>':
+    FILT.view==='table'?tableHtml(shown):shown.map(depHtml).join('');
   Array.prototype.forEach.call($('list').querySelectorAll('.fields'),applyShowIf);
   $('retiredBox').hidden=!gone.length;$('retiredSum').textContent='Retired ('+gone.length+')';
   $('retired').innerHTML=gone.map(function(r){return '<div>'+esc(r.deployment.name)+' · '+esc(r.deployment.label)+' · '+esc(r.strategy_id)+' <span class="pill">history kept</span></div>'}).join('');
 }
 $('list').addEventListener('click',function(e){
+  var clr=e.target.closest('button[data-clear]');if(clr){clearFilter(clr.getAttribute('data-clear'));return}
   var btn=e.target.closest('button[data-a]');if(!btn)return;
   var art=btn.closest('.dep'),id=art.getAttribute('data-id'),a=btn.getAttribute('data-a');
   if(a==='edit'){editOpen[id]=!editOpen[id];renderList();return}
@@ -321,7 +444,9 @@ $('list').addEventListener('click',function(e){
   }
   call('POST','/api/deployments/'+encodeURIComponent(id)+'/'+a).then(load).catch(function(x){alert2(art,x.message)});
 });
-function alert2(art,text){var el=art.querySelector('[data-err]');if(el){el.textContent=text;el.className='err on';art.querySelector('[data-edit]').className='edit on'}else{var n=document.createElement('div');n.className='err on';n.textContent=text;art.appendChild(n);setTimeout(function(){n.remove()},6000)}}
+function alert2(art,text){
+  if(art.tagName==='TR'){var tr=document.createElement('tr'),td=document.createElement('td');td.colSpan=11;td.innerHTML='<div class="err on"></div>';td.firstChild.textContent=text;tr.appendChild(td);art.parentNode.insertBefore(tr,art.nextSibling);setTimeout(function(){tr.remove()},6000);return}
+  var el=art.querySelector('[data-err]');if(el){el.textContent=text;el.className='err on';art.querySelector('[data-edit]').className='edit on'}else{var n=document.createElement('div');n.className='err on';n.textContent=text;art.appendChild(n);setTimeout(function(){n.remove()},6000)}}
 
 /* ---------- data ---------- */
 function load(){

@@ -126,7 +126,18 @@ Actions: New session, Prebuilt & schedules, Archive, Options edge, Desk PDF, ref
 - Refine dropdowns: Index, Timeframe, Premium, Qty, Expiry, Setup, Settings.
 - An active-filter chip row (`BOOK Paper ×`), "Clear all", and a count (`9 of 9 sessions`).
 
-**Here:** the Strategies page has deployments with a portrait/landscape layout. *Planned:* filter chips and a cards/table switch.
+**Here (Done, on `/strategy`):** the deployments list now has:
+- **Quick chips with counts:** Book (All, Live, Paper) and State (Any, Running, In trade, Paused). Each count is worked out with the other filters applied.
+- **A Cards / Table switch,** remembered per browser.
+- **Refine dropdowns:** Index, Type, Strike (ATM / ATM ±n / ≈₹premium / Δdelta / 09:15 strike), Size (lots or funds %), and Exit (exit rule or trail). Their options come from the deployments.
+- **A search box** for name or id.
+- **An active-filter chip row** (`BOOK Live ×`), with "Clear all" and a count (`2 of 5 deployments`).
+
+The table has columns for Deployment, Book, State, Type, Strike, Size, Target / SL, Exit, Booked, Position and Actions (Start or Pause, Edit, Exit, Copy, Retire).
+- **Edit** opens the same parameter form in a row under it.
+- **Exit and Retire** still need a second, confirming click.
+
+*Not built:* weekend toggles, timeframe, premium and expiry dropdowns (our deployments don't vary on those), and a Strip view.
 
 ### 4.3 Session card (Done in compact form)
 Top to bottom:
