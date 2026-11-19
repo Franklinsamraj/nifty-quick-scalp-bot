@@ -264,6 +264,39 @@ class DashboardServer:
             except ValueError as exc:
                 return JSONResponse({"ok": False, "error": str(exc)}, status_code=422)
 
+        @self.app.get('/rulebook', response_class=HTMLResponse, dependencies=[auth])
+        def rulebook_page():
+            return page('rulebook.html')
+
+        @self.app.get('/api/rulebook', dependencies=[auth])
+        def rulebook(request: Request, execution_mode: str = 'live', days: str = 'all', index: str = 'all',
+                     replay: str = 'whole') -> JSONResponse:
+            """Rulebook Lab: closed legs replayed under the rules in the query string. Display only."""
+            from datetime import timedelta
+            from .rulebook import compute, parse_rules
+            if self.store is None:
+                return JSONResponse({"ok": False, "error": "Trade store unavailable"}, status_code=503)
+            mode = str(execution_mode or 'live').lower()
+            idx = str(index or 'all').upper()
+            try:
+                if mode not in {'all', 'live', 'paper'}:
+                    raise ValueError("Mode must be all, live or paper")
+                if idx not in {'ALL', 'NIFTY', 'SENSEX'}:
+                    raise ValueError("Index must be all, NIFTY or SENSEX")
+                if days != 'all' and not (str(days).isdigit() and 1 <= int(days) <= 3660):
+                    raise ValueError("days must be a number of days or all")
+                rules = parse_rules(dict(request.query_params))
+            except ValueError as exc:
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=422)
+            today = datetime.now(IST).date()
+            start = None if days == 'all' else (today - timedelta(days=int(days) - 1)).isoformat()
+            rows = self.store.trade_log(start=start, end=today.isoformat(),
+                                        execution_mode=None if mode == 'all' else mode, limit=5000)
+            result = compute(rows, rules, index=None if idx == 'ALL' else idx, replay=replay)
+            result.update(filters={"execution_mode": mode, "days": days, "index": idx, "start": start,
+                                   "end": today.isoformat()}, truncated=len(rows) >= 5000)
+            return JSONResponse(result)
+
         @self.app.get('/clock', response_class=HTMLResponse, dependencies=[auth])
         def clock_page():
             return page('clock.html')

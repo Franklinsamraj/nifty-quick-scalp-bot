@@ -418,7 +418,7 @@ A "THE DAYS · LAST 30" bar chart follows.
   - 09:15–09:45 entries made +₹42,924, and 14:45–15:15 entries lost ₹20,999.
   - Stopping new entries at 14:15 would have ended at +₹96,593, against the +₹61,627 actually made.
 
-## 14. Rulebook Lab — "what if you had followed a rule?" — Planned
+## 14. Rulebook Lab — "what if you had followed a rule?" — Done (`/rulebook`)
 
 Real P&L replayed under rules you switch on.
 
@@ -436,7 +436,37 @@ Real P&L replayed under rules you switch on.
 - **Every setting:** a table with SETTING (and the names it ran under), BOOK, LEGS KEPT, AS TRADED, RULEBOOK, CHANGE, DAY TEST and HALVES.
   - **REPLAY:** "Each setting alone" (as if the rule ran on that session only) or "Inside the whole book" (the combined replay, sliced).
   - **Footnote:** "a setting = every session that ran with the same settings (size and expiry aside), live and paper apart… Day test: the share of reshuffled day sets the rulebook stays ahead; halves: ✓ helped · ✗ hurt, older then newer. Under 20 legs there is no verdict."
-- **Here:** a pure replay over `trade_log`. Each rule is a filter on legs: time windows, weekday, gap or expiry days (needs the 09:15 open vs the previous close), legs per day, and a day stop or target applied in exit order. It's display only and never changes how the bot trades.
+**Here (Done):** `/rulebook`, served by `GET /api/rulebook` from [rulebook.py](../quick_scalp_live/rulebook.py). It is display only and replays closed legs from `trade_log`.
+- **Rules:**
+  - desks;
+  - no entries before, no new entries from;
+  - skip weekdays;
+  - skip expiry days (the contract expires that day, taken from the symbol);
+  - max legs a day;
+  - a day stop and a day target on booked P&L;
+  - book a leg at +₹X;
+  - a tilt stop after N losses in a row;
+  - a cool-down for N minutes after a loss.
+
+  "Book a leg at +₹X" uses the recorded `highest_price`, so legs without one stay as traded. **Gap-open days are not built yet**, because the store has no index 09:15 open or previous close.
+- **How the day rules replay:** each day is walked in entry order, and a rule only sees exits of kept legs that happened before the entry. A leg already open when a stop triggers is kept as it closed. Days are kept per book (live and paper apart).
+- **Presets:** As traded, No entries from 13:30, Book a leg at +₹10k, Morning only (to 12:00), Day stop −₹15k, 3 legs a day, Tilt guard (3 in a row plus a 10-minute cool-down), Combined, and Your rulebook (saved per browser).
+- **The result:**
+  - the P&L and a change tag;
+  - skipped legs and trading days;
+  - the day test and halves;
+  - a cumulative chart of as traded (dashed) against the rulebook, with the difference shaded;
+  - six tiles, each shown as "as traded → rulebook".
+- **Every setting:** one row per desk and book. The bot keeps no history of parameter changes, so a desk whose settings changed is still one row.
+  - The replay can run each setting alone or inside the whole book.
+  - **Day test:** a bootstrap of 400 resampled day sets, giving the share on which the rulebook stays ahead.
+  - **Halves:** older days, then newer, marked ✓ or ✗.
+  - Under 20 legs there is no verdict.
+- **First run on production** (live, all time, the 15 desks in use, 592 legs, +₹91,546 as traded):
+  - **Tilt guard:** +₹1,07,668, with the deepest dip falling from ₹31.3k to ₹12.6k, but only 278 legs kept.
+  - **No entries from 13:30:** +₹1,02,636.
+  - **Book a leg at +₹10k:** +₹1,02,653.
+  - **Skip expiry days:** +₹74,746, which hurt.
 
 ## 15. Signal Funnel — "what became of every signal" — Done (`/funnel`)
 

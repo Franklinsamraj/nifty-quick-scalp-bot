@@ -41,7 +41,7 @@ const until = async (page, fn, arg, timeout = 10000) => {
       await page.evaluate(() => localStorage.removeItem('qs-nav-pins'));
       await page.keyboard.press('Control+k');
       await page.waitForSelector('#app-atlas:not([hidden]) .at-row');
-      assert.equal(await page.locator('#app-atlas .at-row').count(), 10, 'every page listed');
+      assert.equal(await page.locator('#app-atlas .at-row').count(), 11, 'every page listed');
       await page.fill('#app-atlas-q', 'drawdown');
       assert.deepEqual(await page.$$eval('#app-atlas .at-row .tx b', els => els.map(e => e.childNodes[0].textContent)), ['Record'], 'searches descriptions');
       await page.click('#app-atlas .star[data-pin="/record"]');
@@ -261,6 +261,40 @@ const until = async (page, fn, arg, timeout = 10000) => {
       assert(await page.locator('.dbars > div').count() >= 5, 'the days chart');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `overview ${label}: horizontal scroll`);
       await page.screenshot({ path: path.join(OUT, `overview-${label}.png`), fullPage: true });
+      await ctx.close();
+    }
+
+    // ---------------- Rulebook lab ----------------
+    for (const [label, viewport] of [['desktop', { width: 1366, height: 900 }], ['mobile', { width: 390, height: 844 }]]) {
+      const ctx = await browser.newContext({ viewport, colorScheme: 'dark', httpCredentials: { username: 'op', password: 'pw' } });
+      const page = await ctx.newPage();
+      page.on('pageerror', e => problems.push(`rulebook ${label} pageerror: ${e.message}`));
+      await page.goto(`${BASE}/rulebook?mode=live&days=all`);
+      await page.waitForSelector('.head .big');
+      assert(/no change/.test(await page.textContent('.head')), 'as traded: no change');
+      assert(/0 of \d+ legs skipped/.test(await page.textContent('.sub')), 'nothing skipped as traded');
+      assert(await page.locator('#desks input').count() >= 3, 'desk checkboxes');
+      await page.click('#presets button:has-text("Morning only")');
+      await page.waitForFunction(() => document.getElementById('stop_from').value === '12:00' && !/no change/.test(document.querySelector('.head').textContent));
+      assert(/^[1-9]\d* of \d+ legs skipped/.test((await page.textContent('.sub')).trim()), 'morning only skips afternoon legs');
+      assert(await page.locator('#presets .chip.on').count() === 1, 'preset highlighted');
+      assert.equal(await page.locator('.tile').count(), 6, 'six comparison tiles');
+      assert(await page.locator('svg.chart path.rl').count() === 1, 'cumulative chart');
+      await page.fill('#max_legs', '2');
+      await page.waitForFunction(() => /max_legs=2/.test(location.search));
+      await page.click('#replay button[data-v="alone"]');
+      await page.waitForFunction(() => document.querySelector('#replay button.on') && document.querySelector('#replay button.on').getAttribute('data-v') === 'alone');
+      assert(await page.locator('tbody tr').count() >= 3, 'every setting rows');
+      await page.click('#desksNone');
+      await page.waitForFunction(() => /^\s*\d+ of \d+ legs skipped/.test(document.querySelector('.sub').textContent) && document.querySelector('.head .big').textContent.trim() === '—' || /₹0/.test(document.querySelector('.head .big').textContent));
+      await page.click('#saveMine');
+      assert(await page.locator('#presets button[data-p="mine"]:not([disabled])').count() === 1, 'your rulebook saved');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `rulebook ${label}: horizontal scroll`);
+      await page.click('#reset');
+      await page.click('#presets button:has-text("Tilt guard")');
+      await page.waitForFunction(() => document.getElementById('tilt').value === '3');
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: path.join(OUT, `rulebook-${label}.png`), fullPage: true });
       await ctx.close();
     }
 
