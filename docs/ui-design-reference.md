@@ -419,7 +419,7 @@ Real P&L replayed under rules you switch on.
   - **Footnote:** "a setting = every session that ran with the same settings (size and expiry aside), live and paper apart… Day test: the share of reshuffled day sets the rulebook stays ahead; halves: ✓ helped · ✗ hurt, older then newer. Under 20 legs there is no verdict."
 - **Here:** a pure replay over `trade_log`. Each rule is a filter on legs: time windows, weekday, gap or expiry days (needs the 09:15 open vs the previous close), legs per day, and a day stop or target applied in exit order. It's display only and never changes how the bot trades.
 
-## 15. Signal Funnel — "what became of every signal" — Planned
+## 15. Signal Funnel — "what became of every signal" — Done (`/funnel`)
 
 - **Funnel bars:**
 
@@ -438,13 +438,35 @@ Real P&L replayed under rules you switch on.
   - SIGNAL TO FILL (`2 s` median, `9 in 10 within 8 s`).
 - **Desk by desk:** a stacked bar per desk (closed green, closed red, still open, raised no leg, missed, skipped side busy, refused), with counts and P&L.
 - **Matching rule:** "A raised signal became the leg of the same session and side whose own signal time is within a minute of it … else the first that went in within 2 minutes."
-- **Here:** the parts already exist:
-  - signals: `ENTRY_DECISION` events (decision trace) and `order_intents` with role ENTRY and status FAILED/REJECTED/FILLED;
-  - refusals: `outcome_reason` (for example the margin refusals found on 18 Nov);
-  - legs: `trades`;
-  - signal to fill: the intent's `created_at` → the trade's `entry_time`, plus the `ENTRY_EXECUTION_LATENCY` event.
+**Here (Done):** `/funnel`, served by `GET /api/funnel` from [funnel.py](../quick_scalp_live/funnel.py). It is read-only.
+- **What a signal is:** one entry attempt for a strategy and side. It is made of:
+  - its `order_intents` with role ENTRY;
+  - bot-side blocks with no intent: `ENTRY_BLOCKED_POLICY` and `PREMIUM_STRIKE_ENTRY_SKIPPED`;
+  - `LIVE_ENTRY_FAILED` / `ENTRY_FAILED` events, but only when no intent sits within 3 s of them.
 
-  This page would have shown the margin-refusal problem directly.
+  Attempts on the same strategy, side and mode within 20 s count once, so the N2 +3 s and +6 s attempts are one signal. A filled attempt closes the signal.
+- **Stages, furthest reached:**
+  - **blocked:** the bot's gate stopped it before any order was prepared;
+  - **refused:** an intent was recorded, but the bot did not send it (margin estimate, funds pre-check, quantity mismatch);
+  - **sent, no fill:** the order reached the broker but nothing filled (RMS reject, partial fill, protective stop not accepted);
+  - **leg:** a trade exists, joined on trade id = the intent's correlation id. It is then open, green (P&L > 0) or red.
+- **Funnel stages:** Signal fired → Passed the bot's gates → Order sent → Became a leg → Closed → Closed green. Each stage shows its leak count.
+- **Tiles:**
+  - signal → leg;
+  - signal → green, with the legs' P&L;
+  - the biggest leak before a leg;
+  - signal to fill: the median and 90th percentile from the first attempt to the trade's `entry_time`;
+  - signals that needed a retry;
+  - signals lost before a leg.
+- **Panels:**
+  - desk by desk: one stacked bar per strategy, with P&L;
+  - the leak table: stage, reason, signal count, strategies, last seen;
+  - "got past on a retry": failed attempts inside signals that still filled;
+  - signals by day;
+  - recent misses.
+- **Filters:** Today, 7D, 30D or All (400 days), strategy, Live or Paper.
+- **Event mode:** events carry no mode, so a block takes the mode of that strategy's intents on the same day, and otherwise its current mode.
+- **First run on production** (13–19 Nov, live): 156 signals, 96 legs and 35 signals lost to "margin estimate refreshing". That is the slow-entry problem fixed on 18 Nov. In the same week, 200 failed attempts were rescued by a retry.
 
 ## 16. Chart Desk — manual trading from the chart — Not planned without approval
 

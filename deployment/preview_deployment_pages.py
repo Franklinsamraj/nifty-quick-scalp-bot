@@ -1,5 +1,6 @@
 """Run the real DashboardServer with synthetic data so the Updated Dashboard and Strategy pages
 can be checked in a browser:  python deployment/preview_deployment_pages.py [port]   (login: op / pw)."""
+import json
 import math
 import random
 import sys
@@ -284,6 +285,30 @@ with _sqlite3.connect(STORE.path) as _db:
              round((_exit - _entry) * _qty, 2), "CLOSED", _sid, "INTRADAY", 0,
              round(max(_entry, _exit) + abs(_rng.gauss(6, 5)), 2) if _n % 4 else None,
              _idx, _idx + _move))
+# Entry intents and refusals for the signal funnel: every mock trade filled on its first
+# or second attempt, plus refused, rejected and blocked signals that never became a leg.
+with _sqlite3.connect(STORE.path) as _db:
+    _rows = _db.execute("SELECT trade_id, entry_time, strategy_id, side FROM trades WHERE trade_id LIKE 'REC%'").fetchall()
+    for _tid, _entry, _sid, _side in _rows:
+        _at = datetime.fromisoformat(_entry)
+        if int(_tid[3:]) % 4 == 0:
+            _db.execute("INSERT INTO order_intents (correlation_id,created_at,role,payload_json,strategy_id,execution_mode,status,outcome_reason) VALUES (?,?,?,?,?,?,?,?)",
+                        (_tid + "-r", (_at - timedelta(seconds=5)).isoformat(), "ENTRY", json.dumps({"side": _side}), _sid, "live", "FAILED",
+                         "Broker margin estimate is refreshing; no BUY submitted"))
+        _db.execute("INSERT INTO order_intents (correlation_id,created_at,role,payload_json,strategy_id,execution_mode,status,outcome_reason) VALUES (?,?,?,?,?,?,?,?)",
+                    (_tid, (_at - timedelta(seconds=2)).isoformat(), "ENTRY", json.dumps({"side": _side}), _sid, "live", "FILLED", None))
+    for _n in range(9):
+        _sid = ("NIFTY_INDEX_CONSENSUS", "SENSEX_ST13_INDEX_CONSENSUS", "EXISTING")[_n % 3]
+        _at = (NOW - timedelta(days=_n % 5)).replace(hour=10 + _n % 4, minute=3 + _n, second=3)
+        _reason = ("Broker margin estimate is refreshing; no BUY submitted",
+                   "RMS:34226111835206:You have insufficient funds. Please add Rs.309.57 to trade.",
+                   "Insufficient funds: estimated premium Rs.22260.00; available Rs.19227.18. Check funds and explicitly resume.")[_n % 3]
+        _db.execute("INSERT INTO order_intents (correlation_id,created_at,role,payload_json,strategy_id,execution_mode,status,outcome_reason) VALUES (?,?,?,?,?,?,?,?)",
+                    (f"MISS{_n}", _at.isoformat(), "ENTRY", json.dumps({"side": "CALL" if _n % 2 else "PUT"}), _sid, "live", "FAILED", _reason))
+    for _n in range(3):
+        _at = (NOW - timedelta(days=_n)).replace(hour=9, minute=16, second=34)
+        _db.execute("INSERT INTO events (timestamp,level,event,payload_json,strategy_id) VALUES (?,?,?,?,?)",
+                    (_at.isoformat(), "INFO", "ENTRY_BLOCKED_POLICY", json.dumps({"side": "CALL", "reason": "ENTRY_SAFETY_SNAPSHOT_STALE"}), "EXISTING"))
 STORE.event("INFO", "POSITION_EXIT_EDITED", strategy_id="NIFTY_INDEX_CONSENSUS", trade_id="LOG0",
             action="index_consensus_control:modify-position", changes={"target_price": [140.0, 150.0]})
 def autopsy(trade_id):

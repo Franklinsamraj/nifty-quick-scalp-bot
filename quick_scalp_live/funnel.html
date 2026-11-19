@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Signal Funnel</title>
+<style>
+:root{--bg:#f4f6fb;--panel:#fff;--soft:#f0f3fa;--text:#16213a;--muted:#6b7794;--border:#e1e6f2;--up:#16a34a;--down:#dc2626;--accent:#4f46e5;--warn:#b45309;--gold:#b45309;
+  --s-open:#4f46e5;--s-unfilled:#c2410c;--s-refused:#b45309;--s-blocked:#64748b;
+  --shadow:0 1px 2px rgba(20,30,60,.06),0 6px 20px rgba(20,30,60,.06);--mono:ui-monospace,"JetBrains Mono","SFMono-Regular",Menlo,Consolas,monospace;color-scheme:light}
+:root[data-theme="dark"],:root[data-theme="midnight"]{--bg:#08090e;--panel:#0f121a;--soft:#151925;--text:#e8ecf6;--muted:#7d879f;--border:#1d2232;--up:#2ee59d;--down:#ff5c6c;--accent:#a78bfa;--warn:#fbbf24;--gold:#fbbf24;
+  --s-open:#a78bfa;--s-unfilled:#fb923c;--s-refused:#fbbf24;--s-blocked:#7d879f;--shadow:0 1px 0 rgba(255,255,255,.03) inset,0 10px 30px rgba(0,0,0,.45);color-scheme:dark}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#08090e;--panel:#0f121a;--soft:#151925;--text:#e8ecf6;--muted:#7d879f;--border:#1d2232;--up:#2ee59d;--down:#ff5c6c;--accent:#a78bfa;--warn:#fbbf24;--gold:#fbbf24;
+  --s-open:#a78bfa;--s-unfilled:#fb923c;--s-refused:#fbbf24;--s-blocked:#7d879f;--shadow:0 1px 0 rgba(255,255,255,.03) inset,0 10px 30px rgba(0,0,0,.45);color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:0 16px}
+:root[data-theme="dark"] body,:root[data-theme="midnight"] body{background:radial-gradient(1100px 520px at 72% -8%,rgba(167,139,250,.10),transparent 70%),radial-gradient(900px 480px at 8% 108%,rgba(34,211,238,.06),transparent 70%),var(--bg);background-attachment:fixed}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) body{background:radial-gradient(1100px 520px at 72% -8%,rgba(167,139,250,.10),transparent 70%),radial-gradient(900px 480px at 8% 108%,rgba(34,211,238,.06),transparent 70%),var(--bg);background-attachment:fixed}}
+main{max-width:1320px;margin:0 auto;padding:16px 0 40px}
+.pos{color:var(--up)}.neg{color:var(--down)}.dim{color:var(--muted)}
+.top{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px}
+.top h1{margin:0 auto 0 0;font-size:20px}
+.top h1 small{display:block;font:500 12px system-ui,sans-serif;color:var(--muted)}
+.seg{display:inline-flex;border:1px solid var(--border);border-radius:9px;overflow:hidden}
+.seg button{border:0;background:transparent;color:var(--muted);padding:6px 11px;font:600 12px var(--mono);letter-spacing:.4px;text-transform:uppercase;cursor:pointer}
+.seg button.on{background:var(--accent);color:#fff}
+select{border:1px solid var(--border);background:var(--panel);color:var(--text);border-radius:9px;padding:6px 10px;font:inherit;font-size:13px;max-width:100%}
+.panel{background:var(--panel);border:1px solid var(--border);border-radius:16px;box-shadow:var(--shadow);padding:14px 16px;min-width:0}
+.panel h2{margin:0 0 10px;font:800 12px var(--mono);letter-spacing:1.4px;text-transform:uppercase;color:var(--gold)}
+.panel h2 .dim{font-weight:500;letter-spacing:.3px;text-transform:none;font-family:system-ui,sans-serif}
+.lead{color:var(--muted);font-size:13px;margin:0 0 12px}.lead b{color:var(--text)}
+.layout{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:14px;align-items:start;margin-bottom:14px}
+@media (max-width:1000px){.layout{grid-template-columns:minmax(0,1fr)}}
+.fn{display:grid;grid-template-columns:minmax(110px,170px) minmax(0,1fr);gap:4px 12px;align-items:center}
+.fn .lb{font-weight:700;font-size:13px}
+.fn .tr{position:relative;height:30px;background:var(--soft);border-radius:8px;overflow:hidden}
+.fn .tr i{position:absolute;left:0;top:0;bottom:0;border-radius:8px;background:linear-gradient(90deg,var(--accent),color-mix(in srgb,var(--accent) 60%,var(--up)))}
+.fn .tr.green i{background:var(--up)}
+.fn .tr span{position:absolute;left:10px;top:50%;transform:translateY(-50%);font:700 12.5px var(--mono);color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.45);white-space:nowrap}
+.fn .lk{grid-column:2;font-size:12px;color:var(--down);margin:-1px 0 6px 4px;font-variant-numeric:tabular-nums}
+.fn .lk.none{color:var(--muted)}
+@media (max-width:560px){.fn{grid-template-columns:minmax(0,1fr)}.fn .lk{grid-column:1}.scroll table{min-width:520px}}
+.tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+@media (max-width:520px){.tiles{grid-template-columns:minmax(0,1fr)}}
+.tile{background:var(--panel);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow);padding:14px;min-width:0}
+.tile .k{font:700 10.5px var(--mono);letter-spacing:1.2px;text-transform:uppercase;color:var(--gold)}
+.tile .v{font-size:28px;font-weight:900;line-height:1.2;font-variant-numeric:tabular-nums;margin-top:4px;overflow-wrap:anywhere}
+.tile .v.small{font-size:18px;line-height:1.3}
+.tile .s{color:var(--muted);font-size:12px;margin-top:3px}.tile .s b{color:var(--text)}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:var(--muted);margin:0 0 10px}
+.legend i,.sw{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+.c-green{background:var(--up)}.c-red{background:var(--down)}.c-open{background:var(--s-open)}.c-unfilled{background:var(--s-unfilled)}.c-refused{background:var(--s-refused)}.c-blocked{background:var(--s-blocked)}
+.desk{display:grid;grid-template-columns:minmax(0,220px) minmax(0,1fr) auto;gap:4px 12px;align-items:center;padding:7px 0;border-bottom:1px solid var(--border)}
+.desk:last-child{border-bottom:0}
+.desk .nm{font-weight:700;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.desk .nm small{display:block;font-weight:500;color:var(--muted);font-size:11.5px}
+.desk .bar{display:flex;height:14px;border-radius:5px;overflow:hidden;background:var(--soft);gap:1px}
+.desk .bar i{display:block;height:100%}
+.desk .pl{text-align:right;font-variant-numeric:tabular-nums;font-weight:700;font-size:13px;white-space:nowrap}
+.desk .pl small{display:block;font-weight:500;color:var(--muted);font-size:11.5px}
+@media (max-width:640px){.desk{grid-template-columns:minmax(0,1fr) auto}.desk .bar{grid-column:1/-1;grid-row:2}}
+.cols{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:14px;align-items:start;margin-bottom:14px}
+@media (max-width:1000px){.cols{grid-template-columns:minmax(0,1fr)}}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th{text-align:left;font:700 10.5px var(--mono);letter-spacing:1px;text-transform:uppercase;color:var(--muted);padding:0 8px 6px 0;border-bottom:1px solid var(--border)}
+td{padding:7px 8px 7px 0;border-bottom:1px solid var(--border);vertical-align:top}
+tr:last-child td{border-bottom:0}
+td.n{text-align:right;font-variant-numeric:tabular-nums;font-weight:700}
+.stage{display:inline-block;font:700 10px var(--mono);letter-spacing:.6px;text-transform:uppercase;border-radius:6px;padding:1px 6px;border:1px solid currentColor;white-space:nowrap}
+.stage.blocked{color:var(--s-blocked)}.stage.refused{color:var(--s-refused)}.stage.unfilled{color:var(--s-unfilled)}
+.side{display:inline-block;font:700 10px var(--mono);border-radius:5px;padding:0 5px;border:1px solid currentColor}
+.side.CALL{color:var(--up)}.side.PUT{color:var(--down)}
+.scroll{overflow-x:auto}
+.days{display:flex;gap:4px;align-items:flex-end;height:130px;margin-top:6px}
+.days div{flex:1 1 0;min-width:5px;height:100%;display:flex;flex-direction:column;justify-content:flex-end;gap:1px}
+.days i{display:block;border-radius:2px}
+.daxis{display:flex;justify-content:space-between;font:10.5px var(--mono);color:var(--muted);margin-top:6px}
+.miss{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:2px 10px;padding:7px 0;border-bottom:1px solid var(--border);font-size:12.5px}
+.miss:last-child{border-bottom:0}
+.miss .tm{font:600 11.5px var(--mono);color:var(--muted);white-space:nowrap}
+.miss .wh{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.miss .why{grid-column:2/-1;color:var(--muted);font-size:12px;min-width:0;overflow-wrap:anywhere}
+.miss .at{font:11px var(--mono);color:var(--muted);white-space:nowrap}
+.note{color:var(--muted);font-size:12px;margin-top:6px}
+.err{color:var(--down)}.empty{padding:30px;text-align:center;color:var(--muted)}
+</style>
+</head>
+<body>
+<main>
+  <div class="top">
+    <h1>Signal funnel<small>What became of every entry signal</small></h1>
+    <div class="seg" id="range" aria-label="Range"><button type="button" data-v="1">Today</button><button type="button" data-v="7">7D</button><button type="button" data-v="30">30D</button><button type="button" data-v="all">All</button></div>
+    <select id="strategy" aria-label="Strategy"><option value="">All strategies</option></select>
+    <div class="seg" id="mode" aria-label="Mode"><button type="button" data-v="live">Live</button><button type="button" data-v="paper">Paper</button></div>
+  </div>
+  <div id="out"><div class="panel empty">Loading…</div></div>
+</main>
+<script>
+(function(){
+'use strict';
+function $(id){return document.getElementById(id)}
+function esc(v){return String(v==null?'':v).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+function num(v){if(v===null||v===undefined||v==='')return null;var n=Number(v);return Number.isFinite(n)?n:null}
+function inr(v){var n=num(v);if(n===null)return '—';return (n<0?'-':'')+'₹'+Math.abs(n).toLocaleString('en-IN',{maximumFractionDigits:0})}
+function sgn(v){var n=num(v);if(n===null)return '—';return (n>0?'+':'')+inr(n)}
+function cls(v){var n=num(v);return n===null||n===0?'':(n>0?'pos':'neg')}
+function pct(v){var n=num(v);return n===null?'—':(Math.round(n*10)/10)+'%'}
+function when(iso){if(!iso)return '';var d=new Date(iso);if(isNaN(d))return '';
+  return d.toLocaleDateString('en-GB',{timeZone:'Asia/Kolkata',day:'numeric',month:'short'})+' '+d.toLocaleTimeString('en-GB',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit',second:'2-digit'})}
+function dayName(day){if(!day)return '';var d=new Date(String(day).slice(0,10)+'T12:00:00+05:30');return isNaN(d)?day:d.toLocaleDateString('en-GB',{timeZone:'Asia/Kolkata',weekday:'short',day:'numeric',month:'short'})}
+function secs(v){var n=num(v);return n===null?'—':(n<10?n.toFixed(1):Math.round(n))+' s'}
+function todayIst(){return new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'})}
+function minusDays(day,n){var d=new Date(day+'T12:00:00+05:30');d.setUTCDate(d.getUTCDate()-n);return d.toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'})}
+function store(k,v){try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch(e){return null}}
+(function(){var t=store('algo-theme');if(t==='light'||t==='dark'||t==='midnight')document.documentElement.setAttribute('data-theme',t)})();
+var params=new URLSearchParams(location.search);
+var state={mode:params.get('mode')||store('funnel-mode')||'live',strategy:params.get('strategy')||'',range:params.get('range')||store('funnel-range')||'7'};
+if(['live','paper'].indexOf(state.mode)<0)state.mode='live';
+if(['1','7','30','all'].indexOf(state.range)<0)state.range='7';
+var names={};
+var BUILTIN={EXISTING:'Nifty Quick Scalp',SENSEX_EXISTING:'Sensex Quick Scalp',NIFTY_INDEX_CONSENSUS:'Nifty Supertrend (N2)',SENSEX_INDEX_CONSENSUS:'Sensex ST'};
+function nameOf(id){return names[id]||BUILTIN[id]||id}
+var STAGE={green:'closed green',red:'closed red',open:'still open',unfilled:'sent, no fill',refused:'refused before the broker',blocked:'blocked by the bot'};
+var ORDER=['green','red','open','unfilled','refused','blocked'];
+function segClick(id,key,fn){$(id).addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;state[key]=b.getAttribute('data-v');fn&&fn();load()})}
+segClick('mode','mode',function(){store('funnel-mode',state.mode);state.strategy=''});
+segClick('range','range',function(){store('funnel-range',state.range)});
+$('strategy').addEventListener('change',function(){state.strategy=this.value;load()});
+
+var seq=0;
+function load(){
+  [['mode','mode'],['range','range']].forEach(function(p){Array.prototype.forEach.call($(p[0]).children,function(b){b.className=b.getAttribute('data-v')===state[p[1]]?'on':''})});
+  var end=todayIst(),start=state.range==='all'?minusDays(end,399):minusDays(end,Number(state.range)-1);
+  var q=new URLSearchParams({execution_mode:state.mode,start:start,end:end});if(state.strategy)q.set('strategy_id',state.strategy);
+  history.replaceState(null,'','/funnel?'+new URLSearchParams(Object.assign({mode:state.mode,range:state.range},state.strategy?{strategy:state.strategy}:{})).toString());
+  var mine=++seq;
+  Promise.all([fetch('/api/funnel?'+q.toString(),{cache:'no-store'}).then(function(r){return r.json()}),
+               fetch('/api/status',{cache:'no-store'}).then(function(r){return r.ok?r.json():{}}).catch(function(){return {}})])
+  .then(function(res){if(mine!==seq)return;
+    ((res[1]||{}).deployments||[]).forEach(function(row){if(row.deployment&&row.deployment.name)names[row.strategy_id]=row.deployment.name});
+    if(!res[0].ok){$('out').innerHTML='<div class="panel err">'+esc(res[0].error||'Unavailable')+'</div>';return}
+    render(res[0]);
+  }).catch(function(){if(mine===seq)$('out').innerHTML='<div class="panel err">The funnel is unavailable</div>'});
+}
+function rangeText(d){var r=d.range||{};return r.start===r.end?dayName(r.start):dayName(r.start)+' – '+dayName(r.end)}
+function render(d){
+  $('strategy').innerHTML='<option value="">All '+esc(state.mode)+' strategies</option>'+(d.strategies||[]).map(function(s){
+    return '<option value="'+esc(s.strategy_id)+'"'+(s.strategy_id===state.strategy?' selected':'')+'>'+esc(nameOf(s.strategy_id))+' · '+s.signals+'</option>'}).join('');
+  var t=d.totals,tl=d.tiles;
+  if(!t.signals){$('out').innerHTML='<div class="panel empty">No '+esc(state.mode)+' entry signals in '+esc(rangeText(d))+'.</div>';return}
+  var top=d.funnel[0].count||1,html='';
+  html+='<p class="lead">'+esc(rangeText(d))+' · <b>'+t.signals+'</b> signals · <b>'+t.legs+'</b> became legs · <b>'+t.green+'</b> closed green · legs booked <b class="'+cls(t.legs_pnl)+'">'+esc(sgn(t.legs_pnl))+'</b></p>';
+  html+='<div class="layout"><section class="panel" aria-label="Funnel"><h2>The funnel</h2><div class="fn">'+d.funnel.map(function(s){
+      var w=Math.max(1.5,s.count/top*100),leak=s.leak;
+      return '<div class="lb">'+esc(s.label)+'</div><div class="tr'+(s.key==='green'?' green':'')+'"><i style="width:'+w.toFixed(1)+'%"></i><span>'+s.count+' · '+esc(pct(s.pct))+'</span></div>'+
+        (leak?'<div class="lk'+(leak.count?'':' none')+'">'+(leak.count?'−'+leak.count+' ':'none ')+esc(leak.label)+'</div>':'');
+    }).join('')+'</div></section>';
+  var bl=tl.biggest_leak,fs=tl.fill_seconds;
+  html+='<div class="tiles">'+
+    '<div class="tile"><div class="k">Signal → leg</div><div class="v">'+esc(pct(tl.signal_to_leg_pct))+'</div><div class="s"><b>'+t.legs+'</b> of '+t.signals+' signals got a position</div></div>'+
+    '<div class="tile"><div class="k">Signal → green</div><div class="v pos">'+esc(pct(tl.signal_to_green_pct))+'</div><div class="s">the legs booked <b class="'+cls(t.legs_pnl)+'">'+esc(sgn(t.legs_pnl))+'</b></div></div>'+
+    '<div class="tile"><div class="k">Biggest leak before a leg</div>'+(bl?'<div class="v small">'+esc(bl.label)+'</div><div class="s"><b>'+bl.count+'</b> signals · <span class="stage '+esc(bl.stage)+'">'+esc(bl.stage)+'</span></div>':'<div class="v pos">None</div><div class="s">every signal became a leg</div>')+'</div>'+
+    '<div class="tile"><div class="k">Signal to fill</div><div class="v">'+esc(secs(fs.median))+'</div><div class="s">median from the first order attempt · 9 in 10 within <b>'+esc(secs(fs.p90))+'</b> · '+fs.n+' legs</div></div>'+
+    '<div class="tile"><div class="k">Needed a retry</div><div class="v">'+tl.retried.signals+'</div><div class="s"><b>'+tl.retried.filled+'</b> of them still became a leg</div></div>'+
+    '<div class="tile"><div class="k">Lost before a leg</div><div class="v neg">'+(t.blocked+t.refused+t.unfilled)+'</div><div class="s">'+t.blocked+' blocked · '+t.refused+' refused · '+t.unfilled+' sent, no fill</div></div>'+
+    '</div></div>';
+  html+='<section class="panel" style="margin-bottom:14px" aria-label="Desk by desk"><h2>Desk by desk <span class="dim">· one bar per strategy</span></h2><div class="legend">'+
+    ORDER.map(function(k){return '<span><i class="c-'+k+'"></i>'+esc(STAGE[k])+'</span>'}).join('')+'</div>'+
+    d.desks.map(function(k){
+      var bar=ORDER.map(function(o){var c=k.counts[o]||0;return c?'<i class="c-'+o+'" style="flex:'+c+' 0 0" title="'+c+' '+esc(STAGE[o])+'"></i>':''}).join('');
+      var c=k.counts,lost=c.unfilled+c.refused+c.blocked;
+      return '<div class="desk"><div class="nm" title="'+esc(k.strategy_id)+'">'+esc(nameOf(k.strategy_id))+'<small>'+k.signals+' signals · '+k.legs+' legs'+(lost?' · '+lost+' lost':'')+'</small></div>'+
+        '<div class="bar">'+bar+'</div><div class="pl '+cls(k.pnl)+'">'+esc(sgn(k.pnl))+'<small>'+c.green+'G / '+c.red+'R'+(c.open?' · '+c.open+' open':'')+'</small></div></div>'}).join('')+
+    '</section>';
+  html+='<div class="cols"><section class="panel" aria-label="Leaks"><h2>Where signals leaked <span class="dim">· signals that never became a leg</span></h2>'+
+    (d.leaks.length?'<div class="scroll"><table><thead><tr><th>Stage</th><th>Reason</th><th style="text-align:right">Signals</th><th>Strategies</th><th>Last</th></tr></thead><tbody>'+
+      d.leaks.map(function(l){return '<tr><td><span class="stage '+esc(l.stage)+'">'+esc(l.stage)+'</span></td><td>'+esc(l.label)+'</td><td class="n">'+l.count+'</td><td>'+
+        l.strategies.slice(0,3).map(function(s){return esc(nameOf(s.strategy_id))+' <span class="dim">'+s.count+'</span>'}).join(', ')+(l.strategies.length>3?' <span class="dim">+'+(l.strategies.length-3)+'</span>':'')+
+        '</td><td class="dim">'+esc(when(l.last_at))+'</td></tr>'}).join('')+'</tbody></table></div>':'<div class="empty">No leaks: every signal became a leg.</div>')+
+    (d.rescued.length?'<h2 style="margin-top:16px">Got past on a retry <span class="dim">· failed attempts inside signals that still became a leg</span></h2><table><tbody>'+
+      d.rescued.slice(0,8).map(function(r){return '<tr><td>'+esc(r.label)+'</td><td class="n">'+r.count+'</td></tr>'}).join('')+'</tbody></table>':'')+
+    '</section>';
+  var mx=Math.max.apply(null,d.days.map(function(x){return x.signals}).concat([1]));
+  html+='<section class="panel" aria-label="By day"><h2>By day <span class="dim">· <span class="sw c-green"></span>legs <span class="sw c-refused"></span>missed</span></h2>'+
+    '<div class="days">'+d.days.map(function(x){return '<div title="'+esc(dayName(x.date))+': '+x.signals+' signals · '+x.legs+' legs · '+x.missed+' missed">'+
+      (x.missed?'<i class="c-refused" style="height:'+(x.missed/mx*100).toFixed(1)+'%"></i>':'')+'<i class="c-green" style="height:'+(x.legs/mx*100).toFixed(1)+'%"></i></div>'}).join('')+'</div>'+
+    '<div class="daxis"><span>'+esc(d.days.length?dayName(d.days[0].date):'')+'</span><span>'+esc(d.days.length>1?dayName(d.days[d.days.length-1].date):'')+'</span></div>'+
+    '<h2 style="margin-top:16px">Recent misses</h2>'+(d.recent_misses.length?d.recent_misses.map(function(m){
+      return '<div class="miss"><span class="tm">'+esc(when(m.time))+'</span><span class="wh">'+esc(nameOf(m.strategy_id))+' '+(m.side?'<span class="side '+esc(m.side)+'">'+(m.side==='CALL'?'CE':m.side==='PUT'?'PE':esc(m.side))+'</span>':'')+'</span>'+
+        '<span class="at">'+(m.attempts>1?m.attempts+' attempts':'')+'</span><span class="why" title="'+esc(m.detail)+'"><span class="stage '+esc(m.stage)+'">'+esc(m.stage)+'</span> '+esc(m.reason)+'</span></div>'}).join(''):'<div class="empty">None in this range.</div>')+
+    '</section></div>';
+  html+='<p class="note">A signal is one entry attempt for a strategy and side: its order intents plus the bot-side blocks before any order. Attempts on the same strategy, side and mode within '+
+    esc((d.rules||{}).group_seconds||20)+' s of each other count once, so a retry that fills is one signal. Signal to fill runs from the first attempt to the trade\'s entry time.</p>';
+  $('out').innerHTML=html;
+}
+load();
+})();
+</script>
+<script src="/assets/nav.js"></script>
+</body>
+</html>

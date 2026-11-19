@@ -514,6 +514,36 @@ class StateStore:
                 FROM trades {where} GROUP BY strategy_id ORDER BY last_day DESC, trades DESC""",
                 values).fetchall()]
 
+    def funnel_inputs(self, start: str, end: str, event_names: tuple[str, ...]) -> dict[str, list[dict[str, Any]]]:
+        """Entry intents, entry-refusal events and trades between two IST dates (inclusive).
+
+        Read-only; feeds the signal funnel page. Dates are YYYY-MM-DD.
+        """
+        lo = date.fromisoformat(start).isoformat()
+        hi = (date.fromisoformat(end) + timedelta(days=1)).isoformat()
+        marks = ",".join("?" for _ in event_names) or "''"
+        with self._lock, self._connect() as db:
+            intents = [dict(r) for r in db.execute(
+                """SELECT correlation_id, created_at, strategy_id, execution_mode, status,
+                          outcome_reason, payload_json
+                   FROM order_intents WHERE role='ENTRY' AND created_at>=? AND created_at<?
+                   ORDER BY created_at""", (lo, hi)).fetchall()]
+            events = [dict(r) for r in db.execute(
+                f"""SELECT timestamp, event, strategy_id, payload_json FROM events
+                    WHERE event IN ({marks}) AND timestamp>=? AND timestamp<? ORDER BY timestamp""",
+                (*event_names, lo, hi)).fetchall()]
+            trades = [dict(r) for r in db.execute(
+                """SELECT trade_id, trading_date, execution_mode, strategy_id, side, symbol, status,
+                          profit_loss, entry_time, exit_time
+                   FROM trades WHERE trading_date>=? AND trading_date<=?""",
+                (lo, date.fromisoformat(end).isoformat())).fetchall()]
+        return {"intents": intents, "events": events, "trades": trades}
+
+    def first_intent_date(self) -> str | None:
+        with self._lock, self._connect() as db:
+            row = db.execute("SELECT MIN(created_at) FROM order_intents WHERE role='ENTRY'").fetchone()
+        return str(row[0])[:10] if row and row[0] else None
+
     def trade(self, trade_id: str) -> dict[str, Any] | None:
         """One trade row as a dict (read-only; for the dashboard's trade autopsy)."""
         with self._lock, self._connect() as db:

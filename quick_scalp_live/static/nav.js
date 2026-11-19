@@ -21,7 +21,8 @@
       { href: '/trades', label: 'Trade log', desc: 'Every trade by day, with exits and edits', icon: 'M4 5h16M4 10h16M4 15h16M4 20h10', stroke: true, match: ['/trades'] },
       { href: '/record', label: 'Record', desc: 'Results across days: equity, drawdown, day by day, exits and premium bands', isNew: true, icon: 'M4 20V10m6 10V4m6 16v-7m4 7H2', stroke: true, match: ['/record'] }
     ] },
-    { title: 'Research', color: '#a78bfa', blurb: 'Replay and test', links: [
+    { title: 'Research', color: '#a78bfa', blurb: 'Replay, test and learn', links: [
+      { href: '/funnel', label: 'Signal funnel', desc: 'What became of every entry signal: blocked, refused, unfilled, green or red', isNew: true, icon: 'M3 4h18l-7 8v6l-4 2v-8z', stroke: true, match: ['/funnel'] },
       { href: '/simulation', label: 'Simulator', desc: 'Replay a session with a strategy, no broker involved', icon: 'M5 3v18l15-9z', match: ['/simulation'] }
     ] },
     { title: 'System', color: '#60a5fa', blurb: 'Controls, governance and access', links: [

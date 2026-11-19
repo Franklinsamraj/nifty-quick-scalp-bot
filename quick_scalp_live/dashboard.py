@@ -264,6 +264,49 @@ class DashboardServer:
             except ValueError as exc:
                 return JSONResponse({"ok": False, "error": str(exc)}, status_code=422)
 
+        @self.app.get('/funnel', response_class=HTMLResponse, dependencies=[auth])
+        def funnel_page():
+            return page('funnel.html')
+
+        @self.app.get('/api/funnel', dependencies=[auth])
+        def funnel(execution_mode: str = 'live', strategy_id: str | None = None,
+                   start: str | None = None, end: str | None = None) -> JSONResponse:
+            """Signal funnel: what became of every entry signal between two IST dates."""
+            from datetime import date, timedelta
+            from .funnel import EVENT_NAMES, compute
+            if self.store is None:
+                return JSONResponse({"ok": False, "error": "Trade store unavailable"}, status_code=503)
+            try:
+                today = datetime.now(IST).date()
+                hi = date.fromisoformat(end) if end else today
+                lo = date.fromisoformat(start) if start else hi - timedelta(days=6)
+                if lo > hi:
+                    raise ValueError("start is after end")
+                if (hi - lo).days > 400:
+                    raise ValueError("Pick a range of 400 days or less")
+            except ValueError as exc:
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=422)
+            status = {}
+            try:
+                status = self.status_provider() or {}
+            except Exception:  # the page still works from the store alone
+                status = {}
+            modes: dict[str, str] = {}
+            for value in status.values():
+                if isinstance(value, dict) and value.get('strategy_id') and value.get('mode'):
+                    modes[str(value['strategy_id'])] = str(value['mode'])
+            for row in status.get('deployments') or []:
+                if isinstance(row, dict) and row.get('strategy_id') and row.get('mode'):
+                    modes[str(row['strategy_id'])] = str(row['mode'])
+            data = self.store.funnel_inputs(lo.isoformat(), hi.isoformat(), EVENT_NAMES)
+            result = compute(data['intents'], data['events'], data['trades'],
+                             execution_mode=execution_mode, strategy_id=strategy_id or None,
+                             current_modes=modes)
+            result.update(range={"start": lo.isoformat(), "end": hi.isoformat(),
+                                 "first_day": self.store.first_intent_date()},
+                          filters={"execution_mode": execution_mode, "strategy_id": strategy_id})
+            return JSONResponse(result)
+
         @self.app.get('/assets/lightweight-charts.js', dependencies=[auth])
         def chart_library():
             from pathlib import Path

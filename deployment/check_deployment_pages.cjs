@@ -41,7 +41,7 @@ const until = async (page, fn, arg, timeout = 10000) => {
       await page.evaluate(() => localStorage.removeItem('qs-nav-pins'));
       await page.keyboard.press('Control+k');
       await page.waitForSelector('#app-atlas:not([hidden]) .at-row');
-      assert.equal(await page.locator('#app-atlas .at-row').count(), 8, 'every page listed');
+      assert.equal(await page.locator('#app-atlas .at-row').count(), 9, 'every page listed');
       await page.fill('#app-atlas-q', 'drawdown');
       assert.deepEqual(await page.$$eval('#app-atlas .at-row .tx b', els => els.map(e => e.childNodes[0].textContent)), ['Record'], 'searches descriptions');
       await page.click('#app-atlas .star[data-pin="/record"]');
@@ -261,6 +261,25 @@ const until = async (page, fn, arg, timeout = 10000) => {
       assert(await page.locator('.dbars > div').count() >= 5, 'the days chart');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `overview ${label}: horizontal scroll`);
       await page.screenshot({ path: path.join(OUT, `overview-${label}.png`), fullPage: true });
+      await ctx.close();
+    }
+
+    // ---------------- Signal funnel ----------------
+    for (const [label, viewport] of [['desktop', { width: 1366, height: 900 }], ['mobile', { width: 390, height: 844 }]]) {
+      const ctx = await browser.newContext({ viewport, colorScheme: 'dark', httpCredentials: { username: 'op', password: 'pw' } });
+      const page = await ctx.newPage();
+      page.on('pageerror', e => problems.push(`funnel ${label} pageerror: ${e.message}`));
+      await page.goto(`${BASE}/funnel?mode=live&range=30`);
+      await page.waitForSelector('.fn .tr');
+      assert.equal(await page.locator('.fn .tr').count(), 6, 'six funnel stages');
+      assert.equal(await page.locator('.tile').count(), 6, 'funnel tiles');
+      assert(await page.locator('.desk').count() >= 3, 'desk by desk bars');
+      const leaks = await page.$$eval('table tbody tr td:nth-child(2)', els => els.map(e => e.textContent));
+      assert(leaks.includes('Margin estimate refreshing') && leaks.includes('Broker: insufficient funds'), 'leak labels: ' + leaks.join(' | '));
+      assert(/Safety snapshot stale/.test(await page.textContent('#out')), 'policy blocks counted');
+      assert(await page.locator('.miss').count() >= 5, 'recent misses');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `funnel ${label}: horizontal scroll`);
+      await page.screenshot({ path: path.join(OUT, `funnel-${label}.png`), fullPage: true });
       await ctx.close();
     }
 
