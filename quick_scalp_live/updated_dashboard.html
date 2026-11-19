@@ -53,12 +53,28 @@ main{padding-bottom:32px}
    Every grid uses the same column size, so a chart is exactly one card wide. */
 .board{display:flex;flex-direction:column;gap:18px}
 .posgrid,.waitgrid,.chartgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,400px),1fr));gap:14px;align-items:start}
-.idlelist{display:flex;flex-direction:column;gap:6px}
-.idlerow{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;background:var(--panel);border:1px solid var(--border);border-left:4px solid var(--accent);border-radius:10px;padding:7px 10px;font-size:13px;cursor:pointer}
-.idlerow.nifty{border-left-color:var(--nifty)}.idlerow.sensex{border-left-color:var(--sensex)}.idlerow.dep{border-left-color:var(--dep)}
-.idlerow.sel{outline:2px solid var(--accent);outline-offset:-1px}
-.idlerow .t{font-weight:700}.idlerow .grow{flex:1 1 auto}
-.idlerow .btn{padding:4px 10px;font-size:12px}
+.deskband{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:16px;align-items:start}
+.deskband.nowait{grid-template-columns:minmax(0,1fr) minmax(0,1.55fr)}
+.deskband.noidle{grid-template-columns:minmax(0,1fr)}
+@media (max-width:1100px){.deskband,.deskband.nowait{grid-template-columns:minmax(0,1fr)}}
+.dcol{border:1px solid var(--border);border-radius:16px;padding:12px 14px 14px;min-width:0}
+.dcol>.sechead{margin-top:0}
+.dcol .waitgrid{grid-template-columns:repeat(auto-fill,minmax(min(100%,380px),1fr))}
+.idlelist{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,270px),1fr));gap:12px}
+.idlecard{display:flex;flex-direction:column;gap:8px;background:var(--panel);border:1px solid var(--border);border-left:4px solid var(--accent);border-radius:12px;padding:11px 13px;font-size:13px;cursor:pointer;min-width:0;box-shadow:var(--shadow)}
+.idlecard:hover{border-color:var(--accent)}
+.idlecard.nifty{border-left-color:var(--nifty)}.idlecard.sensex{border-left-color:var(--sensex)}.idlecard.dep{border-left-color:var(--dep)}
+.idlecard.sel{outline:2px solid var(--accent);outline-offset:-1px}
+.idlecard .ih{display:flex;gap:8px;align-items:baseline;min-width:0}
+.idlecard .t{font-weight:800;font-size:14px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.idlecard .ih .grow{flex:1 1 auto}
+.idlecard .inet{font-size:16px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.idlecard .isub{color:var(--muted);font-size:12px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.idlecard .tags .chip{font-size:11px;text-transform:none;letter-spacing:0}
+.idlecard .istat{display:flex;gap:4px 12px;flex-wrap:wrap;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums;border-top:1px solid var(--border);padding-top:7px}
+.idlecard .istat b{color:var(--text)}.idlecard .istat b.pos{color:var(--up)}.idlecard .istat b.neg{color:var(--down)}
+.idlecard .iact{display:flex;gap:8px;align-items:center}
+.idlecard .iact .btn{padding:5px 14px;font-size:12px}
 /* ---------- cards ---------- */
 .card{background:var(--panel);border:1px solid var(--border);border-radius:16px;box-shadow:var(--shadow);overflow:hidden;display:flex;flex-direction:column;min-width:0;cursor:pointer}
 .card.sel{outline:2px solid var(--accent);outline-offset:-1px}
@@ -369,6 +385,16 @@ details.today>summary h2::after{content:' ▾';font-size:11px}details.today:not(
     </div>
   </details>
   <div class="board">
+    <div class="deskband" id="deskBand">
+    <section class="dcol" id="waitSec" aria-labelledby="waitTitle">
+      <div class="sechead"><h2 id="waitTitle">Awaiting entry signal</h2><span class="count" id="waitCount">0</span></div>
+      <div class="waitgrid" id="waiting"></div>
+    </section>
+    <section class="dcol" id="idleSec" aria-labelledby="idleTitle" hidden>
+      <div class="sechead"><h2 id="idleTitle">Paused</h2><span class="count" id="idleCount">0</span><span class="viewnote">Not taking entries. Start one to deploy it.</span></div>
+      <div class="idlelist" id="idle"></div>
+    </section>
+    </div>
     <section id="posSec" aria-labelledby="posTitle">
       <div class="sechead"><h2 id="posTitle">Open positions</h2><span class="count" id="posCount">0</span></div>
       <div class="posgrid" id="positions"></div>
@@ -400,18 +426,10 @@ details.today>summary h2::after{content:' ▾';font-size:11px}details.today:not(
         <article class="card chartcard" data-pane="PUT"><div class="bar"></div><div class="cch"><h3 data-f="title">PE</h3><span class="ltp" data-f="ltp"></span><span class="stbadge" data-f="st"></span></div><div class="cchips" data-f="chips"></div><div class="chart" data-f="chart"><div class="msg" data-f="msg">Pick a strategy to chart</div></div></article>
       </div>
     </section>
-    <section id="waitSec" aria-labelledby="waitTitle">
-      <div class="sechead"><h2 id="waitTitle">Awaiting entry signal</h2><span class="count" id="waitCount">0</span></div>
-      <div class="waitgrid" id="waiting"></div>
-    </section>
-    <section id="idleSec" aria-labelledby="idleTitle" hidden>
-      <div class="sechead"><h2 id="idleTitle">Paused</h2><span class="count" id="idleCount">0</span><span class="viewnote">Not taking entries. Start one to deploy it.</span></div>
-      <div class="idlelist" id="idle"></div>
-    </section>
   </div>
 </main>
 <footer>
-  <span>Only strategies in a position or waiting for a signal get a card; paused ones are listed under Paused. Click a card to chart its index, CE and PE. Charts and Supertrend values come from the bot's own feed and indicator.</span>
+  <span>Waiting strategies get a live card; paused ones get a summary card under Paused. Click a card to chart its index, CE and PE. Charts and Supertrend values come from the bot's own feed and indicator.</span>
   <span>Charts by <a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">TradingView Lightweight Charts™</a></span>
 </footer>
 <script src="/assets/lightweight-charts.js"></script>
@@ -1159,18 +1177,26 @@ function renderIdle(){
   var sec=$('idleSec'),host=$('idle');
   sec.hidden=!idleModels.length;$('idleCount').textContent=idleModels.length;
   // rebuild only on change, so a Start click is never swallowed by a 2s refresh
-  var sig=JSON.stringify(idleModels.map(function(m){return [m.def.key,m.def.title,m.mode,m.net,!!busy[m.def.key]]}))+'|'+CH.key;
+  var sig=JSON.stringify(idleModels.map(function(m){return [m.def.key,m.def.title,m.mode,m.net,m.closedCount,m.wins,settingTags(m),!!busy[m.def.key]]}))+'|'+CH.key;
+  $('deskBand').classList.toggle('noidle',!idleModels.length);
+  $('deskBand').classList.toggle('nowait',!$('waiting').querySelector('.card')&&idleModels.length>0);
   if(sig===idleSig)return;idleSig=sig;
-  host.innerHTML=idleModels.map(function(m){var id=m.def.key;
-    return '<div class="idlerow '+m.def.tone+(CH.key===id?' sel':'')+'" data-key="'+esc(id)+'" title="Click to chart">'+
-      '<span class="t">'+esc(m.def.title)+'</span><span class="dim">'+esc(m.def.kind+' · '+m.def.indexName)+'</span>'+
-      '<span class="pill '+(m.mode==='live'?'live':'paper')+'">'+esc(m.mode.toUpperCase())+'</span>'+
-      '<span class="grow"></span><span class="'+cls(m.net)+'"><b>'+esc(sgn(m.net))+'</b></span>'+
-      '<button class="btn primary" type="button" data-a="start"'+(busy[id]?' disabled':'')+'>Start</button>'+
-      (m.def.deployment?'<a class="btn" href="'+esc(m.def.settingsUrl)+'">Settings</a>':'')+'</div>'}).join('');
+  host.innerHTML=idleModels.map(function(m){var id=m.def.key,path=dayPath(m);
+    var stat=m.closedCount?'<span><b>'+m.closedCount+'</b> trade'+(m.closedCount>1?'s':'')+'</span><span><b>'+m.wins+'W / '+m.losses+'L</b></span>'+
+        '<span>▲ <b class="'+cls(path.peak)+'">'+esc(sgn(path.peak))+'</b></span><span>▼ <b class="'+cls(path.low)+'">'+esc(sgn(path.low))+'</b></span>'+
+        (path.best!==null?'<span>best <b class="'+cls(path.best)+'">'+esc(sgn(path.best))+'</b></span>':'')
+      :'<span>No trades today</span>';
+    return '<div class="idlecard '+m.def.tone+(CH.key===id?' sel':'')+'" data-key="'+esc(id)+'" title="Click to chart">'+
+      '<div class="ih"><span class="t">'+esc(m.def.title)+'</span><span class="pill '+(m.mode==='live'?'live':'paper')+'">'+esc(m.mode.toUpperCase())+'</span>'+
+        '<span class="grow"></span><b class="inet '+cls(m.net)+'">'+esc(sgn(m.net))+'</b></div>'+
+      '<div class="isub">'+esc(m.def.kind+' · '+m.def.indexName)+'</div>'+
+      '<div class="tags">'+settingTags(m).map(function(t){return '<span class="chip">'+esc(t)+'</span>'}).join('')+'</div>'+
+      '<div class="istat">'+stat+'</div>'+
+      '<div class="iact"><button class="btn primary" type="button" data-a="start"'+(busy[id]?' disabled':'')+'>Start</button>'+
+      (m.def.deployment?'<a class="btn" href="'+esc(m.def.settingsUrl)+'">Settings</a>':'')+'</div></div>'}).join('');
 }
 $('idle').addEventListener('click',function(e){
-  var row=e.target.closest('.idlerow');if(!row)return;var m=byKey[row.getAttribute('data-key')];if(!m)return;
+  var row=e.target.closest('.idlecard');if(!row)return;var m=byKey[row.getAttribute('data-key')];if(!m)return;
   var b=e.target.closest('button[data-a]');
   if(b){act(m,'start',b,null);return}
   if(!e.target.closest('a'))selectChart(m.def.key,null);
