@@ -22,7 +22,7 @@ def parser() -> argparse.ArgumentParser:
         prog="nifty-quick-scalp",
         description="Dhan NIFTY ITM+1 09:15-high/VWAP trading service")
     root.add_argument("command", nargs="?", default="run",
-                      choices=("run", "preflight", "status"))
+                      choices=("run", "preflight", "status", "screener"))
     root.add_argument("--config", default="config.yaml",
                       help="YAML config path (default: config.yaml)")
     root.add_argument("--mode", choices=("paper", "live"),
@@ -34,6 +34,11 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> None:
     args = parser().parse_args(argv)
+    if args.command == "screener":
+        # Its own process and log stream (journald); it never places orders.
+        from .screener import main as screener_main
+        screener_main(args.config)
+        return
     try:
         # Preflight itself does not place orders, so it can inspect static-IP setup
         # without requiring the live-order unlock phrase.

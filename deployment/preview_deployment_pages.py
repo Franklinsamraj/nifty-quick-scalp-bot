@@ -324,6 +324,43 @@ with _sqlite3.connect(STORE.path) as _db:
             (f"SET{_n}", _day.date().isoformat(), "live", "CALL", "47000", "NIFTY 23 NOV 25200 CALL", 25200, 1, 65,
              _day.isoformat(), _entry, 0, 0, 0.05, (_day + timedelta(minutes=12)).isoformat(), _exit, "Target",
              round((_exit - _entry) * 65, 2), "CLOSED", _sid, "INTRADAY", 0))
+# Screener mock: a prepared universe, a few scans and one pick (display only).
+from quick_scalp_live import screener as _scr
+_ss = _scr.ScreenerStore(STORE.path.parent / "screener.sqlite3")
+_ss.set_status("prepare", {"ok": True, "at": NOW.replace(hour=8, minute=35).isoformat(), "universe": 40,
+                           "with_volume_baseline": 40, "events": {"TCS": "Financial Results"},
+                           "events_source": "NSE event calendar", "fno_stocks": 218})
+_ss.set_status("scan", {"ok": True, "at": NOW.isoformat(), "market": "open", "instruments": 801, "seconds": 0.11,
+                        "scored": 40, "picks_new": 0})
+_names = [("RELIANCE", 1, 1, 1, 0.8, 0.6, 0.9, 0.8, 0.4), ("HDFCBANK", 2, 1, -1, -0.9, -0.7, -0.8, -0.6, -0.3),
+          ("ICICIBANK", 3, 0, 1, 0.4, 0.2, 0.5, 0.3, 0.1), ("INFY", 4, 0, -1, -0.3, 0.0, -0.4, -0.2, 0.0),
+          ("SBIN", 5, 0, 1, 0.9, 0.7, 0.8, 0.9, 0.2), ("TCS", 6, 0, 1, 0.7, 0.6, 0.6, 0.9, 0.3),
+          ("AXISBANK", 7, 0, 1, 0.1, 0.0, 0.2, 0.0, 0.0), ("LT", 8, 0, -1, -0.2, -0.1, 0.0, -0.4, -0.1)]
+for _k in range(6):
+    _ts = NOW - timedelta(minutes=5 * (5 - _k))
+    _rows = []
+    for _sym, _rank, _pick, _dir, _oi, _rv, _fl, _st, _rs in _names:
+        _f = 0.4 + 0.12 * _k
+        _c = {"oi": _oi * _f, "rvol": _rv * _f, "flow": _fl * _f, "structure": _st, "rs": _rs, "book": 0.1 * _dir}
+        _score, _direction, _agree = _scr.combine(_c)
+        _side = "CE" if _score >= 0 else "PE"
+        _spread = 3.4 if _sym == "SBIN" else 0.6
+        _ask = 24.5 + _rank
+        _gate = None if _pick and _k >= 4 and _direction else ("event: Financial Results" if _sym == "TCS" else
+                ("spread 3.4% of premium" if _sym == "SBIN" and _direction else
+                 (f"score {_score:+d}, needs ±60" if not _direction else ("agreement 3/6, needs 4" if not _pick else None))))
+        _rows.append({"symbol": _sym, "rank": _rank, "score": _score, "direction": _direction, "lean": _side, "agree": _agree,
+                      "components": _c, "notes": {"oi_label": "long build-up" if _oi > 0.3 else "short build-up" if _oi < -0.3 else "neutral",
+                                                  "oi_chg_pct": round(_oi * 4, 2), "rvol": round(1 + abs(_rv) * 2, 2), "vwap_pct": round(_st * 0.6, 2),
+                                                  "or_break": 1 if _st > 0.7 else -1 if _st < -0.5 else 0, "rs_pct": round(_rs, 2),
+                                                  "ce_oi_added": 1200, "pe_oi_added": 3400, "call_volume_share": 0.62},
+                      "price": 1000 + _rank * 10, "change_pct": round(_oi * 1.6, 2), "expiry": "2026-11-23", "lot": 500,
+                      "contract": {"security_id": f"S{_rank}{_side}", "display": f"{_sym} 23 NOV {1000 + _rank * 10} {'CALL' if _side == 'CE' else 'PUT'}",
+                                   "strike": 1000 + _rank * 10, "side": _side, "lot": 500, "bid": round(_ask * (1 - _spread / 200), 2),
+                                   "ask": _ask, "spread_pct": _spread, "lots_traded": 4200, "lot_cost": round(_ask * 500),
+                                   "charges_pts": 0.19},
+                      "gate": _gate, "pick": _gate is None, "event": "Financial Results" if _sym == "TCS" else None})
+    _ss.save_scan(NOW.date(), _ts, _rows)
 STORE.event("INFO", "POSITION_EXIT_EDITED", strategy_id="NIFTY_INDEX_CONSENSUS", trade_id="LOG0",
             action="index_consensus_control:modify-position", changes={"target_price": [140.0, 150.0]})
 def autopsy(trade_id):

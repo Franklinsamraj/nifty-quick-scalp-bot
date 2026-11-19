@@ -33,5 +33,8 @@ if [[ ! -f "${ENV_FILE}" ]]; then
 fi
 systemctl daemon-reload
 systemctl enable nifty-quick-scalp.service
+install -m 0644 "${INSTALL_DIR}/deployment/nifty-quick-scalp-screener.service" /etc/systemd/system/nifty-quick-scalp-screener.service
+systemctl daemon-reload
+systemctl enable nifty-quick-scalp-screener.service
 echo "Installed. Keep TRADING_MODE=paper until live-feed validation is complete."
 

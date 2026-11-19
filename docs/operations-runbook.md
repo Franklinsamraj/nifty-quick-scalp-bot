@@ -191,6 +191,39 @@ Web), install a new token by hand.
   runtime file takes priority at startup; before 19 Nov 2026 the script wrote
   only the env file, so a token saved earlier from the dashboard kept winning.
 
+## Stock options screener (Phase 1, display only)
+
+The screener runs as its **own systemd service**, `nifty-quick-scalp-screener`. It never
+places, modifies or cancels an order. It is a separate process with low CPU and IO priority
+(`Nice=15`, `CPUWeight=10`) and a 300 MB memory cap, so it can't hold up the trading service.
+The deploy script installs and restarts it after the bot.
+
+**Daily schedule (IST, Monday to Friday):**
+- **08:35 prepare:**
+  - the NSE F&O instrument list;
+  - the 40 most liquid stock futures (by OI value and turnover);
+  - each stock's option expiry (rolled to the next month within 3 days) and a strike ladder;
+  - 20-session volume curves from 15-minute equity candles, fetched only before 09:10 and never during the session;
+  - today's corporate events from NSE's event calendar.
+- **09:17–15:30 scan:** one batched `/marketfeed/quote` call a minute at second 35. That is
+  about 800 instruments in 0.1 s, on the screener's own Dhan session. The bot uses the quote
+  endpoint only for a manual buy's fresh bid.
+
+**Where things live:**
+- **Data:** `runtime/screener.sqlite3`, read by the dashboard at `/screener` and `/api/screener`.
+- **Dhan token:** read from `runtime/dhan_access_token`, so it follows renewals automatically.
+- **Manual event skips:** if NSE's calendar is unreachable, or to skip a stock by hand, add lines like
+  `TCS Financial Results` to `runtime/screener_events.txt`.
+
+```bash
+sudo systemctl status nifty-quick-scalp-screener --no-pager
+sudo journalctl -u nifty-quick-scalp-screener --since today --no-pager | tail -50
+sudo systemctl stop nifty-quick-scalp-screener      # stop it; the bot is unaffected
+sudo systemctl disable --now nifty-quick-scalp-screener   # keep it off across reboots
+```
+
+The next phase (paper-tracking the logged picks) is a separate step and needs the user's go-ahead.
+
 ## Safety notes
 
 - Never commit or upload `.env` or the SSH private key.

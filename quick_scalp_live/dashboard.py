@@ -264,6 +264,27 @@ class DashboardServer:
             except ValueError as exc:
                 return JSONResponse({"ok": False, "error": str(exc)}, status_code=422)
 
+        @self.app.get('/screener', response_class=HTMLResponse, dependencies=[auth])
+        def screener_page():
+            return page('screener.html')
+
+        @self.app.get('/api/screener', dependencies=[auth])
+        def screener(symbol: str | None = None) -> JSONResponse:
+            """Stock-options screener: the latest scan, today's picks and status (display only).
+
+            The screener runs as its own service and writes runtime/screener.sqlite3; this
+            only reads it, on the web thread, never the trading thread.
+            """
+            from pathlib import Path
+            from .screener import read_screener
+            if self.store is None:
+                return JSONResponse({"ok": False, "error": "Store unavailable"}, status_code=503)
+            try:
+                return JSONResponse(read_screener(Path(self.store.path).parent / 'screener.sqlite3',
+                                                  symbol=(symbol or '').upper() or None))
+            except Exception as exc:  # a half-written or locked file must not break the page
+                return JSONResponse({"ok": False, "error": f"Screener data unavailable: {exc}"}, status_code=503)
+
         @self.app.get('/setups', response_class=HTMLResponse, dependencies=[auth])
         def setups_page():
             return page('setups.html')

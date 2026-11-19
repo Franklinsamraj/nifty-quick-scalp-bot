@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Stock Options Screener</title>
+<style>
+:root{--bg:#f4f6fb;--panel:#fff;--soft:#f0f3fa;--text:#16213a;--muted:#6b7794;--border:#e1e6f2;--up:#16a34a;--down:#dc2626;--accent:#4f46e5;--gold:#b45309;--warn:#b45309;
+  --shadow:0 1px 2px rgba(20,30,60,.06),0 6px 20px rgba(20,30,60,.06);--mono:ui-monospace,"JetBrains Mono","SFMono-Regular",Menlo,Consolas,monospace;color-scheme:light}
+:root[data-theme="dark"],:root[data-theme="midnight"]{--bg:#08090e;--panel:#0f121a;--soft:#151925;--text:#e8ecf6;--muted:#7d879f;--border:#1d2232;--up:#2ee59d;--down:#ff5c6c;--accent:#a78bfa;--gold:#fbbf24;--warn:#fbbf24;
+  --shadow:0 1px 0 rgba(255,255,255,.03) inset,0 10px 30px rgba(0,0,0,.45);color-scheme:dark}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#08090e;--panel:#0f121a;--soft:#151925;--text:#e8ecf6;--muted:#7d879f;--border:#1d2232;--up:#2ee59d;--down:#ff5c6c;--accent:#a78bfa;--gold:#fbbf24;--warn:#fbbf24;
+  --shadow:0 1px 0 rgba(255,255,255,.03) inset,0 10px 30px rgba(0,0,0,.45);color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:0 16px}
+:root[data-theme="dark"] body,:root[data-theme="midnight"] body{background:radial-gradient(1100px 520px at 72% -8%,rgba(167,139,250,.10),transparent 70%),radial-gradient(900px 480px at 8% 108%,rgba(34,211,238,.06),transparent 70%),var(--bg);background-attachment:fixed}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) body{background:radial-gradient(1100px 520px at 72% -8%,rgba(167,139,250,.10),transparent 70%),radial-gradient(900px 480px at 8% 108%,rgba(34,211,238,.06),transparent 70%),var(--bg);background-attachment:fixed}}
+main{max-width:1400px;margin:0 auto;padding:16px 0 40px}
+.pos{color:var(--up)}.neg{color:var(--down)}.dim{color:var(--muted)}.warnc{color:var(--warn)}
+h1{margin:0;font-size:20px}h1 small{display:block;font:500 12px system-ui,sans-serif;color:var(--muted)}
+.statusline{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin:10px 0 12px;font-size:12.5px;color:var(--muted)}
+.statusline b{color:var(--text)}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--muted);margin-right:6px;vertical-align:1px}
+.dot.ok{background:var(--up)}.dot.bad{background:var(--down)}.dot.idle{background:var(--warn)}
+.p1{font:700 10.5px var(--mono);letter-spacing:.8px;border:1px solid var(--accent);color:var(--accent);border-radius:6px;padding:1px 7px}
+.bar{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:flex-end;margin:0 0 12px}
+.flabel{display:flex;flex-direction:column;gap:4px;font:700 10px var(--mono);letter-spacing:1.2px;text-transform:uppercase;color:var(--muted)}
+.seg{display:inline-flex;border:1px solid var(--border);border-radius:9px;overflow:hidden}
+.seg button{border:0;background:transparent;color:var(--muted);padding:6px 10px;font:600 12px var(--mono);letter-spacing:.4px;text-transform:uppercase;cursor:pointer}
+.seg button.on{background:var(--accent);color:#fff}
+input[type=search]{border:1px solid var(--border);background:var(--panel);color:var(--text);border-radius:9px;padding:6px 10px;font:inherit;font-size:13px;width:min(240px,100%)}
+.toggle{display:flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer}
+.toggle input{accent-color:var(--accent)}
+.panel{background:var(--panel);border:1px solid var(--border);border-radius:16px;box-shadow:var(--shadow);padding:14px 16px;min-width:0;margin-bottom:14px}
+.panel h2{margin:0 0 10px;font:800 12px var(--mono);letter-spacing:1.4px;text-transform:uppercase;color:var(--gold)}
+.panel h2 .dim{font-weight:500;letter-spacing:.3px;text-transform:none;font-family:system-ui,sans-serif}
+.picks{display:flex;flex-wrap:wrap;gap:10px}
+.pk{border:1px solid var(--border);border-radius:12px;padding:8px 12px;min-width:200px;flex:1 1 220px;max-width:340px;background:var(--soft)}
+.pk .top{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.pk b{font-size:14px}.pk small{display:block;color:var(--muted);font-size:11.5px;font-variant-numeric:tabular-nums}
+.dir{font:800 10.5px var(--mono);border-radius:6px;padding:1px 7px;border:1px solid currentColor}
+.dir.CE{color:var(--up)}.dir.PE{color:var(--down)}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:12.5px;min-width:1180px}
+th{text-align:left;font:700 10px var(--mono);letter-spacing:1px;text-transform:uppercase;color:var(--muted);padding:0 10px 7px 0;border-bottom:1px solid var(--border);white-space:nowrap}
+th.n,td.n{text-align:right}
+td{padding:8px 10px 8px 0;border-bottom:1px solid var(--border);vertical-align:middle;font-variant-numeric:tabular-nums}
+tbody tr.row{cursor:pointer}tbody tr.row:hover td{background:var(--soft)}
+tbody tr.row.open td{background:var(--soft)}
+td small{display:block;color:var(--muted);font-size:11px}
+.score{display:flex;flex-direction:column;gap:3px;min-width:96px}
+.score b{font-size:14px}
+.sbar{position:relative;height:6px;border-radius:3px;background:var(--soft)}
+.sbar::before{content:'';position:absolute;left:50%;top:-2px;bottom:-2px;width:1px;background:var(--border)}
+.sbar i{position:absolute;top:0;bottom:0;border-radius:3px}
+.sig{display:flex;flex-wrap:wrap;gap:4px;max-width:420px}
+.chip{font-size:11px;border-radius:6px;padding:1px 6px;background:var(--soft);color:var(--muted);white-space:nowrap}
+.chip.up{color:var(--up)}.chip.down{color:var(--down)}
+.gate{font-size:12px;max-width:220px}
+.gate.pick{color:var(--up);font-weight:700}
+.detail td{padding:12px 14px;background:var(--soft)}
+.dgrid{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:16px;position:sticky;left:14px;width:min(1120px,calc(100vw - 84px))}
+@media (max-width:860px){.dgrid{grid-template-columns:minmax(0,1fr)}}
+.spark{display:block;width:100%;height:110px}
+.spark .zl{stroke:var(--border)}.spark .ln{fill:none;stroke:var(--accent);stroke-width:2}
+.spark .th{stroke:var(--muted);stroke-dasharray:3 3}
+.spark text{font:600 10px var(--mono);fill:var(--muted)}
+.comp{display:grid;grid-template-columns:110px minmax(0,1fr) 54px 44px;gap:4px 10px;align-items:center;font-size:12px}
+.comp .w{color:var(--muted);font:11px var(--mono);text-align:right}
+.note{color:var(--muted);font-size:12px;margin-top:10px}
+.err{color:var(--down)}.empty{padding:30px;text-align:center;color:var(--muted)}
+</style>
+</head>
+<body>
+<main>
+  <h1>Stock options screener<small>Momentum · the 40 most liquid F&amp;O stocks · scored every minute from Dhan quotes</small></h1>
+  <div class="statusline" id="status"><span class="p1">PHASE 1 · DISPLAY ONLY</span><span>Loading…</span></div>
+  <div class="bar">
+    <div class="flabel">Direction<div class="seg" id="dir"><button type="button" data-v="all">All</button><button type="button" data-v="CE">Bullish · CE</button><button type="button" data-v="PE">Bearish · PE</button></div></div>
+    <div class="flabel">Score<div class="seg" id="min"><button type="button" data-v="0">Any</button><button type="button" data-v="40">±40</button><button type="button" data-v="60">±60</button></div></div>
+    <div class="flabel">Find<input type="search" id="q" placeholder="Stock name" aria-label="Find a stock"></div>
+    <label class="toggle"><input type="checkbox" id="onlyPicks"> picks only</label>
+  </div>
+  <section class="panel" aria-label="Today's picks"><h2>Today's picks <span class="dim">· the first time each stock passed every gate · logged, not traded</span></h2><div id="picks" class="picks"><span class="dim">None yet.</span></div></section>
+  <section class="panel" aria-label="Latest scan"><h2 id="scanTitle">Latest scan</h2><div id="out"><div class="empty">Loading…</div></div></section>
+  <p class="note" id="rules"></p>
+</main>
+<script>
+(function(){
+'use strict';
+function $(id){return document.getElementById(id)}
+function esc(v){return String(v==null?'':v).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+function num(v){if(v===null||v===undefined||v==='')return null;var n=Number(v);return Number.isFinite(n)?n:null}
+function inr(v,d){var n=num(v);if(n===null)return '—';return (n<0?'-':'')+'₹'+Math.abs(n).toLocaleString('en-IN',{minimumFractionDigits:d||0,maximumFractionDigits:d||0})}
+function pct(v,d){var n=num(v);return n===null?'—':(n>0?'+':'')+n.toFixed(d==null?2:d)+'%'}
+function cls(v){var n=num(v);return n===null||n===0?'':(n>0?'pos':'neg')}
+function hms(iso){if(!iso)return '—';var d=new Date(iso);return isNaN(d)?'—':d.toLocaleTimeString('en-GB',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit',second:'2-digit'})}
+function hm(iso){if(!iso)return '';var d=new Date(iso);return isNaN(d)?'':d.toLocaleTimeString('en-GB',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit'})}
+function dayName(day){if(!day)return '';var d=new Date(String(day).slice(0,10)+'T12:00:00+05:30');return isNaN(d)?day:d.toLocaleDateString('en-GB',{timeZone:'Asia/Kolkata',day:'numeric',month:'short'})}
+function store(k,v){try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch(e){return null}}
+(function(){var t=store('algo-theme');if(t==='light'||t==='dark'||t==='midnight')document.documentElement.setAttribute('data-theme',t)})();
+var state={dir:'all',min:'0',q:'',onlyPicks:false,open:null};
+try{var saved=JSON.parse(store('screener-ui')||'{}')||{};['dir','min'].forEach(function(k){if(saved[k])state[k]=String(saved[k])});state.onlyPicks=!!saved.onlyPicks}catch(e){}
+function save(){store('screener-ui',JSON.stringify({dir:state.dir,min:state.min,onlyPicks:state.onlyPicks}))}
+['dir','min'].forEach(function(k){$(k).addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;state[k]=b.getAttribute('data-v');save();draw()})});
+$('q').addEventListener('input',function(){state.q=this.value;draw()});
+$('onlyPicks').addEventListener('change',function(){state.onlyPicks=this.checked;save();draw()});
+var LABELS={oi:'Futures OI',rvol:'Relative volume',flow:'Options flow',structure:'VWAP / range',rs:'vs Nifty',book:'Order book'};
+var data=null,hist={},seq=0;
+function load(){
+  var mine=++seq;
+  fetch('/api/screener',{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){if(mine!==seq)return;data=d;draw();if(state.open)loadHistory(state.open)})
+  .catch(function(){if(mine===seq)$('out').innerHTML='<div class="empty err">The screener data could not be loaded.</div>'});
+}
+function loadHistory(sym){
+  fetch('/api/screener?symbol='+encodeURIComponent(sym),{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){hist[sym]=d.history||[];draw()}).catch(function(){});
+}
+function statusHtml(d){
+  var s=d.status||{},scan=s.scan||{},prep=s.prepare||{},parts=['<span class="p1">PHASE 1 · DISPLAY ONLY</span>'];
+  if(!d.available)return parts.concat(['<span><span class="dot idle"></span>The screener service has not written any data yet. It prepares at 08:35 and scans from 09:17 on trading days.</span>']).join('');
+  var ok=scan.ok!==false,open=scan.market==='open';
+  parts.push('<span><span class="dot '+(!ok?'bad':open?'ok':'idle')+'"></span>'+(!ok?'<b>Last scan failed</b> '+esc(scan.error||''):open?'<b>Scanning</b> · last '+esc(hms(scan.at))+' · '+esc(scan.instruments)+' instruments in '+esc(scan.seconds)+' s':'<b>Market closed</b> · '+esc(scan.detail||'no live quotes'))+'</span>');
+  if(prep.ok===false)parts.push('<span class="err">Prepare failed: '+esc(prep.error)+'</span>');
+  else if(prep.at)parts.push('<span>Prepared '+esc(dayName(prep.at))+' '+esc(hm(prep.at))+' · <b>'+esc(prep.universe)+'</b> stocks · '+esc(prep.with_volume_baseline)+' with a volume baseline</span>');
+  var ev=prep.events||{},names=Object.keys(ev);
+  parts.push('<span title="'+esc(prep.events_source||'')+'">Events today: '+(names.length?'<b>'+names.length+'</b> skipped ('+esc(names.slice(0,6).map(function(n){return n+' · '+ev[n]}).join(', '))+(names.length>6?'…':'')+')':'none')+(prep.events_source&&!/^NSE event calendar$/.test(prep.events_source)?' · <span class="warnc">'+esc(prep.events_source)+'</span>':'')+'</span>');
+  return parts.join('');
+}
+function scoreCell(v){var n=num(v)||0,w=Math.min(50,Math.abs(n)/2);
+  return '<div class="score"><b class="'+cls(n)+'">'+(n>0?'+':'')+n+'</b><div class="sbar"><i style="'+(n>=0?'left:50%':'right:50%')+';width:'+w+'%;background:var(--'+(n>=0?'up':'down')+')"></i></div></div>'}
+function chip(txt,v){return '<span class="chip '+(v>0?'up':v<0?'down':'')+'">'+esc(txt)+'</span>'}
+function signals(r){
+  var n=r.notes||{},c=r.components||{},out=[];
+  if(n.oi_label)out.push(chip(n.oi_label+(n.oi_chg_pct!=null?' '+pct(n.oi_chg_pct,1)+' OI':''),c.oi));
+  if(n.rvol!=null)out.push(chip('RVOL '+Number(n.rvol).toFixed(1)+'×',c.rvol));
+  if(n.vwap_pct!=null)out.push(chip((n.vwap_pct>=0?'above':'below')+' VWAP '+pct(n.vwap_pct,2),n.vwap_pct));
+  if(n.or_break)out.push(chip(n.or_break>0?'range high broken':'range low broken',n.or_break));
+  if(n.rs_pct!=null)out.push(chip('vs Nifty '+pct(n.rs_pct,2),c.rs));
+  if(n.ce_oi_added!=null)out.push(chip('flow '+(c.flow>0?'bullish':c.flow<0?'bearish':'flat'),c.flow));
+  return '<div class="sig">'+out.join('')+'</div>';
+}
+function visible(){
+  if(!data||!data.rows)return [];
+  var q=state.q.trim().toUpperCase(),min=Number(state.min)||0;
+  return data.rows.filter(function(r){
+    if(r.error)return !state.onlyPicks&&!min&&state.dir==='all';
+    if(state.onlyPicks&&!r.pick)return false;
+    if(state.dir!=='all'&&r.lean!==state.dir)return false;
+    if(Math.abs(r.score||0)<min)return false;
+    if(q&&String(r.symbol).indexOf(q)<0)return false;
+    return true});
+}
+function sparkSvg(h){
+  if(!h||h.length<2)return '<div class="dim">The score through the day appears after a few scans.</div>';
+  var W=420,H=110,L=26,R=6,T=8,B=18,x=function(i){return L+i*(W-L-R)/(h.length-1)},y=function(v){return T+(H-T-B)*(100-v)/200};
+  var line=h.map(function(p,i){return (i?'L':'M')+x(i).toFixed(1)+','+y(p.score||0).toFixed(1)}).join(' ');
+  return '<svg class="spark" viewBox="0 0 '+W+' '+H+'" role="img" aria-label="Score through the day">'+
+    [60,-60].map(function(v){return '<line class="th" x1="'+L+'" x2="'+(W-R)+'" y1="'+y(v)+'" y2="'+y(v)+'"/>'}).join('')+
+    '<line class="zl" x1="'+L+'" x2="'+(W-R)+'" y1="'+y(0)+'" y2="'+y(0)+'"/><path class="ln" d="'+line+'"/>'+
+    '<text x="0" y="'+(y(60)+3)+'">+60</text><text x="0" y="'+(y(-60)+3)+'">−60</text>'+
+    '<text x="'+L+'" y="'+(H-4)+'">'+esc(hm(h[0].ts))+'</text><text x="'+(W-R)+'" y="'+(H-4)+'" text-anchor="end">'+esc(hm(h[h.length-1].ts))+'</text></svg>';
+}
+function detail(r){
+  var w=(data.rules||{}).weights||{},c=r.components||{},n=r.notes||{};
+  var comp=Object.keys(LABELS).map(function(k){var v=num(c[k])||0,wid=Math.abs(v)*50;
+    return '<span>'+esc(LABELS[k])+'</span><div class="sbar"><i style="'+(v>=0?'left:50%':'right:50%')+';width:'+wid+'%;background:var(--'+(v>=0?'up':'down')+')"></i></div><b class="'+cls(v)+'" style="text-align:right">'+(v>0?'+':'')+v.toFixed(2)+'</b><span class="w">×'+Math.round((w[k]||0)*100)+'%</span>'}).join('');
+  var facts=[n.ce_oi_added!=null?'CE OI added '+Number(n.ce_oi_added).toLocaleString('en-IN')+' · PE OI added '+Number(n.pe_oi_added).toLocaleString('en-IN'):null,
+    n.call_volume_share!=null?'calls '+Math.round(n.call_volume_share*100)+'% of option volume':null,
+    n.or_high?'opening range '+n.or_low+' – '+n.or_high:null].filter(Boolean);
+  return '<tr class="detail"><td colspan="11"><div class="dgrid"><div><b>Score through the day</b>'+sparkSvg(hist[r.symbol])+'</div>'+
+    '<div><b>Components</b><div class="comp" style="margin-top:6px">'+comp+'</div>'+(facts.length?'<p class="note">'+esc(facts.join(' · '))+'</p>':'')+'</div></div></td></tr>';
+}
+function draw(){
+  ['dir','min'].forEach(function(k){Array.prototype.forEach.call($(k).children,function(b){b.className=b.getAttribute('data-v')===state[k]?'on':''})});
+  $('onlyPicks').checked=state.onlyPicks;
+  if(!data)return;
+  $('status').innerHTML=statusHtml(data);
+  var r=data.rules||{};
+  $('rules').textContent=r.weights?'Score = 100 × weighted sum of six components (futures OI '+Math.round(r.weights.oi*100)+'%, relative volume '+Math.round(r.weights.rvol*100)+'%, options flow '+Math.round(r.weights.flow*100)+'%, VWAP and opening range '+Math.round(r.weights.structure*100)+'%, strength vs Nifty '+Math.round(r.weights.rs*100)+'%, order book '+Math.round(r.weights.book*100)+'%). A pick needs a score of ±'+r.pick_score+', '+r.agree_min+' of 6 components agreeing, an ATM spread within '+r.max_spread_pct+'% of premium, '+r.min_option_lots+'+ lots traded in the option, and no corporate event today. Expiry rolls to the next month within 3 days. Charges are per round trip, in option points. Nothing here is traded.':'';
+  var picks=data.picks||[];
+  $('picks').innerHTML=picks.length?picks.map(function(p){var c=p.contract||{},now=(data.rows||[]).filter(function(x){return x.symbol===p.symbol})[0],nc=now&&now.contract&&now.contract.security_id===c.security_id?now.contract:null;
+    var move=nc&&num(nc.bid)&&num(c.ask)?(nc.bid/c.ask-1)*100:null;
+    return '<div class="pk"><div class="top"><b>'+esc(p.symbol)+'</b><span class="dir '+esc(p.direction)+'">'+esc(p.direction)+'</span></div><small>'+esc(hm(p.first_at))+' · score '+(p.score>0?'+':'')+esc(p.score)+' · '+esc(c.display||'')+'</small>'+
+      '<small>ask then '+inr(c.ask,2)+(nc?' · bid now '+inr(nc.bid,2)+' <b class="'+cls(move)+'">'+pct(move,1)+'</b>':'')+'</small></div>'}).join(''):'<span class="dim">None yet today.</span>';
+  if(!data.available){$('out').innerHTML='<div class="empty">No scans yet. After the next deploy the screener service starts preparing at 08:35 and scans every minute from 09:17.</div>';return}
+  $('scanTitle').innerHTML='Latest scan <span class="dim">· '+esc(dayName(data.trading_date))+' '+esc(hms(data.scan_at))+' · '+esc((data.rows||[]).length)+' stocks</span>';
+  var rows=visible();
+  if(!rows.length){$('out').innerHTML='<div class="empty">No stock matches these filters.</div>';return}
+  $('out').innerHTML='<div class="scroll"><table><thead><tr><th>Stock</th><th>Score</th><th class="n">Agree</th><th>Signals</th><th class="n">Chg</th><th>Contract</th><th class="n">Ask</th><th class="n">Spread</th><th class="n">1 lot</th><th class="n">Charges</th><th>Gate</th></tr></thead><tbody>'+
+    rows.map(function(r){
+      if(r.error)return '<tr><td><b>'+esc(r.symbol)+'</b></td><td colspan="10" class="dim">'+esc(r.error)+'</td></tr>';
+      var c=r.contract||{},open=state.open===r.symbol;
+      return '<tr class="row'+(open?' open':'')+'" data-sym="'+esc(r.symbol)+'" tabindex="0" aria-expanded="'+open+'"><td><b>'+esc(r.symbol)+'</b><small>#'+esc(r.rank)+' · lot '+esc(r.lot)+' · '+esc(dayName(r.expiry))+'</small></td>'+
+        '<td>'+scoreCell(r.score)+'</td><td class="n">'+esc(r.agree)+'/6</td><td>'+signals(r)+'</td><td class="n '+cls(r.change_pct)+'">'+pct(r.change_pct)+'</td>'+
+        '<td><span class="dir '+esc(c.side||r.lean)+'">'+esc(c.side||r.lean)+'</span> '+esc(c.strike!=null?c.strike:'')+'<small>'+esc(c.lots_traded!=null?Number(c.lots_traded).toLocaleString('en-IN')+' lots traded':'')+'</small></td>'+
+        '<td class="n">'+inr(c.ask,2)+'</td><td class="n '+(num(c.spread_pct)!==null&&c.spread_pct>(data.rules||{}).max_spread_pct?'warnc':'')+'">'+(c.spread_pct!=null?c.spread_pct.toFixed(2)+'%':'—')+'</td>'+
+        '<td class="n">'+inr(c.lot_cost)+'</td><td class="n">'+(c.charges_pts!=null?c.charges_pts.toFixed(2)+' pts':'—')+'</td>'+
+        '<td class="gate'+(r.pick?' pick':'')+'">'+(r.pick?'✓ pick':esc(r.gate||''))+'</td></tr>'+(open?detail(r):'')}).join('')+'</tbody></table></div>';
+}
+$('out').addEventListener('click',function(e){var tr=e.target.closest('tr.row');if(!tr)return;var sym=tr.getAttribute('data-sym');state.open=state.open===sym?null:sym;draw();if(state.open)loadHistory(sym)});
+$('out').addEventListener('keydown',function(e){if(e.key!=='Enter'&&e.key!==' ')return;var tr=e.target.closest('tr.row');if(!tr)return;e.preventDefault();tr.click()});
+load();setInterval(function(){if(!document.hidden)load()},30000);
+})();
+</script>
+<script src="/assets/nav.js"></script>
+</body>
+</html>

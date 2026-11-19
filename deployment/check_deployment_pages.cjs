@@ -41,7 +41,7 @@ const until = async (page, fn, arg, timeout = 10000) => {
       await page.evaluate(() => localStorage.removeItem('qs-nav-pins'));
       await page.keyboard.press('Control+k');
       await page.waitForSelector('#app-atlas:not([hidden]) .at-row');
-      assert.equal(await page.locator('#app-atlas .at-row').count(), 12, 'every page listed');
+      assert.equal(await page.locator('#app-atlas .at-row').count(), 13, 'every page listed');
       await page.fill('#app-atlas-q', 'drawdown');
       assert.deepEqual(await page.$$eval('#app-atlas .at-row .tx b', els => els.map(e => e.childNodes[0].textContent)), ['Record'], 'searches descriptions');
       await page.click('#app-atlas .star[data-pin="/record"]');
@@ -293,6 +293,34 @@ const until = async (page, fn, arg, timeout = 10000) => {
       assert(await page.locator('.dbars > div').count() >= 5, 'the days chart');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `overview ${label}: horizontal scroll`);
       await page.screenshot({ path: path.join(OUT, `overview-${label}.png`), fullPage: true });
+      await ctx.close();
+    }
+
+    // ---------------- Stock options screener ----------------
+    for (const [label, viewport] of [['desktop', { width: 1366, height: 900 }], ['mobile', { width: 390, height: 844 }]]) {
+      const ctx = await browser.newContext({ viewport, colorScheme: 'dark', httpCredentials: { username: 'op', password: 'pw' } });
+      await ctx.addInitScript(() => { try { localStorage.removeItem('screener-ui') } catch (e) {} });
+      const page = await ctx.newPage();
+      page.on('pageerror', e => problems.push(`screener ${label} pageerror: ${e.message}`));
+      await page.goto(`${BASE}/screener`);
+      await page.waitForSelector('tbody tr.row');
+      assert.equal(await page.locator('tbody tr.row').count(), 8, 'eight stocks in the mock scan');
+      assert(/PHASE 1 · DISPLAY ONLY/.test(await page.textContent('#status')) && /Scanning/.test(await page.textContent('#status')), 'status line');
+      assert(/TCS · Financial Results/.test(await page.textContent('#status')), 'events listed');
+      assert(await page.locator('#picks .pk').count() >= 1, 'picks panel');
+      assert(/✓ pick/.test(await page.textContent('#out')), 'a pick in the table');
+      await page.click('#dir button[data-v="PE"]');
+      assert(await page.locator('tbody tr.row').count() < 8, 'direction filter');
+      await page.click('#dir button[data-v="all"]');
+      await page.click('#min button[data-v="60"]');
+      const strong = await page.locator('tbody tr.row').count();
+      assert(strong >= 1 && strong < 8, 'score filter ' + strong);
+      await page.click('#min button[data-v="0"]');
+      await page.click('tbody tr.row[data-sym="RELIANCE"]');
+      await page.waitForSelector('tr.detail svg.spark path.ln');
+      assert.equal(await page.locator('tr.detail .comp .sbar').count(), 6, 'six component bars');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `screener ${label}: horizontal scroll`);
+      await page.screenshot({ path: path.join(OUT, `screener-${label}.png`), fullPage: true });
       await ctx.close();
     }
 

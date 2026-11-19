@@ -92,6 +92,8 @@ Live REST order calls go through `AuditedOrderClient` ([order_audit.py](quick_sc
 | `/admin` | `admin.html` | Uses [governance.py](quick_scalp_live/governance.py) |
 | `/` | `dashboard.html` | "Classic controls" |
 
+The read-only analytics pages (`/overview`, `/record`, `/funnel`, `/clock`, `/rulebook`, `/setups`) compute from the store on the web thread. `/screener` reads `runtime/screener.sqlite3`, which is written by a separate service (`python -m quick_scalp_live screener`, unit `nifty-quick-scalp-screener`, [screener.py](quick_scalp_live/screener.py)). That service never places orders and runs outside the trading process on purpose, so it can't add GIL or pacing contention.
+
 `dashboard.html` is read once at import time, so the service must be restarted after a change. `dashboard_ui.html` at the repo root must be kept byte-identical to `quick_scalp_live/dashboard.html`, and the syntax check fails if they differ. A new HTML or static file must also be added to `package-data` in [pyproject.toml](pyproject.toml).
 
 ### Global risk controls (runner)
