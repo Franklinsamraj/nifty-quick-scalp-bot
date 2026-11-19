@@ -6,6 +6,11 @@ Canonical entry/exit specification. Nifty and Sensex cards keep independent sett
 
 - Uses the configured weekly expiry and the ITM+1 CALL/PUT pair selected from the exact completed 09:15 index close.
 - Entries start at 09:16 and stop at the configured square-off time (15:15 by default).
+  The 09:16 prepare covers every strategy. Other strategies' finalized 09:15
+  candles usually load in the background, so the first attempt can fail; it
+  is retried every second (for up to 30 s) and Quick Scalp's finished prepare
+  is kept between attempts. Before 19 Nov 2026 the retry was every 10 s, which
+  held Quick Scalp entries until about 09:16:33 on most mornings.
 - The worker must be prepared, resumed, and supplied by healthy/backfilled feeds. Emergency halt, global entry policy, P/L locks, position-conflict policy, and live funds checks must permit entry.
 - A selected strike is not changed while its position is open. A new entry is not allowed in the same clock minute as the preceding exit.
 

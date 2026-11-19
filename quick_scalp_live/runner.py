@@ -42,6 +42,14 @@ LOG = logging.getLogger(__name__)
 MARKET_OPEN = time(9, 15)
 QUICK_SCALP_PREWARM_AT = time(9, 15, 5)
 PREPARE_AT = time(9, 16)
+PREPARE_RETRY_SECONDS = 10.0
+# At 09:16 Dhan's finalized 09:15 candles load in the background, so the first
+# prepare usually fails with "refreshing in background". That data lands in about
+# a second; a 10 s retry held every entry (Quick Scalp's 09:16 trigger included)
+# until about 09:16:33 on most mornings. Retry such failures every second for up
+# to 30 s, then fall back to 10 s.
+PREPARE_FAST_RETRY_SECONDS = 1.0
+PREPARE_FAST_RETRY_WINDOW = 30.0
 MARKET_CLOSED = time(15, 31)
 DEFAULT_PROFIT_HALT_RUPEES = 20000.0
 
@@ -1318,6 +1326,7 @@ class TradingBot:
         self.builder = MinuteCandleBuilder()
         self.three_minute_aggregator = ThreeMinuteCandleAggregator()
         self.prepared = False
+        self._quick_scalp_prepare_done = None
         self.needs_backfill = True
         self.latest_prices.clear()
         self.tick_directions.clear()
@@ -2481,6 +2490,7 @@ class TradingBot:
             for worker in self.sensex_workers:
                 worker.reset_day(now.date())
             self.deployments.reset_day(now.date())
+            self._quick_scalp_prepare_done = None
             if getattr(self, "_startup_pause_pending", False):
                 self._pause_all_after_restart()
                 self._startup_pause_pending = False
@@ -2562,13 +2572,18 @@ class TradingBot:
                     if worker.phase != "CREDENTIALS_REQUIRED":
                         worker.set_phase("CREDENTIALS_REQUIRED", "waiting for valid Dhan token")
                 return
-            if time_module.monotonic() - self.last_prepare_attempt >= 10:
-                self.last_prepare_attempt = time_module.monotonic()
+            mono = time_module.monotonic()
+            if mono - self.last_prepare_attempt >= getattr(self, '_prepare_retry_seconds', PREPARE_RETRY_SECONDS):
+                self.last_prepare_attempt = mono
                 try:
                     self._prepare_all(now)
+                    self._prepare_retry_seconds = PREPARE_RETRY_SECONDS
+                    self._prepare_fast_since = None
                 except (DhanApiError, BrokerError, ValueError) as exc:
+                    self._prepare_retry_seconds = self._prepare_retry_delay(str(exc), mono)
                     self.existing_worker.set_phase("PREPARING", str(exc))
-                    self.store.event("WARNING", "PREPARE_RETRY", error=str(exc), strategy_id="GLOBAL")
+                    self.store.event("WARNING", "PREPARE_RETRY", error=str(exc), strategy_id="GLOBAL",
+                                     retry_seconds=self._prepare_retry_seconds)
 
         # Backfill candles if needed
         if (self.prepared and self.needs_backfill and self.market_feed.connected
@@ -2975,13 +2990,32 @@ class TradingBot:
             service.retain(wanted.values())
         self.store.event('INFO', 'UNUSED_SUBSCRIPTIONS_REMOVED', count=len(removed))
 
+    def _prepare_retry_delay(self, error: str, mono: float) -> float:
+        """Seconds until the next prepare attempt after ``error``."""
+        if 'refreshing in background' not in error:
+            self._prepare_fast_since = None
+            return PREPARE_RETRY_SECONDS
+        since = getattr(self, '_prepare_fast_since', None)
+        if since is None:
+            self._prepare_fast_since = since = mono
+        return (PREPARE_FAST_RETRY_SECONDS if mono - since < PREPARE_FAST_RETRY_WINDOW
+                else PREPARE_RETRY_SECONDS)
+
     def _prepare_all(self, now: datetime) -> None:
-        exg_contracts = self.existing_worker.prepare(
-            now, self.rest, self.started_at, self._completed_candle_cache)
-        self._on_new_instruments(exg_contracts)
-        sensex_existing_contracts = self.sensex_existing_worker.prepare(
-            now, self.rest, self.started_at, self._completed_candle_cache)
-        self._on_new_instruments(sensex_existing_contracts)
+        # Quick Scalp prepares first. When a later worker fails and the whole
+        # prepare is retried, keep Quick Scalp's finished prepare instead of
+        # redoing its REST calls on the trading thread.
+        done = getattr(self, '_quick_scalp_prepare_done', None)
+        if done is not None and done[0] == now.date():
+            exg_contracts, sensex_existing_contracts = done[1], done[2]
+        else:
+            exg_contracts = self.existing_worker.prepare(
+                now, self.rest, self.started_at, self._completed_candle_cache)
+            self._on_new_instruments(exg_contracts)
+            sensex_existing_contracts = self.sensex_existing_worker.prepare(
+                now, self.rest, self.started_at, self._completed_candle_cache)
+            self._on_new_instruments(sensex_existing_contracts)
+            self._quick_scalp_prepare_done = (now.date(), exg_contracts, sensex_existing_contracts)
         ma_contracts = self.ma_worker.prepare(now, self.rest, self.started_at)
         consensus_contracts = self.index_consensus_worker.prepare(now, self.rest, self.started_at)
         st_arm_contracts = (self.nifty_st_arm_worker.prepare(now, self.rest, self.started_at)
@@ -3006,6 +3040,7 @@ class TradingBot:
 
         self.market_feed.set_instruments(list(all_instruments.values()))
         self._subscribed_instruments = all_instruments
+        self._quick_scalp_prepare_done = None   # a later re-prepare starts fresh
         self.prepared = True
         self._data_health_started_at = time_module.monotonic()
         self.needs_backfill = True
