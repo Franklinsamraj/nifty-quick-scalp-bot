@@ -44,7 +44,7 @@ More screenshots will be added as new sections at the end.
 - Expanded: labelled groups. The reference has a "Favorites" star group plus one item per desk and tool: Index Options, Ultimatum, Zone, Options Archive, Prebuilt, Analytics, Options Edge, Time Machine, Market Weather, Money Left, The Clock, Rulebook Lab, Strike Lab, Signal Funnel, Desk Orchestra, Chart Desk. It has a "Pin open" control.
 - **Here:** `static/nav.js` has groups Trading (Dashboard, Strategies, Trade log), Research (Simulator) and System (Classic controls, Admin). A Collapse/Expand toggle and the `[` key switch the rail, and the state is remembered per browser. On mobile it becomes a top bar with a menu.
 
-## 3. Home ("desk") screen
+## 3. Home ("desk") screen — Mostly done (on `/updated`)
 
 ### 3.1 Hero P&L widget
 - Mood line ("clean slate. the market's talking — we're listening.").
@@ -52,7 +52,14 @@ More screenshots will be added as new sections at the end.
 - Big day P&L (`+₹3,71,203`) and a grade letter in a circle (`A`).
 - Sub-line: `booked +₹11,661 · floating +₹3,59,542 · peak +₹4,54,540 · low ₹0`.
 
-**Here:** the summary tiles show Today, Booked (with peak), Floating (with peak), P&L after charges (with peak), Charges and Dhan P&L. *Planned:* a hero widget with day low and a grade. The grade rule needs defining; one option is win rate and kept-of-peak.
+**Here (Done):** a hero above the summary tiles shows:
+- a mood line;
+- a badge (CLEAN SLATE / IN FORM / IN THE GREEN / IN THE RED / FLAT);
+- today's P&L;
+- booked · floating · ▲ day high with time · ▼ day low with time · kept %;
+- a grade based on kept % of the day's high: A ≥80%, B ≥60%, C ≥40%, D ≥20%, otherwise E.
+
+The server tracks the day high and low of booked + floating with their times (`pnl_by_mode[mode].total_pnl_high/_low/_at`), and they survive a restart.
 
 ### 3.2 Open position cards (left column)
 Each card shows:
@@ -70,25 +77,27 @@ Each card shows:
 ### 3.3 "The register" (desk summaries)
 One row per desk: name, LIVE chip, trades and open count (`13t · 14o`), P&L, `peak +₹2,64,641 at 10:30`, `low ₹0`, and a progress bar.
 
-**Here:** *Planned.* It maps to one row per strategy: day net, peak with time, and low. A peak time needs the per-strategy peak tracked over time, which the server's peak tracking can be extended to do.
+**Here (Done):** "The register" sits in the Today band, with one row per strategy showing name, `Nt · No · W/L`, net, ▲ peak · ▼ low, and a bar. *Planned:* the time of each strategy's peak.
 
 ### 3.4 "Ask the desk" (AI assistant panel)
 Free-text Q&A over the trading data. Example: "Explain this trade like an autopsy … pull the trade from the DB, read the engine log around the exit, fetch the 1-minute candles … tell me what really happened and whether the exit followed the rules." It shows "thinking… 38s".
 
-**Here:** *Planned / optional.* The trade autopsy (§6) supplies the data such an assistant would read.
+**Here:** *Not planned.* The trade autopsy (§6) supplies the data such an assistant would read.
 
 ### 3.5 Insight cards
 - **Wrong side:** for example, "09:18–09:50 Nifty 24500/24550 put shorts lost about ₹19,400 over 7 stops. Nifty ran from 23,222 to 24,646. Selling puts into a rally pays little."
 - **Tape signals · the read:** for example, "AI·TRAP: short puts re-entered at 10:00 after 09:35–09:50 stops…"
 
-**Here:** *Planned.* Rule-based versions are possible, for example:
-- several losses on one side while the index moved the other way;
-- re-entries straight after stops.
+**Here (Done):** rule-based insight cards, shown only when their pattern is present:
+- **Wrong side:** 3 or more losses on one side while the index moved against that side;
+- **Re-entry trap:** 2 or more re-entries within 5 minutes of a losing exit that also lost;
+- **Gave back:** a day high of ₹2,000 or more with under 50% kept;
+- **Best and worst** strategy today.
 
 ### 3.6 "The medal shelf · big to small"
 Today's trades ranked by P&L, each with chips and its peak (`peak +₹1,623`).
 
-**Here:** *Planned.* Sort today's trades by `profit_loss` and show the option peak from §6.
+**Here (Done):** today's closed trades ranked by P&L, with strategy and points. Click one for its autopsy.
 
 ### 3.7 "Banked today · N" (closed trades list)
 Header: count, list/index toggle, charges and total.
@@ -101,7 +110,7 @@ Each row shows:
 - `out because: LONG · OPTION GIVE-BACK @ ₹200.65 (+0.0 PTS)`, or `SHORT · INDEX RULE STRUCTURAL STOP`;
 - a `CARRIED` chip for overnight trades.
 
-**Here:** today's-trades tables on the cards and the Trade log page. *Planned:* peak and peak profit per row (§6) and the exit-reason line.
+**Here (Done):** the "Banked today" column shows symbol, side, P&L, strategy, qty, held time, `in → out · prices · pts`, and OUT BECAUSE (the exit reason). Click a row for its autopsy. *Planned:* peak profit per row.
 
 ## 4. Desk page (strategy list)
 
@@ -452,10 +461,36 @@ Real P&L replayed under rules you switch on.
 - **Ledger strip:** NET, W·L, WIN RATE, PROFIT FACTOR, AVG WIN·LOSS, BEST·WORST.
 - **Here:** this places orders. CLAUDE.md requires approval before adding or changing live order paths, so it is recorded for reference only. The candle-close countdown and the price-line labels with ₹ outcomes can be reused on our charts without order placement.
 
+## 17. Atlas — page directory and command palette — Done (in `nav.js`)
+
+Seen 19 Nov 2026. A full-screen directory of every page.
+
+- **Header:** `ATLAS · 112 pages · 8 sections`.
+- **Search box:** "Find a page — search names and what they do", with `↑ ↓ · ↵ open · Esc`.
+- **Views:** COLUMNS / TILES / MAP. Close with ×.
+- **Section chips with counts:** ALL 112, LIVE 11, OPTIONS 6, INSIGHTS 33, SCANNERS 6, BACKTEST 19, STUDY 21, BOTS 6, SETUP 10. Each has its own colour, and clicking one opens only that section.
+- **"FRESH · 29 pages added in the last 3 weeks":** a carousel of `NEW` tiles, each with an icon, name, a one-line question ("Did a rule earn its keep?") and `INSIGHTS · 2 days ago`.
+- **Columns:** one per section, with a coloured icon, the section name, a one-line purpose ("Watch and run today", "Learn from what already…") and a count. Each page row has:
+  - an icon, the name, and a `NEW` or `HERE` badge;
+  - a one-line description;
+  - a star that pins the page.
+- **Footer:** "★ pins a page to the top of this menu and the left rail · click a colour above to open one section".
+- **Page ideas seen**, kept here for later:
+  - Live: Mission Control, Positions, Broker Book, Signals, Notifications;
+  - Insights: Profit Plan, Pair Lab, Twin Lab, Time Machine, Market Weather, Money Left, The Clock, Rulebook Lab, What-If Lab, Edge Health, Tilt Monitor, Twin Gap, Loss Autopsy, Signal Scorecard, Stop × Target, First-Hour Oracle, Desk Orchestra, Sizing Lab, Today's Playbook, Recovery Lab, Expiry Day Lab, Carry Overnight Lab, Event Days, VIX Fit;
+  - Setup: Tags, Symbols, Instruments, Data Manager, Backtest Baskets, Brokers, Telegram, Diagnostics, AI Desk, Docs;
+  - plus Scanners, Backtests, Study and Bots pages.
+
+**Here (Done):**
+- **Opening it:** the nav rail's search button, `Ctrl+K` / `⌘K`, or `/`.
+- **The palette:** searches page names and descriptions, with section chips (Trading, Research, System) and column groups. ↑ ↓ and ↵ open a page and Esc closes it.
+- **Stars:** a star pins a page to a "Pinned" group at the top of the rail, remembered per browser.
+- **Not built:** Tiles, Map and the Fresh carousel, which only make sense with many more pages.
+
 ## 9. Build order agreed so far
 1. Nav rail, dark theme, compact cards, chart conditions (**done**, commit `7f03d2c`).
 2. Trade autopsy: endpoint and modal (**done**).
 3. "The record" per strategy (§7), with the options-edge cuts (§10) (**done**).
-4. Home extras: hero widget, register, medal shelf, banked-today list, insight cards (§3), and the career overview (§12).
+4. Home extras: hero widget, register, medal shelf, banked-today list, insight cards (§3), and the career overview (§12) (**done**).
 5. Desk filters and cards/table view (§4.2), session-detail header and countdown (§5).
 6. Then, by value: Signal funnel (§15), The Clock (§13), Rulebook Lab (§14), Setups ranking (§11). Chart Desk (§16) only with explicit approval, because it places orders.

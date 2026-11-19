@@ -37,6 +37,18 @@ const until = async (page, fn, arg, timeout = 10000) => {
       await page.reload();
       await page.waitForSelector('.card .pnl .main');
       assert(await page.evaluate(() => !!document.getElementById('app-nav')), 'left navigation is mounted');
+      // page finder: Ctrl+K opens it, search filters by name and description, a star pins to the rail
+      await page.evaluate(() => localStorage.removeItem('qs-nav-pins'));
+      await page.keyboard.press('Control+k');
+      await page.waitForSelector('#app-atlas:not([hidden]) .at-row');
+      assert.equal(await page.locator('#app-atlas .at-row').count(), 8, 'every page listed');
+      await page.fill('#app-atlas-q', 'drawdown');
+      assert.deepEqual(await page.$$eval('#app-atlas .at-row .tx b', els => els.map(e => e.childNodes[0].textContent)), ['Record'], 'searches descriptions');
+      await page.click('#app-atlas .star[data-pin="/record"]');
+      assert(await page.locator('#app-nav .nav-sec.pinned a[href="/record"]').count() === 1, 'pinned to the rail');
+      await page.keyboard.press('Escape');
+      assert(await page.evaluate(() => document.getElementById('app-atlas').hidden), 'Escape closes the finder');
+      await page.evaluate(() => localStorage.removeItem('qs-nav-pins'));
       // Live is the default view: only live strategies and live deployments.
       // Open positions come first, then strategies awaiting a signal; paused ones get no card.
       assert.equal(await page.textContent('#viewSwitch .on'), 'Live');
