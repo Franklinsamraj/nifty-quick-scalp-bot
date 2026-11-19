@@ -28,6 +28,7 @@ from .marketdata import (DhanApiError, DhanMarketFeed, DhanOrderFeed,
 from .models import Candle, Instrument, Side, Tick
 from .store import StateStore
 from .telegram import TelegramBot
+from . import token_renewal
 from .workers import ExistingStrategyWorker, VwmaStrategyWorker
 from .ma_worker import MaCrossoverWorker
 from .supertrend_worker import SupertrendWorker
@@ -132,6 +133,12 @@ class TradingBot:
         # Option deltas come from Dhan's option chain on their own thread, so they never
         # queue behind (or delay) contract history work.
         self._greeks_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='option-greeks')
+        # Dhan token renewal runs off the trading thread; see _maybe_renew_token.
+        self._token_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='token-renewal')
+        self._token_renewal_future = None
+        self._token_renewal_attempted: float | None = None
+        self._renewed_token_pending: str | None = None
+        self._token_renewal_state: dict[str, Any] = {'last_renewed_at': None, 'last_error': None}
         self._option_greeks: dict[str, dict[str, Any]] = {}
         self._greeks_future = None
         self._greeks_checked = 0.0
@@ -1072,7 +1079,70 @@ class TradingBot:
             pass
         temporary.replace(path)
 
-    def _update_access_token(self, token: str) -> dict[str, Any]:
+    def _maybe_renew_token(self, now: datetime) -> None:
+        """Renew the Dhan Web token before it expires (token_renewal has the schedule).
+
+        RenewToken revokes the current token, so the new one is written to disk
+        before it is applied; a failed apply is retried with the same token.
+        """
+        future = getattr(self, '_token_renewal_future', None)
+        state = getattr(self, '_token_renewal_state', None)
+        if state is None:
+            return                                   # partially built bot (tests)
+        if future is not None:
+            if not future.done():
+                return
+            self._token_renewal_future = None
+            try:
+                token = future.result()
+            except Exception as exc:
+                self._token_renewal_failed(str(exc))
+                return
+            self._persist_access_token(token)
+            self._renewed_token_pending = token
+        pending = self._renewed_token_pending
+        if pending is not None:
+            mono = time_module.monotonic()
+            retry_at = getattr(self, '_renewed_token_retry_at', None)
+            if retry_at is not None and mono < retry_at:
+                return
+            self._renewed_token_retry_at = mono + 30
+            result = self._update_access_token(pending, source='renewal')
+            if result.get('ok'):
+                self._renewed_token_pending = self._renewed_token_retry_at = None
+                state.update(last_renewed_at=now.isoformat(), last_error=None)
+                self.store.event('INFO', 'DHAN_ACCESS_TOKEN_RENEWED', strategy_id='GLOBAL',
+                                 token_validity=result.get('token_validity'))
+            else:
+                self._token_renewal_failed('renewed token could not be applied yet: '
+                                           + str(result.get('error')))
+            return
+        if not getattr(self, 'credentials_ready', False):
+            return
+        expiry = self._token_expiry_iso()
+        if not token_renewal.renewal_due(now, datetime.fromisoformat(expiry) if expiry else None):
+            return
+        mono = time_module.monotonic()
+        last = self._token_renewal_attempted
+        if last is not None and mono - last < token_renewal.RETRY_SECONDS:
+            return
+        self._token_renewal_attempted = mono
+        self._token_renewal_future = self._token_executor.submit(
+            token_renewal.renew_access_token, self.settings.client_id,
+            self.settings.access_token, self.settings.api_base_url,
+            float(getattr(self.settings, 'request_timeout', 10) or 10))
+
+    def _token_renewal_failed(self, error: str) -> None:
+        self._token_renewal_state['last_error'] = error
+        expiry = self._token_expiry_iso()
+        self.store.event('WARNING', 'DHAN_TOKEN_RENEW_FAILED', strategy_id='GLOBAL', error=error,
+                         token_expires_at=expiry)
+        self.telegram.notify_alert(
+            'Dhan token renewal failed',
+            f'{error}. The token expires {expiry or "soon"}; the bot retries every 10 min. '
+            'If it keeps failing, paste a new token in the dashboard.')
+
+    def _update_access_token(self, token: str, source: str = "dashboard") -> dict[str, Any]:
         token = token.strip()
         if len(token) < 20 or any(ch.isspace() for ch in token):
             return {"ok": False, "status_code": 422,
@@ -1114,7 +1184,7 @@ class TradingBot:
         self.feed_safe = False
         self.needs_backfill = self.prepared
         self.last_prepare_attempt = 0.0
-        self.store.event("INFO", "DHAN_ACCESS_TOKEN_UPDATED", source="dashboard",
+        self.store.event("INFO", "DHAN_ACCESS_TOKEN_UPDATED", source=source,
                          strategy_id="GLOBAL")
         return {"ok": True, "message": "Access token verified and applied",
                 "token_validity": profile.get("tokenValidity")}
@@ -1413,7 +1483,7 @@ class TradingBot:
         service = getattr(self.rest, '_history_service', None)
         if service is not None:
             service.stop()
-        for name in ('_history_executor', '_greeks_executor'):
+        for name in ('_history_executor', '_greeks_executor', '_token_executor'):
             executor = getattr(self, name, None)
             if executor is not None:
                 executor.shutdown(wait=False, cancel_futures=True)
@@ -2393,6 +2463,10 @@ class TradingBot:
         return {"ok": False, "status_code": 404, "error": f"unknown control action: {action}"}
 
     def _timer(self, now: datetime) -> None:
+        try:
+            self._maybe_renew_token(now)     # also during a halt, so the token never lapses
+        except Exception as exc:
+            LOG.warning("[GLOBAL] token renewal check failed: %s", exc)
         if self.operational_halted:
             self._enforce_restart_pause_flags()
             return
@@ -3326,6 +3400,7 @@ class TradingBot:
             "trading_date": self.trading_date.isoformat() if self.trading_date else None,
             "credentials": {
                 "token_expires_at": self._token_expiry_iso(),
+                "token_auto_renew": dict(getattr(self, "_token_renewal_state", None) or {}),
                 "client_id": getattr(self.settings, "client_id", ""),
                 "access_token_configured": bool(getattr(self.settings, "access_token", "")),
                 "restart_service_enabled": os.getenv(

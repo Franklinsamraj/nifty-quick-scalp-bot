@@ -138,16 +138,38 @@ Install Tailscale on the phone, sign into the same tailnet, and open the HTTPS
 URL shown by `tailscale serve status`. Do not enable Tailscale Funnel and do not
 open TCP port 8700 in the Lightsail public firewall.
 
-## Update only the AWS Dhan token
+## Dhan access token
 
-After updating the token in the local `.env`, run:
+**Automatic renewal.** The service keeps a Dhan Web token alive with Dhan's
+`RenewToken` API, which swaps a still-valid token for a new one valid for 24 h
+(the old one stops working). It renews once 12 h or less remain, but never
+between 09:00 and 15:40 IST, because renewal reconnects both feeds. In practice
+that is about twice a day, outside market hours. The new token is saved to
+`runtime/dhan_access_token` before it is applied. Each renewal logs
+`DHAN_ACCESS_TOKEN_RENEWED`. A failure logs `DHAN_TOKEN_RENEW_FAILED`, sends a
+Telegram alert, and is retried every 10 min. The classic dashboard shows
+"auto-renews" or "auto-renew failing" next to the expiry.
 
-```powershell
-.\deployment\update_lightsail_token.ps1 -LightsailIP 13.127.32.7
-```
+An expired token cannot be renewed. If the service was stopped past the expiry,
+or Dhan revoked the token (for example because a new one was generated on Dhan
+Web), install a new token by hand.
 
-This updates the protected AWS environment file and restarts the service. It
-does not deploy source code or copy the rest of the local `.env`.
+**Manual update, either way:**
+
+- Dashboard: paste the token under credentials. It is checked with Dhan and
+  applied live, with no restart.
+- From this PC, after putting it in the local `.env`:
+
+  ```powershell
+  .\deployment\update_lightsail_token.ps1 -LightsailIP 13.127.32.7
+  ```
+
+  This hands the token to the running service, which applies it live with no
+  restart, and also updates `/etc/nifty-quick-scalp.env`. It restarts the
+  service only if the service is not running; in that case it first checks the
+  token with Dhan and writes both the env file and the runtime token file. The
+  runtime file takes priority at startup; before 19 Nov 2026 the script wrote
+  only the env file, so a token saved earlier from the dashboard kept winning.
 
 ## Safety notes
 
