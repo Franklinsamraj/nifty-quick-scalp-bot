@@ -503,6 +503,17 @@ class StateStore:
                                'TRANSIT','PENDING','PART_TRADED','CONFIRM','TRIGGERED') LIMIT 1""",
                               (strategy_id,)).fetchone() is not None
 
+    def trade_strategies(self, execution_mode: str | None = None) -> list[dict[str, Any]]:
+        """Strategies that have trades, newest first (the record page's picker)."""
+        mode = str(execution_mode or "").strip().lower()
+        where, values = ("WHERE lower(execution_mode)=?", [mode]) if mode else ("", [])
+        with self._lock, self._connect() as db:
+            return [dict(row) for row in db.execute(f"""
+                SELECT strategy_id, COUNT(*) AS trades, MIN(trading_date) AS first_day,
+                       MAX(trading_date) AS last_day
+                FROM trades {where} GROUP BY strategy_id ORDER BY last_day DESC, trades DESC""",
+                values).fetchall()]
+
     def trade(self, trade_id: str) -> dict[str, Any] | None:
         """One trade row as a dict (read-only; for the dashboard's trade autopsy)."""
         with self._lock, self._connect() as db:
@@ -943,7 +954,7 @@ class StateStore:
                 SELECT trade_id,trading_date,execution_mode,strategy_id,side,security_id,symbol,
                        strike,lots,quantity,remaining_quantity,entry_time,entry_price,exit_time,
                        exit_price,exit_reason,profit_loss,status,broker_order_id,entry_stage,
-                       entry_index_price,exit_index_price,entry_delta,exit_delta
+                       entry_index_price,exit_index_price,entry_delta,exit_delta,highest_price
                 FROM trades {where}
                 ORDER BY trading_date DESC, entry_time DESC LIMIT ?
             """, values).fetchall()]

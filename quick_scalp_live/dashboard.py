@@ -217,6 +217,10 @@ class DashboardServer:
         def trades_page():
             return page('trades.html')
 
+        @self.app.get('/record', response_class=HTMLResponse, dependencies=[auth])
+        def record_page():
+            return page('record.html')
+
         @self.app.get('/assets/nav.js', dependencies=[auth])
         def nav_script():
             from pathlib import Path
@@ -234,6 +238,25 @@ class DashboardServer:
                 return JSONResponse({"ok": True, "trades": self.store.trade_log(
                     start=start, end=end, execution_mode=execution_mode,
                     strategy_id=strategy_id, limit=limit)})
+            except ValueError as exc:
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=422)
+
+        @self.app.get('/api/record', dependencies=[auth])
+        def record(execution_mode: str = 'live', strategy_id: str | None = None,
+                   start: str | None = None, end: str | None = None) -> JSONResponse:
+            """The record: results across days for one strategy, or the whole mode."""
+            from .record import compute
+            if self.store is None:
+                return JSONResponse({"ok": False, "error": "Trade store unavailable"}, status_code=503)
+            try:
+                rows = self.store.trade_log(start=start, end=end, execution_mode=execution_mode,
+                                            strategy_id=strategy_id or None, limit=5000)
+                result = compute(rows)
+                result.update(strategies=self.store.trade_strategies(execution_mode),
+                              filters={"execution_mode": execution_mode, "strategy_id": strategy_id,
+                                       "start": start, "end": end},
+                              truncated=len(rows) >= 5000)
+                return JSONResponse(result)
             except ValueError as exc:
                 return JSONResponse({"ok": False, "error": str(exc)}, status_code=422)
 

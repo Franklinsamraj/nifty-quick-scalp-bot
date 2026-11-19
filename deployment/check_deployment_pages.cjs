@@ -231,6 +231,28 @@ const until = async (page, fn, arg, timeout = 10000) => {
       await ctx.close();
     }
 
+    // ---------------- Record page ----------------
+    for (const [label, viewport] of [['desktop', { width: 1366, height: 900 }], ['mobile', { width: 390, height: 844 }]]) {
+      const ctx = await browser.newContext({ viewport, colorScheme: 'dark', httpCredentials: { username: 'op', password: 'pw' } });
+      const page = await ctx.newPage();
+      page.on('pageerror', e => problems.push(`record ${label} pageerror: ${e.message}`));
+      await page.goto(`${BASE}/record?mode=live&range=all`);
+      await page.waitForSelector('.tile');
+      assert.equal(await page.locator('.tile').count(), 5, 'session, result, CE vs PE, high/low, capital');
+      assert(await page.locator('svg.curve path').count() >= 2, 'equity curve');
+      assert(await page.locator('.day').count() >= 5, 'day by day cards');
+      assert(/By entry premium/.test(await page.textContent('#out')) && await page.locator('.ec').count() >= 6, 'premium bands and symbols');
+      assert(/×/.test(await page.textContent('.lev .big')), 'leverage multiplier');
+      await page.selectOption('#strategy', 'EXISTING');
+      await until(page, () => /Nifty Quick Scalp/.test(document.getElementById('sub').textContent));
+      assert(/strategy=EXISTING/.test(page.url()), 'the selection is in the URL');
+      await page.click('#mode [data-v="paper"]');
+      await until(page, () => /No paper trades/.test(document.getElementById('out').textContent) || !!document.querySelector('.tile'));
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `record ${label}: horizontal scroll`);
+      await page.screenshot({ path: path.join(OUT, `record-${label}.png`), fullPage: true });
+      await ctx.close();
+    }
+
     // ---------------- Strategy page ----------------
     for (const [label, viewport] of [['desktop', { width: 1366, height: 900 }], ['mobile', { width: 390, height: 844 }]]) {
       const ctx = await browser.newContext({ viewport, colorScheme: 'dark', httpCredentials: { username: 'op', password: 'pw' } });

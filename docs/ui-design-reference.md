@@ -226,7 +226,7 @@ The window is entry minute → exit minute (now, for an open trade). `qty` is th
 
 The response also includes 1m `chart.option` and `chart.index` candles, from 20 minutes before entry to 20 minutes after exit, for the modal's mini chart. **UI (Done):** on `/updated`, clicking any row in a card's "Today's trades" opens the modal. It retries while candles load, and Escape or × closes it. *Planned:* open it from the Trade log page too.
 
-## 7. "The record" (per-strategy, multi-day) — Planned
+## 7. "The record" (per-strategy, multi-day) — Done
 
 Header: index, name, `since 2026-11-03 09:17:00 · 3 trading days`, `4 trades · 0% win · booked … + open …`, PDF, and NET NOW.
 
@@ -274,7 +274,13 @@ Today's trade list for that strategy:
 
 It also has Flip / Push / Labels toggles.
 
-**Data here:** `StateStore.trade_log(start, end)` gives every trade per strategy across days. All §7 numbers can be computed from it plus the §6 autopsy for per-trade peaks.
+**Here (Done):** the `/record` page, from the nav or a card's **Record** button. It reads `GET /api/record?execution_mode=&strategy_id=&start=&end=` ([record.py](../quick_scalp_live/record.py)) and offers a strategy picker (or all strategies), Live/Paper, Today / 7D / 30D / All, and PDF (print).
+
+Differences from the reference:
+- **Session tile:** shows mode and last trading day instead of rule / candle / qty.
+- **How far each trade ran:** uses the recorded option high (`trades.highest_price`, on about a third of trades) for each trade's peak. A trade's low is not stored, so it shows the closed loss instead; each trade's autopsy has its low.
+- **Panel length:** the latest 15 trades show, and older ones fold away.
+- **Capital:** peak deployed is the maximum, over time, of the summed entry premium × qty of overlapping trades.
 
 ## 8. Other desks seen (same components)
 - **Ultimatum Options:** "the same options desk, driven by the Ultimatum Breakout rule". Same cards and session detail. Rule tags: ratchet trail · stop on close, re-entry ref open, give-back off.
@@ -282,9 +288,39 @@ It also has Flip / Push / Labels toggles.
 
 The lesson for this bot: one card, detail page and record design serves every strategy type. Only the rule tags and chart annotations change per rule.
 
+## 10. Options edge (cross-strategy analytics) — Done (on the record page)
+
+Seen 19 Nov 2026. These sections cut every trade with both legs recorded (`3414 trades with both legs recorded`).
+
+### 10.1 Leverage — premium vs index
+- **Headline:** **avg move multiplier** (`164×`, "premium % per index %").
+- **Two bars:** INDEX `+0.014%` and PREMIUM `+3.45%`.
+- **Caption:** "The index moving 0.014% moved the premium 3.45%. That multiplier is what you are buying — and it cuts both ways on the losers."
+- **Definition:**
+  - premium % = mean of (exit − entry) ÷ entry;
+  - index % = mean of the signed index move (exit − entry) ÷ index at entry;
+  - **here:** the multiplier = mean |premium %| ÷ mean |index %|. Signed means nearly cancel out across CE and PE, so the page shows the signed values in the caption instead.
+
+  Both use only trades whose entry and exit index levels were recorded (`entry_index_price`, `exit_index_price`; here since 17 Nov 2026).
+
+### 10.2 By entry premium (6 bands)
+- **Bands:** ₹0–50, 50–100, 100–150, 150–200, 200–300, 300+, bucketed by what was paid for the contract.
+- **Each band card:**
+  - net P&L, with a coloured left border (green or red) and a small bar showing its share of the best band;
+  - TRADES, WIN %, PER TRADE;
+  - a CE/PE count split bar, with CE ₹ and PE ₹ chips;
+  - `capture` (mean premium points ÷ signed index points);
+  - `prem/pt` (mean |premium move| ÷ |index move|, entry → exit).
+- **Footnote:** "A ₹40 option is mostly time value and decays fast; a ₹300 one barely moves in percentage terms. This is the most options-native cut of the record, and no P&L total shows it."
+
+### 10.3 By symbol
+NIFTY and SENSEX cards with the same fields as the premium bands.
+
+**Data here:** `trades.entry_price`, `side`, `profit_loss`, `symbol`, `entry_index_price` and `exit_index_price`. Capture and prem/pt cover only trades with index levels, and each card shows how many trades that is.
+
 ## 9. Build order agreed so far
 1. Nav rail, dark theme, compact cards, chart conditions (**done**, commit `7f03d2c`).
 2. Trade autopsy: endpoint and modal (**done**).
-3. "The record" per strategy (§7).
+3. "The record" per strategy (§7), with the options-edge cuts (§10) (**done**).
 4. Home extras: hero widget, register, medal shelf, banked-today list, insight cards (§3).
 5. Desk filters and cards/table view (§4.2), session-detail header and countdown (§5).

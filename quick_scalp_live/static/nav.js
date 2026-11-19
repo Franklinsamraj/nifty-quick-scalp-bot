@@ -13,7 +13,8 @@
     { title: 'Trading', links: [
       { href: '/updated', label: 'Dashboard', icon: 'M3 13h8V3H3zm0 8h8v-6H3zm10 0h8V11h-8zm0-18v6h8V3z', match: ['/updated'] },
       { href: '/strategy', label: 'Strategies', icon: 'M4 6h16M4 12h10M4 18h6', stroke: true, match: ['/strategy'] },
-      { href: '/trades', label: 'Trade log', icon: 'M4 5h16M4 10h16M4 15h16M4 20h10', stroke: true, match: ['/trades'] }
+      { href: '/trades', label: 'Trade log', icon: 'M4 5h16M4 10h16M4 15h16M4 20h10', stroke: true, match: ['/trades'] },
+      { href: '/record', label: 'Record', icon: 'M4 20V10m6 10V4m6 16v-7m4 7H2', stroke: true, match: ['/record'] }
     ] },
     { title: 'Research', links: [
       { href: '/simulation', label: 'Simulator', icon: 'M5 3v18l15-9z', match: ['/simulation'] }

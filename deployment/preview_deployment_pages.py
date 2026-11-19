@@ -260,6 +260,30 @@ for i, (sid, mode, days) in enumerate((("NIFTY_INDEX_CONSENSUS", "live", 0), ("N
                                        ("EXISTING", "live", 2), ("NIFTY_QS1_EXISTING", "paper", 0))):
     STORE.record_entry(Position(f"LOG{i}", "PUT", "46002", "NIFTY-22500-PE", 22500, 130, 2, 121.0, 140.0, 111.0, 0.05,
                                 NOW - timedelta(days=days, minutes=40), strategy_id=sid), mode)
+# A few days of closed live trades for the record page.
+import sqlite3 as _sqlite3
+_rng = random.Random(11)
+with _sqlite3.connect(STORE.path) as _db:
+    for _n in range(36):
+        _sid = ("NIFTY_INDEX_CONSENSUS", "EXISTING", "SENSEX_ST13_INDEX_CONSENSUS")[_n % 3]
+        _side = "CALL" if _rng.random() < .55 else "PUT"
+        _day = (NOW - timedelta(days=5 - _n // 7)).replace(hour=9, minute=20) + timedelta(minutes=_rng.randint(0, 330))
+        _entry = round(_rng.uniform(35, 340), 2)
+        _exit = round(max(1, _entry + _rng.gauss(4, 18)), 2)
+        _qty = 20 if _sid.startswith("SENSEX") else 65 * _rng.choice((1, 2, 3))
+        _idx = 81900.0 if _sid.startswith("SENSEX") else 25200.0
+        _move = (_exit - _entry) / 0.5 * (1 if _side == "CALL" else -1)
+        _db.execute("""INSERT INTO trades (trade_id,trading_date,execution_mode,side,security_id,symbol,strike,lots,
+            quantity,entry_time,entry_price,target_price,hard_stop_price,tick_size,exit_time,exit_price,exit_reason,
+            profit_loss,status,strategy_id,product_type,remaining_quantity,highest_price,entry_index_price,exit_index_price)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (f"REC{_n}", _day.date().isoformat(), "live", _side, str(90000 + _n),
+             ("SENSEX 19 NOV 81900 " if _sid.startswith("SENSEX") else "NIFTY 23 NOV 25200 ") + _side, _idx, 1, _qty,
+             _day.isoformat(), _entry, 0, 0, 0.05, (_day + timedelta(minutes=_rng.randint(3, 50))).isoformat(), _exit,
+             _rng.choice(("Retrace Exit", "Fixed Target Hit", "Nifty 3m close 25177.45 above Supertrend 25152.95 (21,1)", "Ladder T1 Target")),
+             round((_exit - _entry) * _qty, 2), "CLOSED", _sid, "INTRADAY", 0,
+             round(max(_entry, _exit) + abs(_rng.gauss(6, 5)), 2) if _n % 4 else None,
+             _idx, _idx + _move))
 STORE.event("INFO", "POSITION_EXIT_EDITED", strategy_id="NIFTY_INDEX_CONSENSUS", trade_id="LOG0",
             action="index_consensus_control:modify-position", changes={"target_price": [140.0, 150.0]})
 def autopsy(trade_id):

@@ -1073,6 +1073,7 @@ function renderActions(c,m){
     (m.pos&&m.def.posUrl?'<button class="btn" data-a="editpos" type="button" title="Target, stop, trail, retrace and partial exit for this position">Manage exit</button>':'')+
     (paused?'<button class="btn primary" data-a="start" type="button">Start</button>':'<button class="btn" data-a="pause" type="button" title="Stop new entries; an open position keeps its exits">Pause</button>')+
     '<button class="btn" data-a="chart" type="button">Chart</button>'+
+    '<a class="btn" href="/record?strategy='+encodeURIComponent(id)+'&amp;mode='+encodeURIComponent(m.mode)+'" title="Results across days: equity, drawdown, day by day, exits, premium bands">Record</a>'+
     (m.def.deployment?'<button class="btn" data-a="clone" data-mode="'+other+'" type="button">Run copy in '+other.toUpperCase()+'</button>'+
                       '<a class="btn" href="'+esc(m.def.settingsUrl)+'" title="Saved parameters for the next entry">Settings</a>'
                      :'<a class="btn" href="/">More controls</a>');
