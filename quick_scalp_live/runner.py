@@ -2679,12 +2679,7 @@ class TradingBot:
         return {trade_id: log.get(trade_id, []) for trade_id in open_ids if log.get(trade_id)}
 
     # ------------------------------------------------------------ floating peak
-    def _track_floating_peaks(self, trading_date: date, pnl_by_mode: dict[str, dict[str, Any]]) -> None:
-        """Highest floating (open) P/L reached today per mode, shown on the dashboard.
-
-        Only moments with an open position count. Saved at most every 30 s (and on a new
-        day) so a restart keeps the day's peak; display only, never used by any rule.
-        """
+    def _peak_state(self, trading_date: date) -> dict[str, Any]:
         day = trading_date.isoformat()
         state = self.__dict__.get('_floating_peaks')
         if state is None or state.get('day') != day:
@@ -2693,25 +2688,60 @@ class TradingBot:
                 saved = self.store.load_runtime_settings('global', strategy_id='GLOBAL_FLOATING_PEAK') or {}
             except Exception:
                 saved = {}
-            state = {'day': day, 'peaks': dict(saved.get('peaks') or {}) if saved.get('day') == day else {},
+            same_day = saved.get('day') == day
+            state = {'day': day,
+                     'peaks': dict(saved.get('peaks') or {}) if same_day else {},
+                     'booked': dict(saved.get('booked') or {}) if same_day else {},
+                     'after_charges': saved.get('after_charges') if same_day else None,
                      'saved_at': 0.0, 'dirty': False}
             self._floating_peaks = state
-        peaks = state['peaks']
-        for mode, values in pnl_by_mode.items():
-            if int(values.get('open_count') or 0) > 0:
-                current = float(values.get('open_pnl') or 0.0)
-                if mode not in peaks or current > peaks[mode]:
-                    peaks[mode] = round(current, 2)
-                    state['dirty'] = True
-            values['open_pnl_peak'] = peaks.get(mode)
+        return state
+
+    def _raise_peak(self, state: dict[str, Any], table: dict[str, Any], key: str, value: Any) -> None:
+        try:
+            current = float(value)
+        except (TypeError, ValueError):
+            return
+        if math.isfinite(current) and (table.get(key) is None or current > table[key]):
+            table[key] = round(current, 2)
+            state['dirty'] = True
+
+    def _save_peaks(self, state: dict[str, Any]) -> None:
         mono = time_module.monotonic()
         if state['dirty'] and mono - state['saved_at'] >= 30:
             state['saved_at'], state['dirty'] = mono, False
             try:
-                self.store.save_runtime_settings('global', {'day': day, 'peaks': peaks},
-                                                 strategy_id='GLOBAL_FLOATING_PEAK')
+                self.store.save_runtime_settings(
+                    'global', {key: state[key] for key in ('day', 'peaks', 'booked', 'after_charges')},
+                    strategy_id='GLOBAL_FLOATING_PEAK')
             except Exception as exc:
-                LOG.warning('Floating peak not saved: %s', exc)
+                LOG.warning('Dashboard peaks not saved: %s', exc)
+
+    def _track_floating_peaks(self, trading_date: date, pnl_by_mode: dict[str, dict[str, Any]]) -> None:
+        """Highest floating (open) and booked P/L reached today per mode, for the dashboard.
+
+        Floating counts only moments with an open position. Saved at most every 30 s
+        (and on a new day) so a restart keeps the day's peaks; display only, never
+        used by any rule.
+        """
+        state = self._peak_state(trading_date)
+        for mode, values in pnl_by_mode.items():
+            if int(values.get('open_count') or 0) > 0:
+                self._raise_peak(state, state['peaks'], mode, values.get('open_pnl') or 0.0)
+            self._raise_peak(state, state['booked'], mode, values.get('realized_pnl'))
+            values['open_pnl_peak'] = state['peaks'].get(mode)
+            values['realized_pnl_peak'] = state['booked'].get(mode)
+        self._save_peaks(state)
+
+    def _track_after_charges_peak(self, trading_date: date, account: dict[str, Any]) -> None:
+        """Highest Dhan P/L after estimated charges reached today (display only)."""
+        state = self._peak_state(trading_date)
+        holder = {'value': state['after_charges']}
+        if not account.get('error'):
+            self._raise_peak(state, holder, 'value', account.get('approx_pnl_after_charges'))
+        state['after_charges'] = holder['value']
+        account['approx_pnl_after_charges_peak'] = holder['value']
+        self._save_peaks(state)
 
     # ------------------------------------------------------------ position high / low
     def _track_position_extremes(self, now: datetime) -> None:
@@ -3406,6 +3436,7 @@ class TradingBot:
         account = self._dashboard_dhan_account(
             account, algo_pnl,
             float(manual_status.get("total_pnl") or 0.0))
+        self._track_after_charges_peak(today_date, account)
         bank_nifty = getattr(self, "bank_nifty", None)
         nifty_spot = getattr(self, "spot", None)
         sensex_worker = getattr(self, "sensex_existing_worker", None)

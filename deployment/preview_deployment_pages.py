@@ -212,9 +212,9 @@ def status():
                            "NICL-6": dict(low=119.2, high=136.0, seeded=True)},
         dhan_account=dict(available=36969.6, utilized=12878.0, withdrawable=34963.34, sod_limit=47842.64,
                           collateral=0, overall_pnl=2642.25, broker_reported_pnl=2642.25, estimated_charges=637.1,
-                          approx_pnl_after_charges=2005.15, charges_source="ESTIMATED_DHAN_TRADE_BOOK",
+                          approx_pnl_after_charges=2005.15, approx_pnl_after_charges_peak=3120.4, charges_source="ESTIMATED_DHAN_TRADE_BOOK",
                           charges_captured_at=NOW.isoformat(), error=None),
-        pnl_by_mode={"live": dict(realized_pnl=12280.0, open_pnl=4063.0, total_pnl=16343.0, open_count=2, open_pnl_peak=5210.5),
+        pnl_by_mode={"live": dict(realized_pnl=12280.0, open_pnl=4063.0, total_pnl=16343.0, open_count=2, open_pnl_peak=5210.5, realized_pnl_peak=13050.0),
                      "paper": dict(realized_pnl=1896.0, open_pnl=-390.0, total_pnl=1506.0)})
 
 

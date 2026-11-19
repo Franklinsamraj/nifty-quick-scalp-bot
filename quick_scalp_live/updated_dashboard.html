@@ -65,8 +65,7 @@ main{padding-bottom:32px}
 .pnl{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:baseline;padding:2px 14px 8px}
 .pnl .main{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums}
 .pnl .meta{color:var(--muted);font-size:12px;display:flex;gap:12px;flex-wrap:wrap}
-.card.inpos .pnl .main{font-size:16px}
-.card.inpos .pnl .main::before{content:'Today ';font-size:12px;font-weight:600;color:var(--muted)}
+.card.inpos .pnl .main::before{content:'This trade ';font-size:12px;font-weight:600;color:var(--muted)}
 .seg{display:inline-flex;border:1px solid var(--border);border-radius:9px;overflow:hidden}
 .seg button{border:0;background:transparent;color:var(--muted);padding:4px 10px;font:inherit;font-size:12px;cursor:pointer}
 .seg button.on{background:var(--soft);color:var(--text);font-weight:600}
@@ -420,7 +419,8 @@ function renderFunds(status,models){
   var tile=function(k,v,c,note,title){return '<div class="stat"'+(title?' title="'+esc(title)+'"':'')+'><div class="k">'+k+'</div><div class="v '+(c||'')+'">'+v+'</div>'+(note||'')+'</div>'};
   host.innerHTML=
     tile('P&amp;L after charges',after===null?'Pending':esc(sgn(after)),cls(after),
-         '<div class="note">Dhan '+esc(sgn(dhan))+' − '+(charges===null?'charges pending':esc(money(charges,2)))+'</div>'+err,
+         '<div class="note">Dhan '+esc(sgn(dhan))+' − '+(charges===null?'charges pending':esc(money(charges,2)))+'</div>'+err+
+         (num(a.approx_pnl_after_charges_peak)!==null?'<div class="note" title="Highest P&amp;L after charges reached today">peak <b class="'+cls(num(a.approx_pnl_after_charges_peak))+'">'+esc(sgn(num(a.approx_pnl_after_charges_peak)))+'</b></div>':''),
          'Dhan P&L minus today\'s estimated charges')+
     tile('Charges',charges===null?'Pending':esc(money(charges,2)),'',
          '<div class="note">'+esc(CHARGE_SOURCES[a.charges_source]||a.charges_source||'')+(when?' · '+esc(when):'')+'</div>',
@@ -445,8 +445,8 @@ function renderSummary(models,status){
   var led=(status.pnl_by_mode||{})[view];
   if(led&&num(led.total_pnl)!==null){net=num(led.total_pnl);booked=num(led.realized_pnl)||0;floating=num(led.open_pnl)||0}
   var running=models.filter(function(m){return m.group==='pos'||m.group==='wait'}).length;
-  var peak=led?num(led.open_pnl_peak):null;
-  var items=[['big','Today · '+view.toUpperCase(),sgn(net),cls(net)],['','Booked',sgn(booked),cls(booked)],
+  var peak=led?num(led.open_pnl_peak):null,bookedPeak=led?num(led.realized_pnl_peak):null;
+  var items=[['big','Today · '+view.toUpperCase(),sgn(net),cls(net)],['','Booked',sgn(booked),cls(booked),bookedPeak!==null?'<span class="corner '+cls(bookedPeak)+'" title="Highest booked P&amp;L reached today in '+view.toUpperCase()+'">peak '+esc(sgn(bookedPeak))+'</span>':''],
     ['','Floating',sgn(floating),cls(floating),peak!==null?'<span class="corner '+cls(peak)+'" title="Highest floating P&amp;L reached today in '+view.toUpperCase()+'">peak '+esc(sgn(peak))+'</span>':''],
     ['','Open positions',String(open)+(open?' · '+lots+' lots':''),''],['','Running',running+' / '+models.length,'']];
   $('summary').innerHTML=items.map(function(i){return '<div class="stat '+i[0]+'"><div class="k">'+esc(i[1])+'</div><div class="v '+i[3]+'">'+esc(i[2])+'</div>'+(i[4]||'')+'</div>'}).join('');
@@ -492,8 +492,11 @@ function updateCard(m){
   f(c,'sub').textContent=d.kind+' · '+d.indexName+(d.deployment?' · '+d.key:'');
   var mode=f(c,'mode');mode.textContent=m.mode.toUpperCase();mode.className='pill '+(m.mode==='live'?'live':'paper');
   var st=f(c,'state');st.className='pill '+m.state[1];st.lastChild.textContent=m.state[0];st.title=m.s.message||m.s.phase||'';
-  var net=f(c,'net');net.textContent=sgn(m.net);net.className='main '+cls(m.net);
-  setHtml(f(c,'meta'),'<span>Booked <b class="'+cls(m.booked)+'">'+esc(sgn(m.booked))+'</b></span>'+(inpos?'':'<span>Floating <b class="'+cls(m.floating)+'">'+esc(sgn(m.floating))+'</b></span>')+'<span>'+m.closedCount+' closed · '+m.wins+'W/'+m.losses+'L</span>');
+  // In a trade the headline is the current entry's P&L; the strategy's day total drops into the note.
+  var head=inpos?m.floating:m.net,net=f(c,'net');
+  net.textContent=sgn(head);net.className='main '+cls(head);
+  net.title=inpos?'Current entry P&L (open position, before charges)':'Strategy P&L today (booked + floating)';
+  setHtml(f(c,'meta'),(inpos?'<span>Day <b class="'+cls(m.net)+'">'+esc(sgn(m.net))+'</b></span>':'')+'<span>Booked <b class="'+cls(m.booked)+'">'+esc(sgn(m.booked))+'</b></span>'+(inpos?'':'<span>Floating <b class="'+cls(m.floating)+'">'+esc(sgn(m.floating))+'</b></span>')+'<span>'+m.closedCount+' closed · '+m.wins+'W/'+m.losses+'L</span>');
   renderMonitor(c,m);renderConditions(c,m);renderPosition(c,m);renderPosEdit(c,m);renderPlan(c,m);renderActions(c,m);renderTrades(c,m);
 }
 

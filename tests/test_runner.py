@@ -166,6 +166,46 @@ def test_floating_peak_is_kept_per_mode_and_survives_a_restart(tmp_path, monkeyp
     assert next_day['live']['open_pnl_peak'] == 150.0
 
 
+def test_booked_and_after_charges_peaks_are_kept_and_survive_a_restart(tmp_path, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr('quick_scalp_live.runner.time_module.monotonic', lambda: clock[0])
+    store = StateStore(tmp_path / 'state.sqlite3')
+    day = date(2026, 11, 19)
+
+    def bot():
+        b = object.__new__(TradingBot)
+        b.store = store
+        return b
+
+    first = bot()
+    for booked, after in ((-1098.0, 900.0), (2400.0, 2100.0), (293.0, 1398.0)):
+        values = {'live': {'realized_pnl': booked, 'open_count': 0}}
+        account = {'approx_pnl_after_charges': after, 'error': None}
+        first._track_floating_peaks(day, values)
+        first._track_after_charges_peak(day, account)
+    assert values['live']['realized_pnl_peak'] == 2400.0
+    assert account['approx_pnl_after_charges_peak'] == 2100.0
+    errored = {'approx_pnl_after_charges': 9999.0, 'error': 'Dhan funds unavailable'}
+    first._track_after_charges_peak(day, errored)
+    assert errored['approx_pnl_after_charges_peak'] == 2100.0     # a failed snapshot never sets a peak
+    pending = {'approx_pnl_after_charges': None, 'error': None}
+    first._track_after_charges_peak(day, pending)
+    assert pending['approx_pnl_after_charges_peak'] == 2100.0
+
+    clock[0] += 31
+    first._track_floating_peaks(day, {'live': {'realized_pnl': 293.0, 'open_count': 0}})   # saved
+    restarted = bot()
+    values = {'live': {'realized_pnl': 0.0, 'open_count': 0}}
+    account = {'approx_pnl_after_charges': 10.0, 'error': None}
+    restarted._track_floating_peaks(day, values)
+    restarted._track_after_charges_peak(day, account)
+    assert values['live']['realized_pnl_peak'] == 2400.0
+    assert account['approx_pnl_after_charges_peak'] == 2100.0
+    tomorrow = {'live': {'realized_pnl': -50.0, 'open_count': 0}}
+    restarted._track_floating_peaks(date(2026, 11, 20), tomorrow)
+    assert tomorrow['live']['realized_pnl_peak'] == -50.0
+
+
 def test_open_position_low_and_high_are_seeded_from_history_and_dropped_when_closed():
     from datetime import timedelta
     from quick_scalp_live.models import Candle, Instrument, Position
