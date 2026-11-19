@@ -84,6 +84,35 @@ def test_quick_scalp_still_refuses_a_buy_the_balance_cannot_cover():
     assert rest.posts == []
 
 
+@pytest.mark.parametrize('strategy_id', ['NIFTY_INDEX_CONSENSUS', 'NIFTY_N211_INDEX_CONSENSUS',
+                                         'SENSEX_ST13_INDEX_CONSENSUS'])
+def test_n2_and_sensex_st_entries_do_not_wait_for_the_margin_calculator(strategy_id):
+    rest = FakeRest()
+    broker = DhanLiveBroker(rest)
+    broker.execution_budget = budget = FailingMarginBudget()
+    instrument = Instrument('123', 'NSE_FNO', 'OPTIDX', 'CALL',
+                            23950, 'CALL', datetime.now(IST).date(), 65, 0.05)
+    position = broker.enter(instrument, EntrySignal('CALL', datetime.now(IST), 118.5, 115), lots=2,
+                            correlation_id='N2-FAST', strategy_id=strategy_id,
+                            stop_price=0.0, with_protective_stop=False)
+    assert position.quantity == 130 and budget.estimates == 0
+    assert [p['transactionType'] for p in rest.posts] == ['BUY']
+
+
+def test_n2_still_refuses_a_buy_the_balance_cannot_cover():
+    rest = FakeRest()
+    rest.fund_limits = lambda: {'availabelBalance': 1000}
+    broker = DhanLiveBroker(rest)
+    broker.execution_budget = FailingMarginBudget()
+    instrument = Instrument('123', 'NSE_FNO', 'OPTIDX', 'CALL',
+                            23950, 'CALL', datetime.now(IST).date(), 65, 0.05)
+    with pytest.raises(RuntimeError, match='Insufficient funds'):
+        broker.enter(instrument, EntrySignal('CALL', datetime.now(IST), 118.5, 115), lots=1,
+                     correlation_id='N2-POOR', strategy_id='NIFTY_N211_INDEX_CONSENSUS',
+                     stop_price=0.0, with_protective_stop=False)
+    assert rest.posts == []
+
+
 def test_other_strategies_keep_the_margin_check():
     rest = FakeRest()
     broker = DhanLiveBroker(rest)
@@ -92,7 +121,7 @@ def test_other_strategies_keep_the_margin_check():
                             23950, 'CALL', datetime.now(IST).date(), 65, 0.05)
     with pytest.raises(PositionSyncPending, match='margin'):
         broker.enter(instrument, EntrySignal('CALL', datetime.now(IST), 118.5, 115), lots=1,
-                     correlation_id='N2-ENTRY', strategy_id='NIFTY_INDEX_CONSENSUS',
+                     correlation_id='MA-ENTRY', strategy_id='NIFTY_MA_CROSSOVER',
                      stop_price=110.0)
     assert budget.estimates == 1 and rest.posts == []
 

@@ -110,6 +110,14 @@ per order plus a 1% premium buffer; insufficient budget blocks the entry rather
 than forcing one lot. Live orders still pass the broker's existing balance and
 ownership checks. Missing/stale funds or prices block percentage sizing.
 
+N2 and Sensex ST (all `*_INDEX_CONSENSUS` ids, deployments included) do not use
+Dhan's `/margincalculator`, the same as Quick Scalp. A live BUY is sent when
+premium × quantity is within the available balance. Entries are evaluated at
++3 s after the minute and retried once at +6 s. A cold margin estimate used to
+refuse the +3 s attempt, so orders went at +6 s, and when the estimate was still
+pending, not at all that minute (45 refusals on 18 Nov 2026). Dhan's RMS still
+rejects an order the account cannot fund.
+
 After a partial exit, percentage mode restores at most the original filled lot
 count. Each add is capped by the selected percentage of funds currently
 available. A full-close reentry sizes a new position from current funds. Fixed

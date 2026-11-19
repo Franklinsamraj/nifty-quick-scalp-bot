@@ -274,3 +274,15 @@ def test_partial_lots_are_clamped_to_actual_funds_sized_fill(tmp_path, monkeypat
     worker.enter('CALL', NOW, 100)
     assert worker.position.lots == 1
     assert worker.position.exit_plan['partial_exit_lots'] == 0
+
+
+def test_n2_funds_sizing_never_asks_the_broker_margin_calculator(tmp_path, monkeypatch):
+    worker = make_worker(NiftyStWorker, tmp_path, monkeypatch)
+    worker.update_trade_controls({'funds_percent': 100})
+    def no_margin(*args, **kwargs):
+        raise AssertionError('N2 must not use the margin calculator')
+    worker.broker.affordable_lots = no_margin
+    worker.broker.prewarm_entry_budget = no_margin
+    monkeypatch.setattr(worker, '_available_entry_funds', lambda: 26000.0)
+    # 26000 - Rs 50 reserve, at premium 100 x lot (incl. 1% buffer) => whole lots only
+    assert worker.entry_lots_for_order('CALL', 100.0) == funds_lots(26000.0, 100, 100.0, worker.call.lot_size)

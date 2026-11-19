@@ -496,13 +496,10 @@ class NiftyStWorker(IndexConsensusWorker):
         percent = self.trade_controls()['funds_percent']
         if not percent:
             return super().entry_lots_for_order(side, price)
+        # Balance and premium only (1% + Rs 50 buffer in funds_lots); N2 does not
+        # consult the broker margin calculator (see broker.skips_margin_calculator).
         instrument = self.call if side == 'CALL' else self.put
-        available = self._available_entry_funds()
-        lots = funds_lots(available, percent, price, instrument.lot_size)
-        if hasattr(self.broker, 'affordable_lots'):
-            return self.broker.affordable_lots(instrument, lots, price, self.product_type,
-                                                available * percent / 100)
-        return lots
+        return funds_lots(self._available_entry_funds(), percent, price, instrument.lot_size)
 
     def start_exit_plan(self, pos):
         super().start_exit_plan(pos)

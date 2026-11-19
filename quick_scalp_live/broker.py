@@ -65,6 +65,19 @@ def is_quick_scalp(strategy_id: str) -> bool:
     return strategy_id == "EXISTING" or strategy_id.endswith("_EXISTING")
 
 
+def skips_margin_calculator(strategy_id: str) -> bool:
+    """Entries that check premium against balance only, without /margincalculator.
+
+    Quick Scalp (17 Nov 2026: ~3.5 min of 400s delayed its 09:16 entry) and N2 /
+    Sensex ST (*_INDEX_CONSENSUS). N2 evaluates at +3 s after the minute and retries
+    once at +6 s; a cold estimate refused the +3 s attempt, so orders went at +6 s
+    and, when the estimate was still pending, not at all that minute (45 refusals
+    on 18 Nov 2026). A long option BUY needs only its premium plus charges.
+    """
+    strategy_id = str(strategy_id or "")
+    return is_quick_scalp(strategy_id) or strategy_id.endswith("_INDEX_CONSENSUS")
+
+
 def round_to_tick(value: float, tick_size: float, direction: str = "nearest") -> float:
     import math
     scaled = value / tick_size
@@ -723,11 +736,10 @@ class DhanLiveBroker:
             order_type='LIMIT' if limit is not None else 'MARKET',
             price=limit if limit is not None else 0,
             product_type=product_type)
-        # Quick Scalp is a 09:16 speed entry and the account holder manages its funds:
-        # it skips the broker /margincalculator estimate and reservation, which can
-        # fail or lag at the open (17 Nov 2026: ~3.5 min of 400s delayed the entry).
+        # Quick Scalp and N2 / Sensex ST skip the broker /margincalculator estimate
+        # and reservation, which can fail or lag (see skips_margin_calculator).
         # The premium-vs-balance check above still applies.
-        if not is_quick_scalp(strategy_id):
+        if not skips_margin_calculator(strategy_id):
             self._reserve_entry_budget(instrument, quantity, signal.trigger_price, product_type, correlation_id)
         try:
             submit_started = time_module.perf_counter_ns()

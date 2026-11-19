@@ -32,8 +32,9 @@ credentials. It does not create a separate public administration service.
 
 Initial entries retain the four-condition gate. The replenishment policy is the
 separate two-condition policy explicitly selected by the operator. Existing
-percentage sizing and whole-lot limits remain; broker margin estimates can
-reduce affordable size or defer an order.
+percentage sizing and whole-lot limits remain. N2 / Sensex ST and Quick Scalp
+size and check entries from premium against balance only; other strategies'
+broker margin estimates can reduce affordable size or defer an order.
 
 ## Buttons
 
