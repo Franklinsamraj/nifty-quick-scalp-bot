@@ -41,7 +41,7 @@ const until = async (page, fn, arg, timeout = 10000) => {
       await page.evaluate(() => localStorage.removeItem('qs-nav-pins'));
       await page.keyboard.press('Control+k');
       await page.waitForSelector('#app-atlas:not([hidden]) .at-row');
-      assert.equal(await page.locator('#app-atlas .at-row').count(), 11, 'every page listed');
+      assert.equal(await page.locator('#app-atlas .at-row').count(), 12, 'every page listed');
       await page.fill('#app-atlas-q', 'drawdown');
       assert.deepEqual(await page.$$eval('#app-atlas .at-row .tx b', els => els.map(e => e.childNodes[0].textContent)), ['Record'], 'searches descriptions');
       await page.click('#app-atlas .star[data-pin="/record"]');
@@ -261,6 +261,40 @@ const until = async (page, fn, arg, timeout = 10000) => {
       assert(await page.locator('.dbars > div').count() >= 5, 'the days chart');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `overview ${label}: horizontal scroll`);
       await page.screenshot({ path: path.join(OUT, `overview-${label}.png`), fullPage: true });
+      await ctx.close();
+    }
+
+    // ---------------- The setups ----------------
+    for (const [label, viewport] of [['desktop', { width: 1366, height: 900 }], ['mobile', { width: 390, height: 844 }]]) {
+      const ctx = await browser.newContext({ viewport, colorScheme: 'dark', httpCredentials: { username: 'op', password: 'pw' } });
+      await ctx.addInitScript(() => { try { localStorage.removeItem('setups-ui') } catch (e) {} });
+      const page = await ctx.newPage();
+      page.on('pageerror', e => problems.push(`setups ${label} pageerror: ${e.message}`));
+      await page.goto(`${BASE}/setups?view=cards&days=all&mode=all`);
+      await page.waitForSelector('.card');
+      const cards = await page.$$eval('.card .nm', els => els.map(e => e.childNodes[0].textContent));
+      assert(cards.length >= 2 && !cards.includes('NIFTY_VWMA'), 'running setups only: ' + cards.join(' | '));
+      assert.equal(await page.locator('.card').first().locator('.vchip.KEEP').count(), 1, 'a KEEP setup ranks first by verdict');
+      assert.equal(await page.locator('.card .tiles .tile').count(), 4 * cards.length, 'four tiles per card');
+      assert(await page.locator('.card svg.spark path').count() >= 2, 'sparklines');
+      await page.click('#view button[data-v="archive"]');
+      await page.waitForFunction(() => /NIFTY_VWMA/.test(document.getElementById('out').textContent));
+      assert.equal(await page.locator('.card .vchip.DROP').count(), 1, 'the archived loser is DROP');
+      await page.click('#view button[data-v="table"]');
+      await page.waitForSelector('table tbody tr');
+      const all = await page.locator('tbody tr').count();
+      await page.check('#onlyKeep');
+      assert(await page.locator('tbody tr').count() < all, 'only KEEP filters the table');
+      await page.uncheck('#onlyKeep');
+      await page.fill('#q', 'vwma');
+      assert.equal(await page.locator('tbody tr').count(), 1, 'search by name');
+      await page.fill('#q', '');
+      await page.click('#view button[data-v="form"]');
+      await page.waitForSelector('.fr');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `setups ${label}: horizontal scroll`);
+      await page.click('#view button[data-v="cards"]');
+      await page.waitForSelector('.card');
+      await page.screenshot({ path: path.join(OUT, `setups-${label}.png`), fullPage: true });
       await ctx.close();
     }
 

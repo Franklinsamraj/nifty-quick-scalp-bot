@@ -309,6 +309,21 @@ with _sqlite3.connect(STORE.path) as _db:
         _at = (NOW - timedelta(days=_n)).replace(hour=9, minute=16, second=34)
         _db.execute("INSERT INTO events (timestamp,level,event,payload_json,strategy_id) VALUES (?,?,?,?,?)",
                     (_at.isoformat(), "INFO", "ENTRY_BLOCKED_POLICY", json.dumps({"side": "CALL", "reason": "ENTRY_SAFETY_SNAPSHOT_STALE"}), "EXISTING"))
+# More legs for the setups page: an archived worker with a long losing run, and enough
+# recent N2 legs for a verdict.
+with _sqlite3.connect(STORE.path) as _db:
+    for _n in range(38):
+        _old = _n < 24
+        _sid = "NIFTY_VWMA" if _old else "NIFTY_INDEX_CONSENSUS"
+        _day = (NOW - timedelta(days=(60 - _n // 4) if _old else (_n - 24) // 3)).replace(hour=9 + _n % 5, minute=20 + _n % 30)
+        _entry = 100.0 + _n
+        _exit = _entry + ((-4 if _n % 3 else 3) if _old else (9 if _n % 4 else -5))
+        _db.execute("""INSERT INTO trades (trade_id,trading_date,execution_mode,side,security_id,symbol,strike,lots,
+            quantity,entry_time,entry_price,target_price,hard_stop_price,tick_size,exit_time,exit_price,exit_reason,
+            profit_loss,status,strategy_id,product_type,remaining_quantity) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (f"SET{_n}", _day.date().isoformat(), "live", "CALL", "47000", "NIFTY 23 NOV 25200 CALL", 25200, 1, 65,
+             _day.isoformat(), _entry, 0, 0, 0.05, (_day + timedelta(minutes=12)).isoformat(), _exit, "Target",
+             round((_exit - _entry) * 65, 2), "CLOSED", _sid, "INTRADAY", 0))
 STORE.event("INFO", "POSITION_EXIT_EDITED", strategy_id="NIFTY_INDEX_CONSENSUS", trade_id="LOG0",
             action="index_consensus_control:modify-position", changes={"target_price": [140.0, 150.0]})
 def autopsy(trade_id):

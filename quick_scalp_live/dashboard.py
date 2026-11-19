@@ -264,6 +264,52 @@ class DashboardServer:
             except ValueError as exc:
                 return JSONResponse({"ok": False, "error": str(exc)}, status_code=422)
 
+        @self.app.get('/setups', response_class=HTMLResponse, dependencies=[auth])
+        def setups_page():
+            return page('setups.html')
+
+        @self.app.get('/api/setups', dependencies=[auth])
+        def setups(execution_mode: str = 'all', days: str = 'all', index: str = 'all') -> JSONResponse:
+            """The setups: every strategy id ranked on its closed legs, in option points."""
+            from datetime import timedelta
+            from .setups import compute
+            if self.store is None:
+                return JSONResponse({"ok": False, "error": "Trade store unavailable"}, status_code=503)
+            mode = str(execution_mode or 'all').lower()
+            idx = str(index or 'all').upper()
+            if mode not in {'all', 'live', 'paper'}:
+                return JSONResponse({"ok": False, "error": "Mode must be all, live or paper"}, status_code=422)
+            if idx not in {'ALL', 'NIFTY', 'SENSEX'}:
+                return JSONResponse({"ok": False, "error": "Index must be all, NIFTY or SENSEX"}, status_code=422)
+            if days != 'all' and not (str(days).isdigit() and 1 <= int(days) <= 3660):
+                return JSONResponse({"ok": False, "error": "days must be a number of days or all"}, status_code=422)
+            try:
+                status = self.status_provider() or {}
+            except Exception:  # the page still ranks from the store alone
+                status = {}
+            meta: dict[str, dict] = {}
+            for value in status.values():
+                if isinstance(value, dict) and value.get('strategy_id'):
+                    meta[str(value['strategy_id'])] = {
+                        'name': value.get('strategy_name'), 'controls': value.get('trade_controls') or {},
+                        'mode': value.get('mode'), 'running': False, 'retired': value.get('enabled') is False}
+            for row in status.get('deployments') or []:
+                if not isinstance(row, dict) or not row.get('strategy_id'):
+                    continue
+                dep = row.get('deployment') or {}
+                meta[str(row['strategy_id'])] = {
+                    'name': dep.get('name'), 'kind': dep.get('label'), 'deployment': True,
+                    'controls': row.get('trade_controls') or {}, 'mode': row.get('mode') or dep.get('mode'),
+                    'retired': bool(row.get('retired')), 'running': not row.get('retired')}
+            today = datetime.now(IST).date()
+            start = None if days == 'all' else (today - timedelta(days=int(days) - 1)).isoformat()
+            rows = self.store.trade_log(start=start, end=today.isoformat(),
+                                        execution_mode=None if mode == 'all' else mode, limit=5000)
+            result = compute(rows, meta, index=None if idx == 'ALL' else idx)
+            result.update(filters={"execution_mode": mode, "days": days, "index": idx, "start": start,
+                                   "end": today.isoformat()}, truncated=len(rows) >= 5000)
+            return JSONResponse(result)
+
         @self.app.get('/rulebook', response_class=HTMLResponse, dependencies=[auth])
         def rulebook_page():
             return page('rulebook.html')

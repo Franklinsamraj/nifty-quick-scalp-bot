@@ -327,7 +327,7 @@ NIFTY and SENSEX cards with the same fields as the premium bands.
 
 **Data here:** `trades.entry_price`, `side`, `profit_loss`, `symbol`, `entry_index_price` and `exit_index_price`. Capture and prem/pt cover only trades with index levels, and each card shows how many trades that is.
 
-## 11. The setups — "every setup, judged in points" — Planned
+## 11. The setups — "every setup, judged in points" — Done (`/setups`)
 
 Seen 19 Nov 2026. A ranking of every strategy configuration ("setup") by results.
 
@@ -350,7 +350,33 @@ Seen 19 Nov 2026. A ranking of every strategy configuration ("setup") by results
      - DIP: max drawdown in points.
   8. **Footer:** `146 legs · 13 sessions · Fri, 25 Sept → Fri, 06 Nov`, form chips (`↗ improving lately`), and a per-book note (`paper +31.6 /leg · 146`).
 - **Verdict (inferred):** KEEP needs enough legs, a positive points-per-leg and a profit factor above 1. Under 20 legs there is no verdict (the Rulebook page uses the same threshold). Recent form compares the latest legs with earlier ones.
-- **Here:** a setup is a strategy id (built-in or deployment) plus its saved controls. Data comes from `trade_log` grouped by `strategy_id`. Points per leg = mean(exit − entry). DIP = max drawdown of cumulative points.
+**Here (Done):** `/setups`, served by `GET /api/setups` from [setups.py](../quick_scalp_live/setups.py). It is read-only.
+- **What a setup is:** one strategy id (a built-in or a deployment) and its closed legs from `trade_log`. The settings line is built from its current saved controls, using the same tags as the dashboard cards.
+  - The bot keeps no history of parameter changes, so variants are not split.
+- **Measures:**
+  - points per leg = mean(exit − entry), in option points, so lot size doesn't change it;
+  - total points;
+  - P&L and profit factor, in ₹;
+  - win %;
+  - DIP = the max drawdown of cumulative points.
+- **Verdict:** under 20 legs there is none, and the card shows `12 / 20 legs`.
+  - KEEP: points per leg > 0 and PF > 1.
+  - DROP: both below.
+  - WATCH: in between.
+- **Form:** the latest quarter of legs (at least 10) against the legs before. It reads improving or fading when the difference passes max(1 pt, 25% of the overall points per leg); otherwise steady. The last 10 legs are shown as W/L dots.
+- **Views:**
+  - Cards: running setups, meaning a non-retired deployment, or a known strategy traded in the last 14 days;
+  - Archive cards: everything else, including retired deployments and the unused workers;
+  - Table: sortable by its headers;
+  - Form: earlier against recent points per leg.
+- **Rank by:** verdict, points/leg, total points, P&L, PF, win %, legs, recent form, form rating.
+- **Other controls:** search by name, id, desk or setting; the toggles "hide setups with no legs" and "only KEEP"; filters for When, Index and Book.
+- **First run on production** (all books, all time):
+  - Sensex Quick Scalp is KEEP: +12.0 pts/leg, PF 2.16, 78% win, 69 legs.
+  - N2 is KEEP at +0.28 pts/leg and PF 1.40 (+₹62.8k): its winners carried bigger size.
+  - Nifty Quick Scalp is WATCH: +0.25 pts/leg, PF 0.96.
+  - The retired Nifty VWMA, MA and Supertrend workers are DROP.
+  - Most of this week's N2 and Sensex ST deployments are still under 20 legs.
 
 ## 12. Career overview — Done (`/overview`)
 
