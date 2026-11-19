@@ -22,6 +22,7 @@
       { href: '/record', label: 'Record', desc: 'Results across days: equity, drawdown, day by day, exits and premium bands', isNew: true, icon: 'M4 20V10m6 10V4m6 16v-7m4 7H2', stroke: true, match: ['/record'] }
     ] },
     { title: 'Research', color: '#a78bfa', blurb: 'Replay, test and learn', links: [
+      { href: '/clock', label: 'The clock', desc: 'When the money is made: P&L by half-hour, weekday and the stop-entering curve', isNew: true, icon: 'M12 3a9 9 0 100 18 9 9 0 000-18zm0 3v6h5', stroke: true, match: ['/clock'] },
       { href: '/funnel', label: 'Signal funnel', desc: 'What became of every entry signal: blocked, refused, unfilled, green or red', isNew: true, icon: 'M3 4h18l-7 8v6l-4 2v-8z', stroke: true, match: ['/funnel'] },
       { href: '/simulation', label: 'Simulator', desc: 'Replay a session with a strategy, no broker involved', icon: 'M5 3v18l15-9z', match: ['/simulation'] }
     ] },

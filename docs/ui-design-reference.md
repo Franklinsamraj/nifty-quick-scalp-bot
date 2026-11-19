@@ -386,7 +386,7 @@ A "THE DAYS · LAST 30" bar chart follows.
 
 **Here:** the `/overview` page uses `GET /api/record` with its `periods` block (today, this week vs last, this month vs last, current streak, worst trade, last 30 days, career high and low dates). Costs use a flat per-order estimate of brokerage and taxes, labelled as an estimate. The dashboard's tile shows the Dhan trade-book estimate for today only.
 
-## 13. The Clock — "when the money is made" — Planned
+## 13. The Clock — "when the money is made" — Done (`/clock`)
 
 - **Filters:** WHEN (30 days, 90 days, 180 days, 1 year, All time); INDEX (NIFTY + SENSEX, NIFTY, SENSEX, Everything); BOOK (All, Paper, Live); a count (`3448 legs · 57 trading days`); TIME BY (Entry time / Exit time); DESK (All desks / each desk).
 - **Radial dial:** half-hour slots from 09:15 to 15:30 arranged around a clock face. Each slot's colour and length show its P&L (green or red). The centre shows the hovered slot: `09:45–10:15 · +₹2,06,526 · 260 legs · 39% green`.
@@ -397,7 +397,26 @@ A "THE DAYS · LAST 30" bar chart follows.
   - "553 legs were held overnight: +₹13,72,779."
   - "32 legs entered outside 09:15–15:30 (+₹1,22,217) are not on the dial."
 - **"If you stopped entering at…":** a curve of what you'd have ended on with no new trades from each time. Legs already open are kept as they closed.
-- **Here:** the record page has P&L by entry hour. The dial, half-hour slots and the stop-entering curve can all be computed from `trade_log`.
+**Here (Done):** `/clock`, served by `GET /api/clock` from [clock.py](../quick_scalp_live/clock.py). It is read-only and covers closed trades from `trade_log`.
+- **Filters:** WHEN (30D, 90D, 180D, 1Y, All); INDEX (Both, Nifty, Sensex), taken from the symbol; BOOK (All, Live, Paper); TIME BY (Entry, Exit); DESK.
+  - The default is Live, 90D, by entry.
+  - A count line shows legs, trading days, and how many open legs are not counted.
+- **Dial:** 13 slots from 09:15 to 15:30; the last, 15:15–15:30, is 15 minutes.
+  - Each wedge's length shows the slot's P&L, coloured green or red.
+  - Hovering or focusing a wedge shows its range, net, legs and % green in the centre. By default the centre shows the best slot.
+- **Insight lines:**
+  - the best and worst slot, including how many days that slot was green;
+  - before and after the median entry time, rounded to the quarter hour;
+  - the best "stop entering" time, against what was actually made;
+  - overnight legs;
+  - legs outside the session.
+- **"If you stopped entering at…":** a curve in 15-minute steps, where each point is the net of the legs entered before that time, as they closed. A dashed line marks what was made.
+- **Extras:**
+  - a weekday × half-hour heatmap of net and legs;
+  - the slot list, with green days per slot.
+- **First run on production** (live, all time, 1,740 legs over 45 days):
+  - 09:15–09:45 entries made +₹42,924, and 14:45–15:15 entries lost ₹20,999.
+  - Stopping new entries at 14:15 would have ended at +₹96,593, against the +₹61,627 actually made.
 
 ## 14. Rulebook Lab — "what if you had followed a rule?" — Planned
 

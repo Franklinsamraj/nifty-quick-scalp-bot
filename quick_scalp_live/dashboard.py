@@ -264,6 +264,36 @@ class DashboardServer:
             except ValueError as exc:
                 return JSONResponse({"ok": False, "error": str(exc)}, status_code=422)
 
+        @self.app.get('/clock', response_class=HTMLResponse, dependencies=[auth])
+        def clock_page():
+            return page('clock.html')
+
+        @self.app.get('/api/clock', dependencies=[auth])
+        def clock(execution_mode: str = 'all', days: str = '90', index: str = 'all', by: str = 'entry',
+                  strategy_id: str | None = None) -> JSONResponse:
+            """The Clock: P&L by half-hour of the session (entry or exit time)."""
+            from datetime import timedelta
+            from .clock import compute
+            if self.store is None:
+                return JSONResponse({"ok": False, "error": "Trade store unavailable"}, status_code=503)
+            mode = str(execution_mode or 'all').lower()
+            if mode not in {'all', 'live', 'paper'}:
+                return JSONResponse({"ok": False, "error": "Mode must be all, live or paper"}, status_code=422)
+            idx = str(index or 'all').upper()
+            if idx not in {'ALL', 'NIFTY', 'SENSEX'}:
+                return JSONResponse({"ok": False, "error": "Index must be all, NIFTY or SENSEX"}, status_code=422)
+            if days != 'all' and not (str(days).isdigit() and 1 <= int(days) <= 3660):
+                return JSONResponse({"ok": False, "error": "days must be a number of days or all"}, status_code=422)
+            today = datetime.now(IST).date()
+            start = None if days == 'all' else (today - timedelta(days=int(days) - 1)).isoformat()
+            rows = self.store.trade_log(start=start, end=today.isoformat(),
+                                        execution_mode=None if mode == 'all' else mode, limit=5000)
+            result = compute(rows, by=by, index=None if idx == 'ALL' else idx, strategy_id=strategy_id or None)
+            result.update(filters={"execution_mode": mode, "days": days, "index": idx, "by": result["by"],
+                                   "strategy_id": strategy_id, "start": start, "end": today.isoformat()},
+                          truncated=len(rows) >= 5000)
+            return JSONResponse(result)
+
         @self.app.get('/funnel', response_class=HTMLResponse, dependencies=[auth])
         def funnel_page():
             return page('funnel.html')

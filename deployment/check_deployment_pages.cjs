@@ -41,7 +41,7 @@ const until = async (page, fn, arg, timeout = 10000) => {
       await page.evaluate(() => localStorage.removeItem('qs-nav-pins'));
       await page.keyboard.press('Control+k');
       await page.waitForSelector('#app-atlas:not([hidden]) .at-row');
-      assert.equal(await page.locator('#app-atlas .at-row').count(), 9, 'every page listed');
+      assert.equal(await page.locator('#app-atlas .at-row').count(), 10, 'every page listed');
       await page.fill('#app-atlas-q', 'drawdown');
       assert.deepEqual(await page.$$eval('#app-atlas .at-row .tx b', els => els.map(e => e.childNodes[0].textContent)), ['Record'], 'searches descriptions');
       await page.click('#app-atlas .star[data-pin="/record"]');
@@ -261,6 +261,29 @@ const until = async (page, fn, arg, timeout = 10000) => {
       assert(await page.locator('.dbars > div').count() >= 5, 'the days chart');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `overview ${label}: horizontal scroll`);
       await page.screenshot({ path: path.join(OUT, `overview-${label}.png`), fullPage: true });
+      await ctx.close();
+    }
+
+    // ---------------- The clock ----------------
+    for (const [label, viewport] of [['desktop', { width: 1366, height: 900 }], ['mobile', { width: 390, height: 844 }]]) {
+      const ctx = await browser.newContext({ viewport, colorScheme: 'dark', httpCredentials: { username: 'op', password: 'pw' } });
+      const page = await ctx.newPage();
+      page.on('pageerror', e => problems.push(`clock ${label} pageerror: ${e.message}`));
+      await page.goto(`${BASE}/clock?mode=live&days=all&by=entry`);
+      await page.waitForSelector('#dial .w');
+      assert.equal(await page.locator('#dial .w').count(), 13, 'thirteen slots on the dial');
+      assert.equal(await page.locator('.sl').count(), 13, 'slot list');
+      assert(/best half-hour/.test(await page.textContent('.ins')), 'best slot insight');
+      assert(/legs · \d+ trading days/.test(await page.textContent('#count')), 'count line');
+      const before = await page.textContent('#c1');
+      await page.hover('#dial .w[data-i="6"]');
+      assert.equal(await page.textContent('#c1'), '12:15–12:45', 'hover shows the slot: ' + before);
+      assert.equal(await page.locator('.heat .c').count(), 65, 'weekday x slot grid');
+      assert(await page.locator('svg.curve path.ln').count() === 1, 'stop-entering curve');
+      await page.click('#by button[data-v="exit"]');
+      await page.waitForFunction(() => /by exit time/.test(document.querySelector('#out h2').textContent));
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `clock ${label}: horizontal scroll`);
+      await page.screenshot({ path: path.join(OUT, `clock-${label}.png`), fullPage: true });
       await ctx.close();
     }
 
