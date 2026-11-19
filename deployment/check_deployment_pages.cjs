@@ -181,7 +181,11 @@ const until = async (page, fn, arg, timeout = 10000) => {
       // In a trade the headline is this entry's P&L, floating (118-121)*130 = -390;
       // the day total (booked 715 + floating -390 = +325) is the small note.
       assert(/−₹390|-₹390/.test(await paperPos.locator('.pnl .main').textContent()), 'headline = current entry P&L');
-      assert(/Day \+₹325/.test(await paperPos.locator('.pnl .meta').textContent()), 'day P&L = booked + floating in the note');
+      assert(/Day\s*\+₹325/.test(await paperPos.locator('.pnl .meta').textContent()), 'day P&L = booked + floating in the day box');
+      // compact head: index chip, settings tags, win/loss bar and best / worst / per-trade footer
+      assert.equal(await paperPos.locator('[data-f=idx]').textContent(), 'NIFTY');
+      assert((await paperPos.locator('.tagrow .chip').count()) >= 2, 'settings tags');
+      assert(/Best/.test(await paperPos.locator('.foot3').textContent()), 'card footer');
       // the open position compares delta and index level with the values recorded at entry
       assert(/Δ -0\.44 \(entry -0\.48\)/.test(await paperPos.locator('.posbox').textContent()), 'delta now vs entry');
       assert(/pts in favour/.test(await paperPos.locator('.posbox').textContent()), 'index points in favour');
