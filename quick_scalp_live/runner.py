@@ -286,7 +286,8 @@ class TradingBot:
             conditions_provider=None,
             store=self.store,
             simulation_settings_provider=lambda: self.settings,
-            candles_provider=self.candles)
+            candles_provider=self.candles,
+            autopsy_provider=self.trade_autopsy)
 
         self.stop_requested = threading.Event()
         self.trading_date: date | None = None
@@ -516,6 +517,56 @@ class TradingBot:
             return {"ok": False, "status_code": 503, "error": "trading event queue is busy"}
         except queue.Empty:
             return {"ok": False, "status_code": 504, "error": "trading engine did not answer in time"}
+
+    def trade_autopsy(self, trade_id: str) -> dict[str, Any]:
+        """How far one trade's option and its index ran (dashboard trade details).
+
+        Runs on a web-server thread. The traded contract is rebuilt from the trade
+        row, so a contract that is no longer subscribed still works, and its 1m
+        candles come from the paced history service (``pending`` until loaded).
+        """
+        from .trade_autopsy import compute
+        trade = self.store.trade(str(trade_id))
+        if not trade:
+            return {"ok": False, "status_code": 404, "error": "Trade not found"}
+        rest = getattr(self, "rest", None)
+        if rest is None:
+            return {"ok": False, "status_code": 503, "error": "Candle history is unavailable"}
+        sid = str(trade.get("security_id"))
+        sensex = str(trade.get("strategy_id", "")).startswith("SENSEX_")
+        known = getattr(self, "_subscribed_instruments", {}).get(sid)
+        option = Instrument(sid, getattr(known, "exchange_segment", "BSE_FNO" if sensex else "NSE_FNO"),
+                            "OPTIDX", str(trade.get("symbol") or sid))
+        index = Instrument("51" if sensex else "13", "IDX_I", "INDEX", "SENSEX" if sensex else "NIFTY")
+        now = datetime.now(IST)
+        try:
+            entered = datetime.fromisoformat(str(trade.get("entry_time")))
+        except ValueError:
+            return {"ok": False, "status_code": 422, "error": "Trade has no valid entry time"}
+        entered = entered if entered.tzinfo else entered.replace(tzinfo=IST)
+        start = datetime.combine(entered.date(), MARKET_OPEN, IST)
+        try:
+            exited = datetime.fromisoformat(str(trade.get("exit_time"))) if trade.get("exit_time") else None
+        except ValueError:
+            exited = None
+        if exited is not None and exited.tzinfo is None:
+            exited = exited.replace(tzinfo=IST)
+        close = datetime.combine((exited or entered).date(), time(15, 30), IST)
+        end = min(now, max(close, (exited or now) + timedelta(minutes=1)))
+        try:
+            option_bars = list(rest.cached_intraday(option, start, end))
+            index_bars = list(rest.cached_intraday(index, start, end))
+        except DhanApiError as exc:
+            return {"ok": False, "status_code": 202, "pending": True, "error": str(exc)}
+        open_trade = str(trade.get("status", "")).upper() == "OPEN"
+        if open_trade:
+            builder = getattr(self, "builder", None)
+            for bars, key in ((option_bars, sid), (index_bars, index.security_id)):
+                running = builder.running(key) if builder is not None else None
+                if running is not None and (not bars or running.timestamp > bars[-1].timestamp):
+                    bars.append(running)
+        last = getattr(self, "latest_prices", {}).get(sid) if open_trade else None
+        return compute(trade, option_bars, index_bars, now=now, last_price=last)
 
     def candles(self, security_id: str, tf: int = 1,
                 st: tuple[int, float] | None = None) -> dict[str, Any]:

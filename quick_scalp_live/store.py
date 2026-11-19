@@ -503,6 +503,12 @@ class StateStore:
                                'TRANSIT','PENDING','PART_TRADED','CONFIRM','TRIGGERED') LIMIT 1""",
                               (strategy_id,)).fetchone() is not None
 
+    def trade(self, trade_id: str) -> dict[str, Any] | None:
+        """One trade row as a dict (read-only; for the dashboard's trade autopsy)."""
+        with self._lock, self._connect() as db:
+            row = db.execute("SELECT * FROM trades WHERE trade_id=?", (trade_id,)).fetchone()
+        return dict(row) if row else None
+
     def booked_trade_pnl(self, trade_id: str) -> float:
         with self._lock, self._connect() as db:
             row = db.execute("SELECT COALESCE(profit_loss, 0) FROM trades WHERE trade_id=?", (trade_id,)).fetchone()

@@ -24,8 +24,10 @@ class DashboardServer:
                  conditions_provider: Callable[[datetime], Any] | None = None,
                  store: Any | None = None,
                  simulation_settings_provider: Callable | None = None,
-                 candles_provider: Callable[[str, int], dict[str, Any]] | None = None):
+                 candles_provider: Callable[[str, int], dict[str, Any]] | None = None,
+                 autopsy_provider: Callable[[str], dict[str, Any]] | None = None):
         self.candles_provider = candles_provider
+        self.autopsy_provider = autopsy_provider
         self.host = host
         self.port = port
         self.username = username
@@ -287,6 +289,19 @@ class DashboardServer:
                 return JSONResponse(result, status_code=202)
             raise HTTPException(status_code=int(result.get('status_code', 404)),
                                 detail=str(result.get('error', 'no candles')))
+
+        @self.app.get('/api/trades/{trade_id}/autopsy', dependencies=[auth])
+        def trade_autopsy(trade_id: str):
+            """How far one trade's option and index ran (202 while candles load)."""
+            if self.autopsy_provider is None:
+                raise HTTPException(status_code=503, detail='Trade details are unavailable')
+            result = self.autopsy_provider(trade_id)
+            if result.get('ok'):
+                return JSONResponse(result)
+            if result.get('pending'):
+                return JSONResponse(result, status_code=202)
+            raise HTTPException(status_code=int(result.get('status_code', 404)),
+                                detail=str(result.get('error', 'trade not found')))
 
         @self.app.get('/admin', response_class=HTMLResponse, dependencies=[auth])
         def admin_page():
