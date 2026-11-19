@@ -146,9 +146,29 @@ open TCP port 8700 in the Lightsail public firewall.
 between 09:00 and 15:40 IST, because renewal reconnects both feeds. In practice
 that is about twice a day, outside market hours. The new token is saved to
 `runtime/dhan_access_token` before it is applied. Each renewal logs
-`DHAN_ACCESS_TOKEN_RENEWED`. A failure logs `DHAN_TOKEN_RENEW_FAILED`, sends a
-Telegram alert, and is retried every 10 min. The classic dashboard shows
-"auto-renews" or "auto-renew failing" next to the expiry.
+`DHAN_ACCESS_TOKEN_RENEWED` and sends a **"DHAN TOKEN | Dhan token renewed"**
+Telegram message with the new validity. A failure logs `DHAN_TOKEN_RENEW_FAILED`
+and is retried every 10 min. The failure message goes out on the first failure,
+then at most hourly, and on every failure once less than an hour is left. Token
+messages are sent even while an Emergency Halt mutes routine alerts. The classic
+dashboard shows "auto-renews" or "auto-renew failing" next to the expiry.
+
+**When Dhan rejects the token** (at startup, or after a failed reconnect):
+- A "Dhan token rejected at startup" message is sent.
+- Every 5 min the service re-checks the saved token file and the current token
+  with Dhan. The check runs off the trading thread.
+- The first token Dhan accepts is applied, and a "Dhan credentials restored"
+  message follows.
+- While nothing is accepted, a "Dhan token still rejected" message goes out at
+  most hourly.
+
+**From Telegram** (the configured chat only):
+
+| Command | What it does |
+|---|---|
+| `/token` | Shows whether the token works, its expiry and time left, the last renewal and the last error. |
+| `/renewtoken` | Starts a renewal now. Between 09:00 and 15:40 it asks for `/renewtoken confirm`, because a renewal reconnects both feeds and holds new entries until the backfill completes; open positions keep their broker stops. The result arrives as a token message. It refuses when the token has already expired or Dhan rejects it, since those cannot be renewed. |
+| `/reloadtoken` | Re-initializes Dhan credentials. If the saved `runtime/dhan_access_token` holds a different token (the update script and renewals write it), that token is checked and applied live. If the current token already works, it reports that and changes nothing; `/reloadtoken force` re-validates it and reconnects both feeds anyway. |
 
 An expired token cannot be renewed. If the service was stopped past the expiry,
 or Dhan revoked the token (for example because a new one was generated on Dhan

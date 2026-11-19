@@ -1169,9 +1169,16 @@ class TradingBot:
             result = self._update_access_token(pending, source='renewal')
             if result.get('ok'):
                 self._renewed_token_pending = self._renewed_token_retry_at = None
+                requested = state.pop('requested_by', None)
                 state.update(last_renewed_at=now.isoformat(), last_error=None)
+                self._token_fail_notified_at = None
                 self.store.event('INFO', 'DHAN_ACCESS_TOKEN_RENEWED', strategy_id='GLOBAL',
                                  token_validity=result.get('token_validity'))
+                self._notify_token(
+                    'Dhan token renewed',
+                    f"New token valid until {result.get('token_validity') or 'unknown'}"
+                    + (f" (renewal requested from {requested})" if requested else "")
+                    + '. Saved and applied; the feeds reconnect by themselves. No action needed.')
             else:
                 self._token_renewal_failed('renewed token could not be applied yet: '
                                            + str(result.get('error')))
@@ -1193,13 +1200,193 @@ class TradingBot:
 
     def _token_renewal_failed(self, error: str) -> None:
         self._token_renewal_state['last_error'] = error
+        self._token_renewal_state.pop('requested_by', None)
         expiry = self._token_expiry_iso()
         self.store.event('WARNING', 'DHAN_TOKEN_RENEW_FAILED', strategy_id='GLOBAL', error=error,
                          token_expires_at=expiry)
-        self.telegram.notify_alert(
-            'Dhan token renewal failed',
-            f'{error}. The token expires {expiry or "soon"}; the bot retries every 10 min. '
-            'If it keeps failing, paste a new token in the dashboard.')
+        # The bot retries every 10 min; tell the operator on the first failure, then at most
+        # hourly, and every time once under an hour is left.
+        mono = time_module.monotonic()
+        last = getattr(self, '_token_fail_notified_at', None)
+        left = None
+        if expiry:
+            try:
+                left = datetime.fromisoformat(expiry) - datetime.now(IST)
+            except ValueError:
+                left = None
+        if last is None or mono - last >= 3600 or (left is not None and left <= timedelta(hours=1)):
+            self._token_fail_notified_at = mono
+            self._notify_token(
+                'Dhan token renewal failed',
+                f'{error}. The token expires {expiry or "soon"}; the bot retries every 10 min. '
+                'Send /renewtoken to retry now, /token for status, or update the token '
+                '(dashboard or the update script) and send /reloadtoken.')
+
+    def _notify_token(self, title: str, detail: str) -> None:
+        """Token notices go out even when routine alerts are muted: a lapsed token stops everything."""
+        telegram = getattr(self, 'telegram', None)
+        if telegram is None:
+            return
+        notify = getattr(telegram, 'notify_token', None) or getattr(telegram, 'notify_alert', None)
+        if notify is not None:
+            notify(title, detail)
+
+    def _token_status(self) -> dict[str, Any]:
+        expiry = self._token_expiry_iso()
+        remaining = None
+        if expiry:
+            try:
+                remaining = int((datetime.fromisoformat(expiry) - datetime.now(IST)).total_seconds() // 60)
+            except ValueError:
+                remaining = None
+        state = dict(getattr(self, '_token_renewal_state', None) or {})
+        future = getattr(self, '_token_renewal_future', None)
+        path = self._token_path()
+        saved_at = None
+        try:
+            saved_at = datetime.fromtimestamp(path.stat().st_mtime, IST).isoformat()
+        except OSError:
+            pass
+        return {"ok": True, "credentials_ready": bool(getattr(self, 'credentials_ready', False)),
+                "token_expires_at": expiry, "minutes_left": remaining,
+                "last_renewed_at": state.get('last_renewed_at'), "last_error": state.get('last_error'),
+                "renewal_running": bool(future is not None and not future.done()),
+                "renewed_token_pending": getattr(self, '_renewed_token_pending', None) is not None,
+                "token_file_saved_at": saved_at,
+                "operational_halted": bool(getattr(self, 'operational_halted', False))}
+
+    def _renew_token_now(self, confirm: bool = False, requested_by: str = 'Telegram',
+                         now: datetime | None = None) -> dict[str, Any]:
+        """Start a renewal now (Telegram /renewtoken). The result arrives as a token notice."""
+        if not self.settings.access_token:
+            return {"ok": False, "status_code": 409, "error": "No Dhan access token is configured"}
+        future = getattr(self, '_token_renewal_future', None)
+        if future is not None and not future.done():
+            return {"ok": True, "message": "A renewal is already running; the result follows shortly."}
+        if getattr(self, '_renewed_token_pending', None) is not None:
+            return {"ok": False, "status_code": 409,
+                    "error": "A renewed token is saved and waiting to be applied (retried every 30 s). "
+                             "Send /reloadtoken to apply it now."}
+        expiry = self._token_expiry_iso()
+        now = now or datetime.now(IST)
+        if expiry:
+            try:
+                if datetime.fromisoformat(expiry) <= now:
+                    return {"ok": False, "status_code": 409,
+                            "error": f"The token expired at {expiry}; Dhan cannot renew an expired token. "
+                                     "Generate a new one, update it (dashboard or the update script), "
+                                     "then send /reloadtoken."}
+            except ValueError:
+                pass
+        if not getattr(self, 'credentials_ready', False):
+            return {"ok": False, "status_code": 409,
+                    "error": "Dhan is rejecting the current token, so it cannot be renewed. Update the "
+                             "token (dashboard or the update script), then send /reloadtoken."}
+        if token_renewal.SESSION_START <= now.time() < token_renewal.SESSION_END and not confirm:
+            return {"ok": False, "status_code": 409, "needs_confirm": True,
+                    "error": "Market hours: a renewal reconnects both feeds and holds new entries until "
+                             "the backfill completes (open positions keep their broker stops). "
+                             "Send /renewtoken confirm to go ahead."}
+        self._token_renewal_attempted = time_module.monotonic()
+        self._token_renewal_state['requested_by'] = requested_by
+        self._token_renewal_future = self._token_executor.submit(
+            token_renewal.renew_access_token, self.settings.client_id,
+            self.settings.access_token, self.settings.api_base_url,
+            float(getattr(self.settings, 'request_timeout', 10) or 10))
+        self.store.event('INFO', 'DHAN_TOKEN_RENEW_REQUESTED', strategy_id='GLOBAL', source=requested_by)
+        return {"ok": True, "message": "Renewal started. A message with the result follows in a few seconds."}
+
+    def _saved_token(self) -> str | None:
+        try:
+            token = self._token_path().read_text(encoding='utf-8').strip()
+        except OSError:
+            return None
+        return token if len(token) >= 20 and not any(ch.isspace() for ch in token) else None
+
+    def _reload_access_token(self, force: bool = False) -> dict[str, Any]:
+        """Re-initialize Dhan credentials (Telegram /reloadtoken).
+
+        Uses the saved token file when it holds a different token (the update script and
+        renewals write it); otherwise re-validates the current token and reconnects.
+        """
+        saved = self._saved_token()
+        current = str(self.settings.access_token or '')
+        if saved and saved != current:
+            result = self._update_access_token(saved, source='telegram-reload')
+            if result.get('ok'):
+                self._token_renewal_state.update(last_error=None)
+                self._renewed_token_pending = None
+                result['message'] = 'Saved token verified and applied; the feeds are reconnecting.'
+            return result
+        if getattr(self, 'credentials_ready', False) and not force:
+            status = self._token_status()
+            return {"ok": True, "message": "The current token is already working; nothing to reload. "
+                                           "Send /reloadtoken force to re-validate and reconnect anyway.",
+                    "token_validity": getattr(self, '_token_validity', None),
+                    "token_expires_at": status.get('token_expires_at')}
+        result = self._reset_dhan_connections()
+        if result.get('ok'):
+            self._token_renewal_state.update(last_error=None)
+        return result
+
+    def _maybe_restore_credentials(self, now: datetime) -> None:
+        """While Dhan rejects the token, re-check the saved token every 5 minutes off-thread."""
+        if getattr(self, '_token_renewal_state', None) is None or getattr(self, 'credentials_ready', True):
+            self._credential_restore_future = None
+            return
+        if getattr(self, 'operational_halted', False):
+            return
+        future = getattr(self, '_credential_restore_future', None)
+        if future is not None:
+            if not future.done():
+                return
+            self._credential_restore_future = None
+            try:
+                token, profile = future.result()
+            except Exception as exc:
+                mono = time_module.monotonic()
+                last = getattr(self, '_credential_fail_notified_at', None)
+                if last is None or mono - last >= 3600:
+                    self._credential_fail_notified_at = mono
+                    self._notify_token('Dhan token still rejected',
+                                       f'{exc}. The bot re-checks the saved token every 5 min. Update the '
+                                       'token (dashboard or the update script), then send /reloadtoken.')
+                return
+            self._apply_access_token(token, profile, source='auto-restore')
+            self._credential_fail_notified_at = None
+            self._notify_token('Dhan credentials restored',
+                               f"The saved token is valid until {profile.get('tokenValidity') or 'unknown'}; "
+                               'feeds are reconnecting. Strategies keep their paused or running state.')
+            return
+        mono = time_module.monotonic()
+        last = getattr(self, '_credential_restore_attempted', None)
+        if last is not None and mono - last < 300:
+            return
+        self._credential_restore_attempted = mono
+        candidates = [t for t in dict.fromkeys([self._saved_token(), str(self.settings.access_token or '')]) if t]
+        if not candidates:
+            return
+        self._credential_restore_future = self._token_executor.submit(
+            self._validate_tokens, list(candidates))
+
+    def _validate_tokens(self, tokens: list[str]) -> tuple[str, dict[str, Any]]:
+        """Runs on the token executor: the first token Dhan accepts for this client id."""
+        error: Exception | None = None
+        for token in tokens:
+            try:
+                return token, self._validate_access_token(token)
+            except (DhanApiError, BrokerError, ValueError) as exc:
+                error = exc
+        raise error or ValueError('no token to check')
+
+    def _validate_access_token(self, token: str) -> dict[str, Any]:
+        candidate = DhanRestClient(
+            self.settings.client_id, token, self.settings.api_base_url,
+            self.settings.request_timeout)
+        profile = candidate.profile()
+        if str(profile.get("dhanClientId", self.settings.client_id)) != self.settings.client_id:
+            raise ValueError("The access token belongs to a different Dhan Client ID")
+        return profile
 
     def _update_access_token(self, token: str, source: str = "dashboard") -> dict[str, Any]:
         token = token.strip()
@@ -1218,7 +1405,10 @@ class TradingBot:
         if str(profile.get("dhanClientId", self.settings.client_id)) != self.settings.client_id:
             return {"ok": False, "status_code": 409,
                     "error": "The access token belongs to a different Dhan Client ID"}
+        return self._apply_access_token(token, profile, source)
 
+    def _apply_access_token(self, token: str, profile: dict[str, Any], source: str) -> dict[str, Any]:
+        """Save and apply a token Dhan has already accepted (no network calls here)."""
         self._persist_access_token(token)
         self._token_validity = profile.get("tokenValidity")
         self.rest.access_token = token
@@ -1466,6 +1656,11 @@ class TradingBot:
                 worker.set_phase("CREDENTIALS_REQUIRED", str(exc))
             self.store.event("ERROR", "PREFLIGHT_FAILED", error=str(exc),
                              strategy_id="GLOBAL")
+            self._credential_fail_notified_at = time_module.monotonic()
+            self._notify_token('Dhan token rejected at startup',
+                               f'{exc}. Nothing trades until it is fixed. The bot re-checks the saved token '
+                               'every 5 min; or update the token (dashboard or the update script) and send '
+                               '/reloadtoken.')
         self.store.event("INFO", "BOT_START", mode=self.settings.mode,
                          strategy_id="GLOBAL")
         if self.credentials_ready and not self.operational_halted:
@@ -2099,6 +2294,13 @@ class TradingBot:
             return self._clear_bot_state(str(payload.get("confirmation", "")))
         if action == "reset_dhan_connections":
             return self._reset_dhan_connections()
+        if action == "token_status":
+            return self._token_status()
+        if action == "renew_token_now":
+            return self._renew_token_now(bool(payload.get("confirm")),
+                                         str(payload.get("source") or "Telegram"))
+        if action == "reload_access_token":
+            return self._reload_access_token(bool(payload.get("force")))
         if action == "restart_service":
             return self._restart_service_from_dashboard()
 
@@ -2527,6 +2729,10 @@ class TradingBot:
             self._maybe_renew_token(now)     # also during a halt, so the token never lapses
         except Exception as exc:
             LOG.warning("[GLOBAL] token renewal check failed: %s", exc)
+        try:
+            self._maybe_restore_credentials(now)
+        except Exception as exc:
+            LOG.warning("[GLOBAL] credential restore check failed: %s", exc)
         if self.operational_halted:
             self._enforce_restart_pause_flags()
             return

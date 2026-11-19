@@ -23,6 +23,18 @@ def _ist_time(value: Any) -> str:
     return html.escape(str(value))
 
 
+def _iso_time(value: Any) -> str:
+    """An ISO timestamp string (or datetime) as IST text; '' when missing."""
+    if not value:
+        return ""
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            return html.escape(value)
+    return _ist_time(value)
+
+
 def _optional(label: str, value: Any) -> str:
     return f"<b>{label}:</b> {html.escape(str(value))}\n" if value is not None and value != "" else ""
 
@@ -196,7 +208,11 @@ class TelegramBot:
                 "/resume — Resume entry signals\n"
                 "/halt — Stop feeds, entries and automatic Telegram alerts\n"
                 "/monitor — Resume feeds/alerts; strategies remain paused\n"
-                "/kill — Emergency exit bot position & pause"
+                "/kill — Emergency exit bot position & pause\n\n"
+                "🔑 <b>Dhan access token:</b>\n"
+                "/token — Expiry, last renewal and any error\n"
+                "/renewtoken — Renew the token now (market hours: <code>/renewtoken confirm</code>)\n"
+                "/reloadtoken — Re-initialize from the saved token file (<code>force</code> to reconnect anyway)"
             )
 
         if cmd == "/status":
@@ -232,12 +248,55 @@ class TelegramBot:
                 return "🛑 <b>EMERGENCY EXIT EXECUTED:</b> Position closed at market & entries paused."
             return f"❌ Failed to exit: {res.get('error')}"
 
+        if cmd == "/token":
+            return self._format_token_status(self.control("token_status", {}))
+
+        if cmd == "/renewtoken":
+            confirm = len(parts) > 1 and parts[1].lower() in {"confirm", "yes", "now"}
+            res = self.control("renew_token_now", {"confirm": confirm, "source": "Telegram"})
+            if res.get("ok"):
+                return f"🔄 <b>Token renewal:</b> {html.escape(str(res.get('message', 'started')))}"
+            return f"⚠️ <b>Token not renewed:</b> {html.escape(str(res.get('error')))}"
+
+        if cmd == "/reloadtoken":
+            force = len(parts) > 1 and parts[1].lower() == "force"
+            res = self.control("reload_access_token", {"force": force})
+            if res.get("ok"):
+                valid = res.get("token_validity")
+                return ("✅ <b>Dhan token:</b> " + html.escape(str(res.get("message", "re-initialized")))
+                        + (f"\n<b>Valid until:</b> {html.escape(str(valid))}" if valid else ""))
+            return f"❌ <b>Token reload failed:</b> {html.escape(str(res.get('error')))}"
+
         if cmd in {"/lots", "/target"}:
             if len(parts) < 2:
                 return f"⚠️ Usage: <code>{cmd} &lt;value&gt;</code>"
             return self._handle_parameter_update(cmd, parts[1])
 
         return f"❓ Unknown command: <code>{html.escape(cmd)}</code>. Send /help for command list."
+
+    @staticmethod
+    def _format_token_status(res: dict[str, Any]) -> str:
+        if not res.get("ok"):
+            return f"❌ Token status unavailable: {html.escape(str(res.get('error')))}"
+        left = res.get("minutes_left")
+        left_text = "unknown" if left is None else ("expired" if left <= 0 else f"{left // 60}h {left % 60:02d}m")
+        lines = [
+            "🔑 <b>Dhan access token</b>",
+            f"• <b>Working:</b> {'yes ✅' if res.get('credentials_ready') else 'no — Dhan rejects it ❌'}",
+            f"• <b>Expires:</b> {_iso_time(res.get('token_expires_at')) or 'unknown'} ({left_text} left)",
+            f"• <b>Last renewed:</b> {_iso_time(res.get('last_renewed_at')) or 'not since the last restart'}",
+        ]
+        if res.get("renewal_running"):
+            lines.append("• A renewal is running now")
+        if res.get("renewed_token_pending"):
+            lines.append("• A renewed token is saved and waiting to be applied (/reloadtoken applies it)")
+        if res.get("last_error"):
+            lines.append(f"• <b>Last error:</b> {html.escape(str(res.get('last_error')))}")
+        if res.get("operational_halted"):
+            lines.append("• Emergency halt is active; renewals still run")
+        lines.append("Renewal is automatic outside 09:00–15:40 once 12 h or less remain. "
+                     "/renewtoken retries now · /reloadtoken re-reads the saved token.")
+        return "\n".join(lines)
 
     def _format_status_reply(self) -> str:
         s = self.status_provider()
@@ -474,6 +533,15 @@ class TelegramBot:
             + _optional("Exit order", exit_order_id)
         )
         self.send(msg)
+
+    def notify_token(self, title: str, detail: str) -> None:
+        """Dhan token notices: always sent, even while routine alerts are muted by a halt."""
+        msg = (
+            f"<b>DHAN TOKEN | {html.escape(title)}</b>\n"
+            f"<b>At:</b> {_ist_time(datetime.now(ZoneInfo('Asia/Kolkata')))}\n"
+            f"{html.escape(detail)}"
+        )
+        self.send(msg, force=True)
 
     def notify_alert(self, title: str, detail: str, *, mode: str = "live") -> None:
         if str(mode).lower() != "live":

@@ -248,6 +248,38 @@ const until = async (page, fn, arg, timeout = 10000) => {
       await ctx.close();
     }
 
+    // ---------------- Session strip, market clock and candle countdown ----------------
+    {
+      const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, colorScheme: 'dark', httpCredentials: { username: 'op', password: 'pw' } });
+      // Wednesday 18 Nov 2026, 10:01:30 IST, ticking from there
+      await ctx.addInitScript(() => { const fixed = Date.UTC(2026, 10, 18, 4, 31, 30), start = Date.now(), real = Date.now.bind(Date); Date.now = () => fixed + (real() - start); });
+      const page = await ctx.newPage();
+      page.on('pageerror', e => problems.push(`session strip pageerror: ${e.message}`));
+      await page.goto(`${BASE}/updated`);
+      await page.waitForSelector('#sessionHead .sbox');
+      assert.equal(await page.locator('#sessionHead .sbox').count(), 5, 'open now, booked, day high, index, net today');
+      assert(/Net today/i.test(await page.textContent('#sessionHead')), 'net today box');
+      await until(page, () => /Market open · closes in 5h 2[78]m/.test(document.getElementById('sessClock').textContent));
+      const cds = await page.$$eval('.chartcard [data-f=cd]', els => els.map(e => e.textContent));
+      assert(cds.length === 3 && cds.every(t => /^1m · 0:[0-3]\d$/.test(t)), 'one-minute countdown on each chart: ' + cds.join(' | '));
+      await page.click('#chartTf button[data-t="3"]');
+      await until(page, () => /^3m · 1:[0-3]\d$/.test(document.querySelector('.chartcard [data-f=cd]').textContent));
+      await page.screenshot({ path: path.join(OUT, 'session-strip.png'), clip: { x: 0, y: 0, width: 1366, height: 900 } });
+      await ctx.close();
+    }
+    {
+      const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: 'dark', httpCredentials: { username: 'op', password: 'pw' } });
+      // Saturday 21 Nov 2026, 12:00 IST: closed until Monday, no countdown
+      await ctx.addInitScript(() => { const fixed = Date.UTC(2026, 10, 21, 6, 30, 0), start = Date.now(), real = Date.now.bind(Date); Date.now = () => fixed + (real() - start); });
+      const page = await ctx.newPage();
+      await page.goto(`${BASE}/updated`);
+      await page.waitForSelector('#sessionHead .sbox');
+      await until(page, () => /Closed · opens Mon 09:15 \(in 1d 21h\)/.test(document.getElementById('sessClock').textContent));
+      assert.equal(await page.$$eval('.chartcard [data-f=cd]', els => els.filter(e => e.textContent).length), 0, 'no countdown when closed');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, 'session strip: mobile horizontal scroll');
+      await ctx.close();
+    }
+
     // ---------------- Career overview ----------------
     for (const [label, viewport] of [['desktop', { width: 1366, height: 900 }], ['mobile', { width: 390, height: 844 }]]) {
       const ctx = await browser.newContext({ viewport, colorScheme: 'dark', httpCredentials: { username: 'op', password: 'pw' } });

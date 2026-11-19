@@ -184,8 +184,15 @@ Hide chart, Flip, Push, Labels on, Settings, Jump to.
 - **N2 / Sensex ST levels:** the strategy's own Supertrend line on every chart, plus the index 15m ST.
 - **Trade lines:** entry and exit arrows with P&L, and entry/stop/target/high/low/retrace lines.
 
+**Done (20 Nov 2026):**
+- **Session strip** above the charts, for the charted strategy:
+  - a lead line ("1 option open on NIFTY", "Flat on NIFTY · waiting for a signal", "Paused · not taking entries");
+  - chips for state, mode and the first three setting tags;
+  - five boxes: OPEN NOW (₹, qty and symbol), BOOKED TODAY (₹, closed, W/L), DAY HIGH (₹, low), the index level (in at and the move while in a trade), and NET TODAY (large, open + booked).
+- **Market clock** in the chart header: "Market open · closes in 5h 28m", "Pre-open · opens in 9:12", or "Closed · opens Mon 09:15 (in 1d 21h)". It uses IST wall time and has no exchange holiday calendar.
+- **Candle countdown** on each chart header, for the chosen timeframe: `3m · 1:29`. Candles count from 09:15 and the last one ends at 15:30. It turns amber in the last 10 s and is hidden outside the session.
+
 *Planned:*
-- a countdown to the candle close;
 - signal labels at the bar where each condition turned true;
 - markers where a level was crossed.
 

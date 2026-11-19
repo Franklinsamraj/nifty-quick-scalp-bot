@@ -244,6 +244,24 @@ details.posedit .pe-sec>b{font-size:12.5px}
 .ccond .lg{color:var(--muted);font-size:11px;white-space:nowrap}.ccond .lg s{display:inline-block;width:16px;height:0;border-top:2px solid;vertical-align:middle;margin-right:4px;text-decoration:none}
 .cch{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;justify-content:space-between;padding:10px 14px 2px}
 .cch h3{margin:0;font-size:14px}.cch .ltp{font-weight:700;font-variant-numeric:tabular-nums}
+.cdown{font:700 11px var(--mono);border:1px solid var(--border);border-radius:6px;padding:1px 6px;color:var(--muted);font-variant-numeric:tabular-nums}
+.cdown:empty{display:none}.cdown.soon{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 55%,var(--border))}
+.sclock{margin-left:auto;font:600 12px var(--mono);color:var(--muted);white-space:nowrap}
+.sclock b{color:var(--text)}.sclock.open b{color:var(--up)}
+.shead{background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:10px 14px;margin:0 0 10px;display:flex;flex-direction:column;gap:8px;box-shadow:var(--shadow)}
+.shead:empty{display:none}
+.sh1{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;font-size:13px}
+.sh1 .lead{font-weight:700}
+.schip{font:700 10.5px var(--mono);letter-spacing:.5px;border-radius:6px;padding:2px 7px;border:1px solid var(--border);color:var(--muted);white-space:nowrap}
+.schip.ok{color:var(--up);border-color:color-mix(in srgb,var(--up) 45%,var(--border))}.schip.warn{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 45%,var(--border))}
+.schip.live{color:#fff;background:var(--down);border-color:var(--down)}.schip.set{text-transform:none;font-family:inherit;font-weight:600;letter-spacing:0}
+.sh2{display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) minmax(0,1.3fr);gap:8px}
+@media (max-width:760px){.sh2{grid-template-columns:repeat(2,minmax(0,1fr))}.sh2 .net{grid-column:1/-1}}
+.sbox{background:var(--soft);border-radius:10px;padding:6px 10px;min-width:0}
+.sbox .k{font:700 9.5px var(--mono);letter-spacing:1px;color:var(--muted);text-transform:uppercase}
+.sbox b{display:block;font-size:15px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.sbox small{color:var(--muted);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+.sbox.net b{font-size:22px;line-height:1.15}
 .stbadge{display:inline-flex;gap:6px;align-items:center;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;border-radius:8px;padding:2px 8px;border:1px solid var(--border);background:var(--soft);color:var(--muted)}
 .stbadge.up{color:var(--up);border-color:color-mix(in srgb,var(--up) 45%,var(--border))}
 .stbadge.down{color:var(--down);border-color:color-mix(in srgb,var(--down) 45%,var(--border))}
@@ -418,12 +436,14 @@ details.today>summary h2::after{content:' ▾';font-size:11px}details.today:not(
           <option value="auto">Strategy's own</option><option value="21,1">ST (21,1)</option><option value="10,1">ST (10,1)</option><option value="10,2">ST (10,2)</option><option value="off">Off</option>
         </select></label>
         <span class="viewnote" id="chartSub"></span>
+        <span class="sclock" id="sessClock" title="NSE / BSE equity session 09:15–15:30 IST, Monday to Friday. Exchange holidays are not shown."></span>
       </div>
+      <div class="shead" id="sessionHead" aria-live="polite"></div>
       <div class="ccond" id="chartConds" aria-live="polite"></div>
       <div class="chartgrid" id="charts">
-        <article class="card chartcard" data-pane="INDEX"><div class="bar"></div><div class="cch"><h3 data-f="title">Index</h3><span class="ltp" data-f="ltp"></span><span class="stbadge" data-f="st"></span></div><div class="cchips" data-f="chips"></div><div class="chart" data-f="chart"><div class="msg" data-f="msg">Pick a strategy to chart</div></div></article>
-        <article class="card chartcard" data-pane="CALL"><div class="bar"></div><div class="cch"><h3 data-f="title">CE</h3><span class="ltp" data-f="ltp"></span><span class="stbadge" data-f="st"></span></div><div class="cchips" data-f="chips"></div><div class="chart" data-f="chart"><div class="msg" data-f="msg">Pick a strategy to chart</div></div></article>
-        <article class="card chartcard" data-pane="PUT"><div class="bar"></div><div class="cch"><h3 data-f="title">PE</h3><span class="ltp" data-f="ltp"></span><span class="stbadge" data-f="st"></span></div><div class="cchips" data-f="chips"></div><div class="chart" data-f="chart"><div class="msg" data-f="msg">Pick a strategy to chart</div></div></article>
+        <article class="card chartcard" data-pane="INDEX"><div class="bar"></div><div class="cch"><h3 data-f="title">Index</h3><span class="ltp" data-f="ltp"></span><span class="cdown" data-f="cd" title="Time left in the current candle"></span><span class="stbadge" data-f="st"></span></div><div class="cchips" data-f="chips"></div><div class="chart" data-f="chart"><div class="msg" data-f="msg">Pick a strategy to chart</div></div></article>
+        <article class="card chartcard" data-pane="CALL"><div class="bar"></div><div class="cch"><h3 data-f="title">CE</h3><span class="ltp" data-f="ltp"></span><span class="cdown" data-f="cd" title="Time left in the current candle"></span><span class="stbadge" data-f="st"></span></div><div class="cchips" data-f="chips"></div><div class="chart" data-f="chart"><div class="msg" data-f="msg">Pick a strategy to chart</div></div></article>
+        <article class="card chartcard" data-pane="PUT"><div class="bar"></div><div class="cch"><h3 data-f="title">PE</h3><span class="ltp" data-f="ltp"></span><span class="cdown" data-f="cd" title="Time left in the current candle"></span><span class="stbadge" data-f="st"></span></div><div class="cchips" data-f="chips"></div><div class="chart" data-f="chart"><div class="msg" data-f="msg">Pick a strategy to chart</div></div></article>
       </div>
     </section>
   </div>
@@ -1222,6 +1242,7 @@ var PANES={};
   });
 });
 function eachPane(fn){Object.keys(PANES).forEach(function(k){fn(PANES[k])})}
+setTimeout(function(){try{tickClock()}catch(e){}},0);
 function pf(p,name){return p.el.querySelector('[data-f="'+name+'"]')}
 function restyleChart(){
   if(!window.PANES_READY)return;
@@ -1286,6 +1307,50 @@ function paneChips(p,m,sec){
   if(items.length<2)return '';
   return items.map(function(it){return '<button type="button" class="chip'+(it.sec===sec?' on':'')+(held===it.sec?' held':'')+'" data-sec="'+esc(it.sec)+'"><span class="side">'+esc(it.label)+'</span><b>'+esc(shortSym(it.symbol)||it.strike)+'</b></button>'}).join('');
 }
+// Session strip above the charts: the charted strategy's day at a glance.
+function sessionHeadHtml(m){
+  if(!m)return '';
+  var path=dayPath(m),idx=indexNow(m),pos=m.pos,qty=pos?num(pos.remaining_quantity!=null?pos.remaining_quantity:pos.quantity):null;
+  var lead=pos?'1 option open on '+m.def.indexName:m.group==='wait'?'Flat on '+m.def.indexName+' · waiting for a signal':m.group==='idle'?'Paused · not taking entries':'Flat on '+m.def.indexName;
+  var tags=settingTags(m).slice(0,3);
+  var entryIdx=pos?num(pos.entry_index_price):null;
+  var box=function(k,v,c,note,extra){return '<div class="sbox'+(extra||'')+'"><span class="k">'+k+'</span><b class="'+(c||'')+'">'+v+'</b><small>'+note+'</small></div>'};
+  return '<div class="sh1"><span class="lead">'+esc(lead)+'</span>'+
+      '<span class="schip '+esc(m.state[1])+'">'+esc(m.state[0])+'</span>'+
+      '<span class="schip '+(m.mode==='live'?'live':'')+'">'+esc(m.mode.toUpperCase())+'</span>'+
+      tags.map(function(t){return '<span class="schip set">'+esc(t)+'</span>'}).join('')+'</div>'+
+    '<div class="sh2">'+
+      box('Open now',esc(sgn(m.floating)),cls(m.floating),pos?esc((qty!=null?qty+' qty · ':'')+shortSym(pos.symbol)):'flat')+
+      box('Booked today',esc(sgn(m.booked)),cls(m.booked),m.closedCount+' closed · '+m.wins+'W / '+m.losses+'L')+
+      box('Day high',esc(sgn(path.peak)),cls(path.peak),'low '+esc(sgn(path.low)))+
+      box(esc(m.def.indexName),idx!==null?esc(idx.toFixed(2)):'—','',entryIdx!==null&&idx!==null?'in at '+esc(entryIdx.toFixed(2))+' · '+(idx-entryIdx>=0?'+':'')+esc((idx-entryIdx).toFixed(2)):'index now')+
+      box('Net today',esc(sgn(m.net)),cls(m.net),'open + booked',' net')+
+    '</div>';
+}
+// Market clock and candle countdown, from IST wall time (no exchange holiday calendar).
+var OPEN_S=9*3600+15*60,CLOSE_S=15*3600+30*60,DAYS=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+function istParts(){var d=new Date(Date.now()+330*60000);return {wd:d.getUTCDay(),s:d.getUTCHours()*3600+d.getUTCMinutes()*60+d.getUTCSeconds()}}
+function span(sec){sec=Math.max(0,Math.round(sec));var d=Math.floor(sec/86400),h=Math.floor(sec%86400/3600),m=Math.floor(sec%3600/60),x=sec%60;
+  return d?d+'d '+h+'h':h?h+'h '+String(m).padStart(2,'0')+'m':m+':'+String(x).padStart(2,'0')}
+function marketClock(){
+  var t=istParts(),weekday=t.wd>=1&&t.wd<=5;
+  if(weekday&&t.s>=OPEN_S&&t.s<CLOSE_S)return {open:true,html:'<b>Market open</b> · closes in '+span(CLOSE_S-t.s)};
+  if(weekday&&t.s<OPEN_S)return {open:false,html:(t.s>=9*3600?'<b>Pre-open</b>':'<b>Closed</b>')+' · opens in '+span(OPEN_S-t.s)};
+  var ahead=1;while(((t.wd+ahead)%7)===0||((t.wd+ahead)%7)===6)ahead++;
+  return {open:false,html:'<b>Closed</b> · opens '+DAYS[(t.wd+ahead)%7]+' 09:15 (in '+span(ahead*86400+OPEN_S-t.s)+')'};
+}
+function candleLeft(tf){
+  var t=istParts();if(t.wd<1||t.wd>5||t.s<OPEN_S||t.s>=CLOSE_S)return null;
+  var len=tf*60,left=len-((t.s-OPEN_S)%len);return Math.min(left,CLOSE_S-t.s);
+}
+function tickClock(){
+  var c=marketClock(),el=$('sessClock');
+  if(el){if(el.__h!==c.html){el.__h=c.html;el.innerHTML=c.html}el.className='sclock'+(c.open?' open':'')}
+  var left=candleLeft(CH.tf);
+  eachPane(function(p){var cd=pf(p,'cd');if(!cd)return;var txt=left===null?'':CH.tf+'m · '+span(left);
+    if(cd.textContent!==txt)cd.textContent=txt;cd.className='cdown'+(left!==null&&left<=10?' soon':'')});
+}
+setInterval(tickClock,1000);
 function syncChartUi(){
   Array.prototype.forEach.call($('chartTf').children,function(b){b.className=Number(b.getAttribute('data-t'))===CH.tf?'on':''});
   $('chartSt').value=CH.st;
@@ -1299,6 +1364,7 @@ function syncChartUi(){
     pick.disabled=!list.length;
   }
   var m=chartModel(),st=stParams(m);
+  setHtml($('sessionHead'),sessionHeadHtml(m));
   setHtml($('chartConds'),chartConditionsHtml(m));
   $('chartSub').innerHTML=m?esc(m.def.kind+' · '+m.def.indexName)+(m.pos?' · <b class="'+cls(m.floating)+'">in trade '+esc(sgn(m.floating))+'</b>':'')+
     (st?' · ST('+st[0]+','+st[1]+') on every chart':''):'';
