@@ -262,7 +262,20 @@ for i, (sid, mode, days) in enumerate((("NIFTY_INDEX_CONSENSUS", "live", 0), ("N
                                 NOW - timedelta(days=days, minutes=40), strategy_id=sid), mode)
 STORE.event("INFO", "POSITION_EXIT_EDITED", strategy_id="NIFTY_INDEX_CONSENSUS", trade_id="LOG0",
             action="index_consensus_control:modify-position", changes={"target_price": [140.0, 150.0]})
-server = DashboardServer("127.0.0.1", PORT, "op", "pw", status, control, candles_provider=candles, store=STORE)
+def autopsy(trade_id):
+    """Trade details for the preview: the mock trade over its mock candles."""
+    from quick_scalp_live.trade_autopsy import compute
+    row = next((t for t in TRADES if t["trade_id"] == trade_id), None)
+    if row is None:
+        return {"ok": False, "status_code": 404, "error": "Trade not found"}
+    strike = next((int(part) for part in row["symbol"].split("-") if part.isdigit()), None)
+    trade = dict(row, strike=strike)
+    index = SERIES["51" if row["strategy_id"].startswith("SENSEX_") else "13"]
+    return compute(trade, SERIES.get(row["security_id"], []), index, now=NOW)
+
+
+server = DashboardServer("127.0.0.1", PORT, "op", "pw", status, control, candles_provider=candles, store=STORE,
+                         autopsy_provider=autopsy)
 server.start()
 print("READY", PORT, flush=True)
 while True:

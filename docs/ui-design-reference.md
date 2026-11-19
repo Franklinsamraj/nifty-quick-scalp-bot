@@ -189,7 +189,7 @@ Symbol and P&L, `₹285.95 → ₹914`, then a bar from bought to best.
 
 **Here:** the position box has most of these. *Planned:* kept of peak, index peak/low, prem/idx pt, in at, and days to expiry. The autopsy endpoint (§6) already returns them for open trades.
 
-## 6. Trade autopsy (modal) — Backend done
+## 6. Trade autopsy (modal) — Done
 
 Opened from any trade row. The header shows the side chip, strike, `₹197.5 → ₹166.1`, entry and exit time, held time, P&L and a close button.
 
@@ -224,7 +224,7 @@ The window is entry minute → exit minute (now, for an open trade). `qty` is th
 | Quantity | quantity and entry type | `trade.quantity` |
 | Footer | contract ids and session id | `trade.security_id`, `trade.trade_id` |
 
-The response also includes 1m `chart.option` and `chart.index` candles, from 20 minutes before entry to 20 minutes after exit, for a mini chart in the modal. *Planned:* the modal UI.
+The response also includes 1m `chart.option` and `chart.index` candles, from 20 minutes before entry to 20 minutes after exit, for the modal's mini chart. **UI (Done):** on `/updated`, clicking any row in a card's "Today's trades" opens the modal. It retries while candles load, and Escape or × closes it. *Planned:* open it from the Trade log page too.
 
 ## 7. "The record" (per-strategy, multi-day) — Planned
 
@@ -284,7 +284,7 @@ The lesson for this bot: one card, detail page and record design serves every st
 
 ## 9. Build order agreed so far
 1. Nav rail, dark theme, compact cards, chart conditions (**done**, commit `7f03d2c`).
-2. Trade autopsy: endpoint (**done**), then the modal UI.
+2. Trade autopsy: endpoint and modal (**done**).
 3. "The record" per strategy (§7).
 4. Home extras: hero widget, register, medal shelf, banked-today list, insight cards (§3).
 5. Desk filters and cards/table view (§4.2), session-detail header and countdown (§5).

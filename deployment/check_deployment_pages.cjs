@@ -163,6 +163,14 @@ const until = async (page, fn, arg, timeout = 10000) => {
       await page.click('#chartTf [data-t="1"]');
       await waiting.locator('details.trades summary').click();
       assert((await waiting.locator('tbody tr').count()) >= 2, 'today trades listed');
+      // a trade row opens its autopsy: option and index travel, tracking and a 1m chart
+      await waiting.locator('tr[data-trade]').first().click();
+      await page.waitForSelector('#apBody .aptile');
+      assert((await page.locator('#apBody .aptile').count()) >= 20, 'autopsy tiles');
+      assert(/How far each one travelled/.test(await page.textContent('#apBody')), 'travel section');
+      await page.waitForSelector('#apChart canvas');
+      await page.keyboard.press('Escape');
+      assert(await page.evaluate(() => document.getElementById('ap').hidden), 'Escape closes the trade details');
 
       // Paper view
       await page.click('#viewSwitch [data-view="paper"]');
