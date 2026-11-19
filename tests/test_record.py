@@ -115,3 +115,21 @@ def test_record_endpoint_reads_the_trade_log(tmp_path):
     assert body["ok"] and body["result"]["trades"] == 0 and body["strategies"] == []
     assert client.get("/api/record?execution_mode=nope", auth=("op", "pw")).status_code == 422
     assert client.get("/record", auth=("op", "pw")).status_code == 200
+
+
+def test_periods_streak_and_costs():
+    out = compute(ROWS, now=D2 + timedelta(hours=5))          # Wed 18 Nov 2026
+    p = out["periods"]
+    assert p["today"]["date"] == "2026-11-18" and p["today"]["net"] == 1300.0 and p["today"]["trades"] == 1
+    assert p["today"]["high"] == 1300.0 and p["today"]["kept_pct"] == 100.0
+    assert p["this_week"]["net"] == 0.0 and p["this_week"]["trades"] == 4
+    assert [d["date"] for d in p["this_week"]["days"]][:3] == ["2026-11-16", "2026-11-17", "2026-11-18"]
+    assert p["this_week"]["days"][1]["net"] == -1300.0 and p["last_week"]["trades"] == 0
+    assert p["this_month"]["trades"] == 4 and p["last_month"]["trades"] == 0
+    assert p["streak"] == {"kind": "W", "count": 1}
+    assert p["worst_trade"] == {"pnl": -1300.0, "symbol": "NIFTY 23 NOV 25150 CALL", "date": "2026-11-17"}
+    assert p["best_day"] == {"pnl": 1300.0, "date": "2026-11-18"}
+    assert p["high_water"]["value"] == 650.0 and p["lowest"]["value"] == -1300.0
+    assert [d["date"] for d in p["last30"]] == ["2026-11-17", "2026-11-18"]
+    assert 0 < p["costs_per_trade"] < 200 and p["net_after_costs"] == round(0 - p["costs"], 2)
+    assert out["avg_day"] == 0.0

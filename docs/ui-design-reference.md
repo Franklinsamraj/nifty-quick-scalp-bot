@@ -318,9 +318,144 @@ NIFTY and SENSEX cards with the same fields as the premium bands.
 
 **Data here:** `trades.entry_price`, `side`, `profit_loss`, `symbol`, `entry_index_price` and `exit_index_price`. Capture and prem/pt cover only trades with index levels, and each card shows how many trades that is.
 
+## 11. The setups — "every setup, judged in points" — Planned
+
+Seen 19 Nov 2026. A ranking of every strategy configuration ("setup") by results.
+
+- **Header:** `THE SETUPS · 10 SHOWN`.
+- **Views:** Cards, Archive cards, Table, Form.
+- **Rank by:** Verdict, Points / leg, Total points, P&L ₹, Profit factor, Win %, Legs, Recent form, Form rating.
+- **Search:** "find a setup by name or setting".
+- **Toggles:** `hide setups with no legs`, `only KEEP ×`.
+- **Card:**
+  1. **Verdict chip:** `✓ KEEP` (green). Other verdicts are implied.
+  2. **Desk chip** (Zone / Index Options / Ultimatum).
+  3. **Name**, with `+3` for variants that ran under the same settings.
+  4. **P&L** large, with total points below (`+4620.8 PTS`).
+  5. **Settings line:** rule · timeframe · premium · sides · rule parameters · ladder · cap · end time.
+  6. **Sparkline** of the cumulative P&L, filled green or red.
+  7. **Four tiles:**
+     - PER LEG: mean option points per leg;
+     - PF: profit factor, as `1.9×`;
+     - WIN: win %;
+     - DIP: max drawdown in points.
+  8. **Footer:** `146 legs · 13 sessions · Fri, 25 Sept → Fri, 06 Nov`, form chips (`↗ improving lately`), and a per-book note (`paper +31.6 /leg · 146`).
+- **Verdict (inferred):** KEEP needs enough legs, a positive points-per-leg and a profit factor above 1. Under 20 legs there is no verdict (the Rulebook page uses the same threshold). Recent form compares the latest legs with earlier ones.
+- **Here:** a setup is a strategy id (built-in or deployment) plus its saved controls. Data comes from `trade_log` grouped by `strategy_id`. Points per leg = mean(exit − entry). DIP = max drawdown of cumulative points.
+
+## 12. Career overview — Done (`/overview`)
+
+A dashboard of all-time totals.
+
+**Hero:** `+₹16,01,950 · since 17 Aug 26 · 3448 trades · 32% win · 57 days · avg +₹24,402/day · today +₹3,42,937 (booked …, floating …) · 25 open`.
+
+**Period tiles:**
+
+| Tile | Content |
+|---|---|
+| CAREER | total, since, trades, win %, avg/day, booked + floating, sparkline |
+| TODAY | net; booked, floating, open, trades, win %; `▲ +₹4,54,540 10:30 · ▼ ₹0 · kept 75%` |
+| THIS WEEK | net, trades, `↑ ₹15,65,786 vs last`, booked/floating, Mon–Fri day bars |
+| THIS MONTH | net, trades, vs last month, booked/floating, a bar per week |
+
+**Stat tiles:**
+- **WIN RATE:** trades all-time.
+- **STREAK:** current, e.g. `1 L`, with best run and worst run.
+- **AVG DAY:** over N trading days.
+- **MAX LOSS:** the worst single trade, with symbol and date.
+- **BEST DAY and WORST DAY:** with dates.
+- **DEEPEST DIP:** from a high water.
+- **CE / PE:** calls net with puts net below.
+- **HIGH WATER:** career peak and date.
+- **LOWEST:** career low and date.
+- **PROFIT FACTOR:** with expectancy per trade.
+- **W / L:** counts, with avg win / avg loss.
+- **COSTS ≈:** estimated charges, `≈₹79/trade`.
+- **NET AFTER COSTS.**
+
+A "THE DAYS · LAST 30" bar chart follows.
+
+**Here:** the `/overview` page uses `GET /api/record` with its `periods` block (today, this week vs last, this month vs last, current streak, worst trade, last 30 days, career high and low dates). Costs use a flat per-order estimate of brokerage and taxes, labelled as an estimate. The dashboard's tile shows the Dhan trade-book estimate for today only.
+
+## 13. The Clock — "when the money is made" — Planned
+
+- **Filters:** WHEN (30 days, 90 days, 180 days, 1 year, All time); INDEX (NIFTY + SENSEX, NIFTY, SENSEX, Everything); BOOK (All, Paper, Live); a count (`3448 legs · 57 trading days`); TIME BY (Entry time / Exit time); DESK (All desks / each desk).
+- **Radial dial:** half-hour slots from 09:15 to 15:30 arranged around a clock face. Each slot's colour and length show its P&L (green or red). The centre shows the hovered slot: `09:45–10:15 · +₹2,06,526 · 260 legs · 39% green`.
+- **Insight lines:**
+  - "Your best half-hour is 09:15–09:45: legs entered then made +₹7,29,259 on 424 legs, 44% green."
+  - "Your worst is 13:15–13:45: −₹2,19,873 on 269 legs, 20% green."
+  - "Entered before 12:15: +₹10,99,923 on 1680 legs · after: +₹1,68,799 on 1736 legs." (the split at the median entry time)
+  - "553 legs were held overnight: +₹13,72,779."
+  - "32 legs entered outside 09:15–15:30 (+₹1,22,217) are not on the dial."
+- **"If you stopped entering at…":** a curve of what you'd have ended on with no new trades from each time. Legs already open are kept as they closed.
+- **Here:** the record page has P&L by entry hour. The dial, half-hour slots and the stop-entering curve can all be computed from `trade_log`.
+
+## 14. Rulebook Lab — "what if you had followed a rule?" — Planned
+
+Real P&L replayed under rules you switch on.
+
+- **Filters:** WHEN / INDEX / BOOK, as on The Clock.
+- **Presets ("START FROM"):** As traded, No entries from 13:30, Book a leg at +₹10k, Morning only, Day stop −₹15k, 3 legs a day, Tilt guard, Combined, Your rulebook.
+- **The rulebook (toggles):**
+  - WHAT RUNS: Desks;
+  - WHEN: No entries before, No new entries from, Skip weekdays;
+  - KNOWN AT 09:15: Skip days that open (with a gap), Skip expiry days;
+  - HOW MUCH: Max legs a day, Stop for the day at a booked loss of …, a day target, a tilt stop (after N losses), a cool-down.
+- **The result:**
+  - the P&L under the rulebook vs as traded, with a `no change` chip and `0 of 3451 legs skipped · over 57 trading days`;
+  - a cumulative chart of as traded (dashed) vs the rulebook (solid), with the difference shaded;
+  - tiles of P&L, legs, win rate, worst day, deepest dip and green days, each as "as traded → rulebook".
+- **Every setting:** a table with SETTING (and the names it ran under), BOOK, LEGS KEPT, AS TRADED, RULEBOOK, CHANGE, DAY TEST and HALVES.
+  - **REPLAY:** "Each setting alone" (as if the rule ran on that session only) or "Inside the whole book" (the combined replay, sliced).
+  - **Footnote:** "a setting = every session that ran with the same settings (size and expiry aside), live and paper apart… Day test: the share of reshuffled day sets the rulebook stays ahead; halves: ✓ helped · ✗ hurt, older then newer. Under 20 legs there is no verdict."
+- **Here:** a pure replay over `trade_log`. Each rule is a filter on legs: time windows, weekday, gap or expiry days (needs the 09:15 open vs the previous close), legs per day, and a day stop or target applied in exit order. It's display only and never changes how the bot trades.
+
+## 15. Signal Funnel — "what became of every signal" — Planned
+
+- **Funnel bars:**
+
+  | Stage | Count | Leaks to the next stage |
+  |---|---|---|
+  | Rule fired | 3754 (100%) | −14 skipped (side busy), −255 missed |
+  | Raised an entry | 3485 (93%) | −19 raised, no leg |
+  | Became a leg | 3466 (92%) | −24 still open |
+  | Closed | 3442 (92%) | −2348 closed red |
+  | Closed green | 1094 (29%) | |
+
+- **Tiles:**
+  - SIGNAL → LEG 92%;
+  - SIGNAL → GREEN 29% ("the legs booked +₹13,55,156");
+  - BIGGEST LEAK BEFORE A LEG (`255 missed`: the rule entered but no order was raised);
+  - SIGNAL TO FILL (`2 s` median, `9 in 10 within 8 s`).
+- **Desk by desk:** a stacked bar per desk (closed green, closed red, still open, raised no leg, missed, skipped side busy, refused), with counts and P&L.
+- **Matching rule:** "A raised signal became the leg of the same session and side whose own signal time is within a minute of it … else the first that went in within 2 minutes."
+- **Here:** the parts already exist:
+  - signals: `ENTRY_DECISION` events (decision trace) and `order_intents` with role ENTRY and status FAILED/REJECTED/FILLED;
+  - refusals: `outcome_reason` (for example the margin refusals found on 18 Nov);
+  - legs: `trades`;
+  - signal to fill: the intent's `created_at` → the trade's `entry_time`, plus the `ENTRY_EXECUTION_LATENCY` event.
+
+  This page would have shown the margin-refusal problem directly.
+
+## 16. Chart Desk — manual trading from the chart — Not planned without approval
+
+- **Session tabs:** `NIFTY 24550 CE 5m PAPER`, `SENSEX 82300 CE 5m PAPER`, and `+ NEW SESSION`.
+- **Header:** contract, LTP and day change, day range bar, OPEN P&L, BOOKED TODAY, FEED LIVE, `AUTO SQ-OFF 03:15 PM`, STOP.
+- **Chart:** a candle-close countdown (`5m 04:50`) and draggable lines: TARGET (`250.39 · +44.94 · +21.87% · +₹2,921.10`), ENTRY (`205.45 · R:R 1 : 1.28 · 65 QTY`), STOP (`170.35 · −35.10 · −17.08% · −₹2,281.50`). A shaded risk/reward box sits between the lines.
+- **SETUPS panel (draft):**
+  - an R:R slider;
+  - TARGET / ENTRY / STOP steppers with ₹ outcomes;
+  - QUANTITY;
+  - STOP EXITS ON: Touch / Candle close;
+  - ENTER WITH: Market / Limit / Both / Now;
+  - `ARM — WATCH FOR ENTRY`.
+- **Ledger strip:** NET, W·L, WIN RATE, PROFIT FACTOR, AVG WIN·LOSS, BEST·WORST.
+- **Here:** this places orders. CLAUDE.md requires approval before adding or changing live order paths, so it is recorded for reference only. The candle-close countdown and the price-line labels with ₹ outcomes can be reused on our charts without order placement.
+
 ## 9. Build order agreed so far
 1. Nav rail, dark theme, compact cards, chart conditions (**done**, commit `7f03d2c`).
 2. Trade autopsy: endpoint and modal (**done**).
 3. "The record" per strategy (§7), with the options-edge cuts (§10) (**done**).
-4. Home extras: hero widget, register, medal shelf, banked-today list, insight cards (§3).
+4. Home extras: hero widget, register, medal shelf, banked-today list, insight cards (§3), and the career overview (§12).
 5. Desk filters and cards/table view (§4.2), session-detail header and countdown (§5).
+6. Then, by value: Signal funnel (§15), The Clock (§13), Rulebook Lab (§14), Setups ranking (§11). Chart Desk (§16) only with explicit approval, because it places orders.

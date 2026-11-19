@@ -221,6 +221,10 @@ class DashboardServer:
         def record_page():
             return page('record.html')
 
+        @self.app.get('/overview', response_class=HTMLResponse, dependencies=[auth])
+        def overview_page():
+            return page('overview.html')
+
         @self.app.get('/assets/nav.js', dependencies=[auth])
         def nav_script():
             from pathlib import Path

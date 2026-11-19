@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import Any, Iterable
 from zoneinfo import ZoneInfo
 
@@ -55,6 +55,86 @@ def exit_reason_group(reason: Any) -> str:
     text = re.sub(r"[@₹]?\s*(?<![A-Za-z\d])[-+]?\d[\d,.:]*(?![A-Za-z\d])\s*(pts?|%)?", " ", text, flags=re.I)
     text = re.sub(r"\s{2,}", " ", text).strip(" ;:-·,")
     return text[:1].upper() + text[1:] if text else "Unrecorded"
+
+
+def estimate_costs(trade: dict[str, Any]) -> float:
+    """Approximate charges for one round trip (two orders), at the rates the runner's
+    intraday estimate uses (``TradingBot._estimate_intraday_option_charges``)."""
+    buy = trade["entry"] * trade["quantity"]
+    sell = (trade["exit"] or 0.0) * trade["quantity"]
+    rate = 0.000325 if trade["index"] == "SENSEX" else 0.0003503
+    exchange, sebi, brokerage = (buy + sell) * rate, (buy + sell) * 0.000001, 40.0
+    return brokerage + sell * 0.001 + buy * 0.00003 + exchange + sebi + 0.18 * (brokerage + exchange + sebi)
+
+
+def _period(trades: list[dict[str, Any]]) -> dict[str, Any]:
+    """Net, trades and win rate, plus the running high / low of the period."""
+    out = _stats(trades)
+    run = high = low = 0.0
+    high_at = low_at = None
+    for trade in trades:
+        run += trade["pnl"]
+        if run > high:
+            high, high_at = run, trade["exited"].isoformat()
+        if run < low:
+            low, low_at = run, trade["exited"].isoformat()
+    out.update(high=_round(high), high_at=high_at, low=_round(low), low_at=low_at,
+               kept_pct=_round(run / high * 100, 1) if high > 0 else None)
+    return out
+
+
+def _periods(closed: list[dict[str, Any]], day_rows: list[dict[str, Any]], equity: list[dict[str, Any]],
+             today: date) -> dict[str, Any]:
+    week_start = today - timedelta(days=today.weekday())
+    last_week = week_start - timedelta(days=7)
+    month_start = today.replace(day=1)
+    last_month = (month_start - timedelta(days=1)).replace(day=1)
+    on = lambda trade: date.fromisoformat(trade["trading_date"])
+    between = lambda start, end: [t for t in closed if start <= on(t) < end]
+    this_week = between(week_start, today + timedelta(days=1))
+    this_month = between(month_start, today + timedelta(days=1))
+    week_days = []
+    for offset in range(5):
+        day = week_start + timedelta(days=offset)
+        mine = [t for t in this_week if on(t) == day]
+        week_days.append({"date": day.isoformat(), "net": _round(sum(t["pnl"] for t in mine)), "trades": len(mine)})
+    month_weeks, cursor = [], month_start - timedelta(days=month_start.weekday())
+    while cursor <= today:
+        mine = [t for t in this_month if cursor <= on(t) < cursor + timedelta(days=7)]
+        month_weeks.append({"week_of": max(cursor, month_start).isoformat(), "net": _round(sum(t["pnl"] for t in mine)),
+                            "trades": len(mine)})
+        cursor += timedelta(days=7)
+    # Current streak: consecutive wins or losses ending with the latest closed trade.
+    streak_kind, streak = None, 0
+    for trade in reversed(closed):
+        kind = "W" if trade["pnl"] > 0 else "L" if trade["pnl"] < 0 else None
+        if kind is None or (streak_kind and kind != streak_kind):
+            break
+        streak_kind, streak = kind, streak + 1
+    worst = min(closed, key=lambda t: t["pnl"], default=None)
+    best_trade = max(closed, key=lambda t: t["pnl"], default=None)
+    best_day = max(day_rows, key=lambda d: d["pnl"], default=None)
+    worst_day = min(day_rows, key=lambda d: d["pnl"], default=None)
+    high_water = max(equity, key=lambda p: p["value"], default=None)
+    lowest = min(equity, key=lambda p: p["value"], default=None)
+    costs = sum(estimate_costs(t) for t in closed)
+    return {
+        "today": {"date": today.isoformat(), **_period([t for t in closed if on(t) == today])},
+        "this_week": {**_period(this_week), "days": week_days},
+        "last_week": _stats(between(last_week, week_start)),
+        "this_month": {**_period(this_month), "weeks": month_weeks},
+        "last_month": _stats(between(last_month, month_start)),
+        "streak": {"kind": streak_kind, "count": streak},
+        "worst_trade": {"pnl": _round(worst["pnl"]), "symbol": worst["symbol"], "date": worst["trading_date"]} if worst else None,
+        "best_trade": {"pnl": _round(best_trade["pnl"]), "symbol": best_trade["symbol"], "date": best_trade["trading_date"]} if best_trade else None,
+        "best_day": {"pnl": best_day["pnl"], "date": best_day["date"]} if best_day else None,
+        "worst_day": {"pnl": worst_day["pnl"], "date": worst_day["date"]} if worst_day else None,
+        "high_water": {"value": high_water["value"], "time": high_water["time"]} if high_water and high_water["value"] > 0 else None,
+        "lowest": {"value": lowest["value"], "time": lowest["time"]} if lowest and lowest["value"] < 0 else None,
+        "last30": [{"date": d["date"], "pnl": d["pnl"], "trades": d["trades"]} for d in day_rows[-30:]],
+        "costs": _round(costs), "costs_per_trade": _round(costs / len(closed)) if closed else None,
+        "net_after_costs": _round(sum(t["pnl"] for t in closed) - costs),
+    }
 
 
 def _stats(trades: list[dict[str, Any]]) -> dict[str, Any]:
@@ -213,6 +293,7 @@ def compute(rows: Iterable[dict[str, Any]], *, now: datetime | None = None) -> d
     abs_premium = sum(abs(t["premium_pct"]) for t in levered) / len(levered) if levered else None
     abs_index = sum(abs(t["index_pct"]) for t in levered) / len(levered) if levered else None
 
+    periods = _periods(closed, day_rows, equity, now.astimezone(IST).date())
     win_run, loss_run = _runs(pls)
     gross_win, gross_loss = sum(wins), -sum(losses)
     return {
@@ -251,6 +332,8 @@ def compute(rows: Iterable[dict[str, Any]], *, now: datetime | None = None) -> d
             "turnover": _round(turnover),
         },
         "equity": equity,
+        "periods": periods,
+        "avg_day": _round(sum(pls) / len(days)) if days else None,
         "ran": {"covered": len(ran), "of": len(closed), "available": _round(available),
                 "booked": _round(booked_ran), "given_back": _round(max(0.0, available - booked_ran)),
                 "trades": ran_rows[-60:]},

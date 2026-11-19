@@ -909,3 +909,25 @@ def test_unused_supertrend_workers_can_be_disabled_but_open_positions_stay_manag
     bot.nifty_st_arm_worker.position = object()
     bot.sensex_index_consensus_worker.position = object()
     assert bot._st_arm_active and bot._sensex_st_active
+
+
+def test_day_high_and_low_of_total_pnl_are_tracked_with_times(tmp_path, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr('quick_scalp_live.runner.time_module.monotonic', lambda: clock[0])
+    store = StateStore(tmp_path / 'state.sqlite3')
+    bot = object.__new__(TradingBot)
+    bot.store = store
+    day = date(2026, 11, 19)
+    for total in (0.0, 1500.0, -400.0, 900.0):
+        values = {'live': {'realized_pnl': 0.0, 'open_count': 1, 'open_pnl': total, 'total_pnl': total}}
+        bot._track_floating_peaks(day, values)
+    live = values['live']
+    assert (live['total_pnl_high'], live['total_pnl_low']) == (1500.0, -400.0)
+    assert live['total_pnl_high_at'] and live['total_pnl_low_at']
+    clock[0] += 31
+    bot._track_floating_peaks(day, values)                    # saved
+    again = object.__new__(TradingBot)
+    again.store = store
+    values = {'live': {'realized_pnl': 0.0, 'open_count': 0, 'total_pnl': 100.0}}
+    again._track_floating_peaks(day, values)
+    assert (values['live']['total_pnl_high'], values['live']['total_pnl_low']) == (1500.0, -400.0)

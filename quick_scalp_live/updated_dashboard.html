@@ -267,6 +267,45 @@ tr.trow{cursor:pointer}tr.trow:hover td{background:var(--soft)}
 .apcols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));gap:12px}
 #apChart{height:240px;border:1px solid var(--border);border-radius:10px}
 .apfoot{color:var(--muted);font:11px var(--mono);overflow-wrap:anywhere}
+
+/* ---------- home extras: hero, insights, today band ---------- */
+.hero{display:grid;grid-template-columns:1fr auto;gap:4px 14px;align-items:center;background:linear-gradient(135deg,color-mix(in srgb,var(--accent) 9%,var(--panel)),var(--panel) 60%);border:1px solid var(--border);border-radius:16px;padding:12px 18px;margin:0 0 10px;box-shadow:var(--shadow)}
+.hero:empty{display:none}
+.hero .hmood{grid-column:1/-1;color:var(--muted);font-size:12px}
+.hero .hrow{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;min-width:0}
+.hero .hbig{font-size:34px;font-weight:900;line-height:1.05;font-variant-numeric:tabular-nums;letter-spacing:-.5px}
+.hero .badge{border:1px solid currentColor;border-radius:8px;padding:2px 9px;font:800 11px var(--mono);letter-spacing:1px}
+.hero .hline{grid-column:1/-1;color:var(--muted);font-size:12.5px;font-variant-numeric:tabular-nums;display:flex;flex-wrap:wrap;gap:2px 14px}
+.hero .hline b{color:var(--text)}
+.hero .grade{width:46px;height:46px;border-radius:50%;border:2px solid currentColor;display:flex;align-items:center;justify-content:center;font:900 20px var(--mono);grid-row:2;grid-column:2}
+.insights{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:8px;margin:0 0 10px}
+.insights:empty{display:none}
+.insight{display:flex;gap:10px;align-items:flex-start;background:var(--panel);border:1px solid var(--border);border-left:3px solid var(--warn);border-radius:12px;padding:8px 12px;font-size:12.5px}
+.insight.good{border-left-color:var(--up)}.insight.bad{border-left-color:var(--down)}
+.insight .itag{font:800 10px var(--mono);letter-spacing:.8px;text-transform:uppercase;border:1px solid var(--border);border-radius:6px;padding:1px 6px;white-space:nowrap;color:var(--warn)}
+.insight.good .itag{color:var(--up)}.insight.bad .itag{color:var(--down)}
+details.today>summary{cursor:pointer;list-style:none}details.today>summary::-webkit-details-marker{display:none}
+details.today>summary h2::after{content:' ▾';font-size:11px}details.today:not([open])>summary h2::after{content:' ▸'}
+.todaygrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:12px;margin-top:4px}
+.tcol{background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:10px 12px;min-width:0;box-shadow:var(--shadow)}
+.tcol h3{margin:0 0 6px;font:800 11px var(--mono);letter-spacing:1px;text-transform:uppercase}
+.tlist{max-height:330px;overflow:auto}
+.rg{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:1px 10px;padding:6px 0;border-bottom:1px solid var(--border);font-size:12.5px}
+.rg:last-child{border-bottom:0}.rg b.n{font-variant-numeric:tabular-nums;text-align:right}
+.rg .t{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rg .s{color:var(--muted);font-size:11.5px;font-variant-numeric:tabular-nums}
+.rg .rb{grid-column:1/-1;height:3px;border-radius:3px;background:var(--soft);overflow:hidden;margin-top:3px}.rg .rb i{display:block;height:100%}
+.md,.bkr{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:2px 10px;align-items:center;padding:6px 4px;border-bottom:1px solid var(--border);font-size:12.5px;cursor:pointer;border-radius:8px}
+.md:hover,.bkr:hover{background:var(--soft)}.md:last-child,.bkr:last-child{border-bottom:0}
+.md .rk{font:700 11px var(--mono);color:var(--muted);min-width:22px}
+.md .sym,.bkr .sym{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.md .who,.bkr .who{grid-column:2;color:var(--muted);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.md b,.bkr b.pl{font-variant-numeric:tabular-nums;text-align:right}
+.bkr{grid-template-columns:minmax(0,1fr) auto}.bkr .who,.bkr .ln{grid-column:1/-1}
+.bkr .ln{color:var(--muted);font-size:11.5px;font-variant-numeric:tabular-nums}
+.bkr .why{grid-column:1/-1;font-size:11.5px}.bkr .why span{font:700 10px var(--mono);letter-spacing:.6px;color:var(--muted)}
+.sidechip{font:700 10px var(--mono);border:1px solid var(--border);border-radius:5px;padding:0 5px;margin-left:5px}
+.sidechip.ce{color:var(--up);border-color:color-mix(in srgb,var(--up) 45%,var(--border))}.sidechip.pe{color:var(--down);border-color:color-mix(in srgb,var(--down) 45%,var(--border))}
 </style>
 </head>
 <body>
@@ -287,6 +326,8 @@ tr.trow{cursor:pointer}tr.trow:hover td{background:var(--soft)}
 <main>
   <div class="banner" id="banner" role="alert"></div>
   <div class="alerts" id="alerts" aria-live="polite"></div>
+  <section class="hero" id="hero" aria-label="Today at a glance"></section>
+  <div class="insights" id="insights" aria-live="polite"></div>
   <div class="moneystrip">
     <section class="summary" id="summary" aria-label="Day summary"></section>
     <section class="summary funds" id="funds" aria-label="Dhan account funds"></section>
@@ -331,6 +372,16 @@ tr.trow{cursor:pointer}tr.trow:hover td{background:var(--soft)}
     <section id="posSec" aria-labelledby="posTitle">
       <div class="sechead"><h2 id="posTitle">Open positions</h2><span class="count" id="posCount">0</span></div>
       <div class="posgrid" id="positions"></div>
+    </section>
+    <section id="todaySec" aria-labelledby="todayTitle">
+      <details class="today" id="todayBox" open>
+        <summary class="sechead"><h2 id="todayTitle">Today</h2><span class="dim" id="todaySum"></span></summary>
+        <div class="todaygrid">
+          <div class="tcol"><h3>The register</h3><div id="register"></div></div>
+          <div class="tcol"><h3>The medal shelf <span class="dim">· big to small</span></h3><div class="tlist" id="medals"></div></div>
+          <div class="tcol"><h3>Banked today <span class="dim" id="bankedCount"></span></h3><div class="tlist" id="banked"></div></div>
+        </div>
+      </details>
     </section>
     <section id="chartPane" aria-labelledby="chartTitle">
       <div class="charthead">
@@ -1402,7 +1453,7 @@ function closeAutopsy(){var el=$('ap');if(el)el.hidden=true;AP.id=null;clearTime
 document.addEventListener('keydown',function(e){if(e.key==='Escape'&&AP.id)closeAutopsy()});
 // Capture phase: a trade row opens its details without also selecting the card for the charts.
 document.addEventListener('click',function(e){
-  var row=e.target&&e.target.closest&&e.target.closest('tr[data-trade]');if(!row)return;
+  var row=e.target&&e.target.closest&&e.target.closest('[data-trade]');if(!row)return;
   e.stopPropagation();openAutopsy(row.getAttribute('data-trade'));
 },true);
 function openAutopsy(id){
@@ -1503,6 +1554,107 @@ function renderAutopsy(d){
     }catch(e){}
   }
 }
+
+/* ---------- home extras: hero, insights, register, medal shelf, banked today ---------- */
+try{var savedToday=localStorage.getItem('dash-today-open');if(savedToday==='0')document.getElementById('todayBox').open=false}catch(e){}
+document.getElementById('todayBox').addEventListener('toggle',function(){try{localStorage.setItem('dash-today-open',this.open?'1':'0')}catch(e){}});
+function todayTrades(status){
+  return ((status.recent&&status.recent.trades)||[]).filter(function(t){return String(t.execution_mode||'paper').toLowerCase()===view});
+}
+function strategyName(id){var m=byKey[id];if(m)return m.def.title;
+  var dep=((lastStatus&&lastStatus.deployments)||[]).filter(function(r){return r.strategy_id===id})[0];
+  return dep&&dep.deployment&&dep.deployment.name?dep.deployment.name:id}
+function indexIdOf(symbol){return /^SENSEX/i.test(String(symbol||''))?'51':'13'}
+function indexNameOf(symbol){return /^SENSEX/i.test(String(symbol||''))?'Sensex':'Nifty'}
+function heldFor(t){var a=new Date(t.entry_time),b=t.exit_time?new Date(t.exit_time):new Date();var m=Math.max(0,Math.round((b-a)/60000));
+  return isNaN(m)?'':(m>=60?Math.floor(m/60)+'h '+(m%60)+'m':m+'m')}
+function sideChip(side){var c=String(side).toUpperCase()==='CALL';return '<span class="sidechip '+(c?'ce':'pe')+'">'+(c?'CE':'PE')+'</span>'}
+function grade(kept){if(kept===null)return null;return kept>=80?'A':kept>=60?'B':kept>=40?'C':kept>=20?'D':'E'}
+var homeSig='';
+function renderHome(models,status){
+  var trades=todayTrades(status),closed=trades.filter(function(t){return t.status==='CLOSED'}),open=trades.filter(function(t){return t.status!=='CLOSED'});
+  var led=(status.pnl_by_mode||{})[view]||{};
+  var sig=JSON.stringify([view,trades.map(function(t){return [t.trade_id,t.status,t.profit_loss,t.ltp]}),led.total_pnl,led.total_pnl_high,led.total_pnl_low,
+    models.map(function(m){return [m.def.key,m.net,m.pos&&m.pos.last_price]}),status.index_prices]);
+  if(sig===homeSig)return;homeSig=sig;
+  renderHero(led,closed,open);
+  renderInsights(closed,open,led,status);
+  renderRegister(models,trades);
+  renderMedals(closed);
+  renderBanked(closed);
+  var wins=closed.filter(function(t){return (num(t.profit_loss)||0)>0}).length;
+  setText($('todaySum'),closed.length+' closed · '+wins+'W / '+(closed.length-wins)+'L · '+open.length+' open');
+}
+function renderHero(led,closed,open){
+  var net=num(led.total_pnl)||0,booked=num(led.realized_pnl)||0,floating=num(led.open_pnl)||0;
+  var hi=num(led.total_pnl_high),lo=num(led.total_pnl_low);
+  var kept=hi!==null&&hi>0?Math.max(0,Math.min(100,net/hi*100)):null,g=closed.length||open.length?grade(kept):null;
+  var badge=!closed.length&&!open.length?['CLEAN SLATE','']:net>0&&kept!==null&&kept>=70?['IN FORM','pos']:net>0?['IN THE GREEN','pos']:net<0?['IN THE RED','neg']:['FLAT',''];
+  var wins=closed.filter(function(t){return (num(t.profit_loss)||0)>0}).length;
+  var mood=!closed.length&&!open.length?'Clean slate — waiting for the first signal.':
+    (open.length?open.length+' open · ':'')+closed.length+' closed today'+(closed.length?' · '+wins+' won, '+(closed.length-wins)+' lost':'');
+  setHtml($('hero'),'<div class="hmood">'+esc(mood)+' · '+esc(view.toUpperCase())+'</div>'+
+    '<div class="hrow"><span class="badge '+badge[1]+'">'+badge[0]+'</span><b class="hbig '+cls(net)+'">'+esc(sgn(net))+'</b></div>'+
+    (g?'<div class="grade '+(g<='B'?'pos':g==='C'?'warnc':'neg')+'" title="Kept '+kept.toFixed(0)+'% of the day\'s high: A ≥80%, B ≥60%, C ≥40%, D ≥20%">'+g+'</div>':'')+
+    '<div class="hline"><span>booked <b class="'+cls(booked)+'">'+esc(sgn(booked))+'</b></span><span>floating <b class="'+cls(floating)+'">'+esc(sgn(floating))+'</b></span>'+
+    (hi!==null?'<span>▲ high <b class="'+cls(hi)+'">'+esc(sgn(hi))+'</b> '+esc(hhmm(led.total_pnl_high_at))+'</span>':'')+
+    (lo!==null?'<span>▼ low <b class="'+cls(lo)+'">'+esc(sgn(lo))+'</b> '+esc(hhmm(led.total_pnl_low_at))+'</span>':'')+
+    (kept!==null?'<span>kept <b>'+kept.toFixed(0)+'%</b> of the high</span>':'')+'</div>');
+}
+// Plain-language notes from today's trades. Each appears only when its pattern is present.
+function renderInsights(closed,open,led,status){
+  var out=[],prices=status.index_prices||{};
+  ['CALL','PUT'].forEach(function(side){
+    var losses=closed.filter(function(t){return t.side===side&&(num(t.profit_loss)||0)<0});
+    if(losses.length<3)return;
+    var first=losses.slice().sort(function(a,b){return String(a.entry_time).localeCompare(String(b.entry_time))})[0];
+    var from=num(first.entry_index_price),to=num(prices[indexIdOf(first.symbol)]);
+    if(from===null||to===null)return;
+    var against=side==='CALL'?to<from:to>from;if(!against)return;
+    var lost=losses.reduce(function(a,t){return a+(num(t.profit_loss)||0)},0),name=indexNameOf(first.symbol);
+    out.push(['bad','Wrong side',losses.length+' '+(side==='CALL'?'CE':'PE')+' losses ('+sgn(lost)+') while '+name+' '+(to>from?'rose':'fell')+' from '+from.toFixed(0)+' to '+to.toFixed(0)+'. Buying '+(side==='CALL'?'calls into a fall':'puts into a rally')+' keeps paying the stop.']);
+  });
+  // Re-entries on the same side within 5 minutes of a losing exit, which also lost.
+  var byStrat={};closed.forEach(function(t){(byStrat[t.strategy_id+'|'+t.side]=byStrat[t.strategy_id+'|'+t.side]||[]).push(t)});
+  var repeat=[],repeatLoss=0;
+  Object.keys(byStrat).forEach(function(k){var list=byStrat[k].slice().sort(function(a,b){return String(a.entry_time).localeCompare(String(b.entry_time))});
+    for(var i=1;i<list.length;i++){var prev=list[i-1],cur=list[i];
+      if((num(prev.profit_loss)||0)<0&&(num(cur.profit_loss)||0)<0&&prev.exit_time&&(new Date(cur.entry_time)-new Date(prev.exit_time))<=5*60000){repeat.push(cur);repeatLoss+=num(cur.profit_loss)||0}}});
+  if(repeat.length>=2)out.push(['bad','Re-entry trap',repeat.length+' re-entries within 5 minutes of a losing exit also lost ('+sgn(repeatLoss)+'). The same setup stopped out again.']);
+  var hi=num(led.total_pnl_high),net=num(led.total_pnl);
+  if(hi!==null&&net!==null&&hi>=2000&&net<hi*0.5)out.push(['warn','Gave back','The day reached '+sgn(hi)+' at '+hhmm(led.total_pnl_high_at)+' and is now '+sgn(net)+': '+inr(hi-net)+' given back, '+Math.max(0,net/hi*100).toFixed(0)+'% kept.']);
+  var sums={};closed.forEach(function(t){sums[t.strategy_id]=(sums[t.strategy_id]||0)+(num(t.profit_loss)||0)});
+  var ids=Object.keys(sums);
+  if(ids.length>=2){ids.sort(function(a,b){return sums[b]-sums[a]});var best=ids[0],worst=ids[ids.length-1];
+    if(sums[best]>0&&sums[worst]<0)out.push(['good','Best and worst',strategyName(best)+' leads with '+sgn(sums[best])+'; '+strategyName(worst)+' is '+sgn(sums[worst])+'.'])}
+  setHtml($('insights'),out.slice(0,3).map(function(i){return '<div class="insight '+i[0]+'"><span class="itag">'+esc(i[1])+'</span><span>'+esc(i[2])+'</span></div>'}).join(''));
+}
+function renderRegister(models,trades){
+  var rows=models.filter(function(m){return m.trades.length||m.pos||m.group==='wait'}).slice().sort(function(a,b){return b.net-a.net});
+  if(!rows.length){setHtml($('register'),'<div class="dim">No '+esc(view)+' strategy is running.</div>');return}
+  var mx=Math.max.apply(null,rows.map(function(m){return Math.abs(m.net)}).concat([1]));
+  setHtml($('register'),rows.map(function(m){var path=dayPath(m),openN=m.pos?1:0;
+    return '<div class="rg"><span class="t">'+esc(m.def.title)+'</span><b class="n '+cls(m.net)+'">'+esc(sgn(m.net))+'</b>'+
+      '<span class="s">'+m.closedCount+'t · '+openN+'o · '+m.wins+'W/'+m.losses+'L</span><span class="s">▲ '+esc(sgn(path.peak))+' · ▼ '+esc(sgn(path.low))+'</span>'+
+      '<span class="rb"><i style="width:'+Math.max(2,Math.abs(m.net)/mx*100).toFixed(1)+'%;background:'+(m.net>=0?'var(--up)':'var(--down)')+'"></i></span></div>'}).join(''));
+}
+function renderMedals(closed){
+  if(!closed.length){setHtml($('medals'),'<div class="dim">No closed trades yet.</div>');return}
+  var list=closed.slice().sort(function(a,b){return (num(b.profit_loss)||0)-(num(a.profit_loss)||0)});
+  setHtml($('medals'),list.map(function(t,i){var pts=num(t.exit_price)!==null&&num(t.entry_price)!==null?num(t.exit_price)-num(t.entry_price):null;
+    return '<div class="md" data-trade="'+esc(t.trade_id)+'" title="Open trade details"><span class="rk">'+(i+1)+'.</span><span class="sym">'+esc(shortSym(t.symbol))+sideChip(t.side)+'</span><b class="'+cls(t.profit_loss)+'">'+esc(sgn(t.profit_loss))+'</b>'+
+      '<span class="who">'+esc(strategyName(t.strategy_id))+(pts!==null?' · '+(pts>0?'+':'')+pts.toFixed(2)+' pts':'')+'</span></div>'}).join(''));
+}
+function renderBanked(closed){
+  setText($('bankedCount'),closed.length?'· '+closed.length:'');
+  if(!closed.length){setHtml($('banked'),'<div class="dim">Nothing banked yet today.</div>');return}
+  var list=closed.slice().sort(function(a,b){return String(b.exit_time).localeCompare(String(a.exit_time))});
+  setHtml($('banked'),list.map(function(t){var pin=num(t.entry_price),pout=num(t.exit_price),pts=pin!==null&&pout!==null?pout-pin:null;
+    return '<div class="bkr" data-trade="'+esc(t.trade_id)+'" title="Open trade details"><span class="sym">'+esc(shortSym(t.symbol))+sideChip(t.side)+'</span><b class="pl '+cls(t.profit_loss)+'">'+esc(sgn(t.profit_loss))+'</b>'+
+      '<span class="who">'+esc(strategyName(t.strategy_id))+' · qty '+esc(t.quantity)+' · held '+esc(heldFor(t))+'</span>'+
+      '<span class="ln">in '+hhmm(t.entry_time)+' → out '+hhmm(t.exit_time)+' · ₹'+px(pin)+' → ₹'+px(pout)+(pts!==null?' · pts '+(pts>0?'+':'')+pts.toFixed(2):'')+'</span>'+
+      (t.exit_reason?'<span class="why"><span>OUT BECAUSE</span> '+esc(t.exit_reason)+'</span>':'')+'</div>'}).join(''));
+}
 window.PANES_READY=true;
 
 /* ---------- polling ---------- */
@@ -1529,6 +1681,7 @@ function render(status){
   renderIdle();
   renderSummary(models,status);
   renderFunds(status,models);
+  renderHome(models,status);
   renderAlerts(status,models);
   syncChartUi();
   refreshChart(false);

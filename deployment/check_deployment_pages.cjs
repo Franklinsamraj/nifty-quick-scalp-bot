@@ -163,6 +163,11 @@ const until = async (page, fn, arg, timeout = 10000) => {
       await page.click('#chartTf [data-t="1"]');
       await waiting.locator('details.trades summary').click();
       assert((await waiting.locator('tbody tr').count()) >= 2, 'today trades listed');
+      // home extras: hero with day high / low and grade, register, medal shelf, banked today
+      assert(/high \+₹18,450/.test(await page.textContent('#hero')) && /kept \d+%/.test(await page.textContent('#hero')), 'hero line');
+      assert(await page.locator('#hero .grade').count() === 1, 'day grade');
+      assert(await page.locator('#register .rg').count() >= 2, 'register rows');
+      assert(await page.locator('#medals .md').count() >= 2 && await page.locator('#banked .bkr').count() >= 2, 'medal shelf and banked today');
       // a trade row opens its autopsy: option and index travel, tracking and a 1m chart
       await waiting.locator('tr[data-trade]').first().click();
       await page.waitForSelector('#apBody .aptile');
@@ -228,6 +233,22 @@ const until = async (page, fn, arg, timeout = 10000) => {
       await page.click('#theme');
       await page.waitForTimeout(150);
       await page.screenshot({ path: path.join(OUT, `updated-${label}.png`), fullPage: true });
+      await ctx.close();
+    }
+
+    // ---------------- Career overview ----------------
+    for (const [label, viewport] of [['desktop', { width: 1366, height: 900 }], ['mobile', { width: 390, height: 844 }]]) {
+      const ctx = await browser.newContext({ viewport, colorScheme: 'dark', httpCredentials: { username: 'op', password: 'pw' } });
+      const page = await ctx.newPage();
+      page.on('pageerror', e => problems.push(`overview ${label} pageerror: ${e.message}`));
+      await page.goto(`${BASE}/overview?mode=live`);
+      await page.waitForSelector('.stat');
+      assert.equal(await page.locator('.big').count(), 4, 'career, today, this week, this month');
+      assert.equal(await page.locator('.stat').count(), 14, 'stat tiles');
+      assert(/Net after costs/i.test(await page.textContent('#out')), 'costs estimate tile');
+      assert(await page.locator('.dbars > div').count() >= 5, 'the days chart');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `overview ${label}: horizontal scroll`);
+      await page.screenshot({ path: path.join(OUT, `overview-${label}.png`), fullPage: true });
       await ctx.close();
     }
 

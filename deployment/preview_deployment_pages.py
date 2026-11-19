@@ -214,7 +214,7 @@ def status():
                           collateral=0, overall_pnl=2642.25, broker_reported_pnl=2642.25, estimated_charges=637.1,
                           approx_pnl_after_charges=2005.15, approx_pnl_after_charges_peak=3120.4, charges_source="ESTIMATED_DHAN_TRADE_BOOK",
                           charges_captured_at=NOW.isoformat(), error=None),
-        pnl_by_mode={"live": dict(realized_pnl=12280.0, open_pnl=4063.0, total_pnl=16343.0, open_count=2, open_pnl_peak=5210.5, realized_pnl_peak=13050.0),
+        pnl_by_mode={"live": dict(realized_pnl=12280.0, open_pnl=4063.0, total_pnl=16343.0, open_count=2, open_pnl_peak=5210.5, realized_pnl_peak=13050.0, total_pnl_high=18450.0, total_pnl_high_at=iso(150), total_pnl_low=-1200.0, total_pnl_low_at=iso(320)),
                      "paper": dict(realized_pnl=1896.0, open_pnl=-390.0, total_pnl=1506.0)})
 
 

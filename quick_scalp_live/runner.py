@@ -2743,6 +2743,7 @@ class TradingBot:
             state = {'day': day,
                      'peaks': dict(saved.get('peaks') or {}) if same_day else {},
                      'booked': dict(saved.get('booked') or {}) if same_day else {},
+                     'total': dict(saved.get('total') or {}) if same_day else {},
                      'after_charges': saved.get('after_charges') if same_day else None,
                      'saved_at': 0.0, 'dirty': False}
             self._floating_peaks = state
@@ -2763,7 +2764,7 @@ class TradingBot:
             state['saved_at'], state['dirty'] = mono, False
             try:
                 self.store.save_runtime_settings(
-                    'global', {key: state[key] for key in ('day', 'peaks', 'booked', 'after_charges')},
+                    'global', {key: state.get(key) for key in ('day', 'peaks', 'booked', 'total', 'after_charges')},
                     strategy_id='GLOBAL_FLOATING_PEAK')
             except Exception as exc:
                 LOG.warning('Dashboard peaks not saved: %s', exc)
@@ -2782,6 +2783,17 @@ class TradingBot:
             self._raise_peak(state, state['booked'], mode, values.get('realized_pnl'))
             values['open_pnl_peak'] = state['peaks'].get(mode)
             values['realized_pnl_peak'] = state['booked'].get(mode)
+            # Day high and low of booked + floating, with times (the dashboard's hero line).
+            total = values.get('total_pnl')
+            if total is not None and math.isfinite(float(total)):
+                mark = state['total'].setdefault(mode, {'high': None, 'high_at': None, 'low': None, 'low_at': None})
+                stamp = datetime.now(IST).isoformat(timespec='seconds')
+                if mark['high'] is None or float(total) > mark['high']:
+                    mark['high'], mark['high_at'], state['dirty'] = round(float(total), 2), stamp, True
+                if mark['low'] is None or float(total) < mark['low']:
+                    mark['low'], mark['low_at'], state['dirty'] = round(float(total), 2), stamp, True
+                values['total_pnl_high'], values['total_pnl_high_at'] = mark['high'], mark['high_at']
+                values['total_pnl_low'], values['total_pnl_low_at'] = mark['low'], mark['low_at']
         self._save_peaks(state)
 
     def _track_after_charges_peak(self, trading_date: date, account: dict[str, Any]) -> None:

@@ -11,6 +11,7 @@
   if (document.getElementById('app-nav')) return;
   var SECTIONS = [
     { title: 'Trading', links: [
+      { href: '/overview', label: 'Overview', icon: 'M12 3a9 9 0 100 18 9 9 0 000-18zm0 4v5l3 2', stroke: true, match: ['/overview'] },
       { href: '/updated', label: 'Dashboard', icon: 'M3 13h8V3H3zm0 8h8v-6H3zm10 0h8V11h-8zm0-18v6h8V3z', match: ['/updated'] },
       { href: '/strategy', label: 'Strategies', icon: 'M4 6h16M4 12h10M4 18h6', stroke: true, match: ['/strategy'] },
       { href: '/trades', label: 'Trade log', icon: 'M4 5h16M4 10h16M4 15h16M4 20h10', stroke: true, match: ['/trades'] },
