@@ -408,6 +408,17 @@ def test_rebuild_a_past_day_from_history(tmp_path):
         S.Screener(scr.settings, S.ScreenerStore(tmp_path / "empty.sqlite3"), http=Market(DAY)).rebuild(DAY)
 
 
+def test_rebuild_skips_option_history_for_unpicked_stocks(tmp_path):
+    scr, clock, mono, feed = make_screener(tmp_path, at(DAY, 16, 0))
+    scr.store.save_universe(DAY, [{"symbol": "AAA", "rank": 1}, {"symbol": "BBB", "rank": 2}])
+    pick(scr.store, "AAA", "CE", at(DAY, 10, 5, 35))
+    scr.rebuild(DAY)
+    options = [j["securityId"] for j in scr.http.history if j["instrument"] == "OPTSTK"]
+    assert options and all(sid.startswith("1") for sid in options)        # AAA's contracts only
+    rows = S.read_screener(tmp_path / "screener.sqlite3", day="2026-11-20", at="11:00")["st"]["rows"]
+    assert next(r for r in rows if r["symbol"] == "BBB")["gate"] == "no smart-money pick yet"
+
+
 def test_ticker_packets_carry_the_segment():
     epoch = int(at(DAY, 10, 0, 5).timestamp())
     eq = struct.pack("<BHBI", 2, 16, 1, 1333) + struct.pack("<fI", 1610.5, epoch)

@@ -1053,6 +1053,7 @@ class Screener:
         open_dt = datetime.combine(day, time(9, 15), IST)
         end = datetime.combine(day, time(15, 30), IST)
         book, trackers, skipped = TrendBook(), [], []
+        picks = self.store.pick_minutes(day)     # only picked stocks can trade: no option history for the rest
 
         def fetch(segment: str, sid: str, start: datetime) -> list[tuple]:
             while not self.history_slot(self.clock()):
@@ -1077,14 +1078,14 @@ class Screener:
                 continue
             ladder = build_ladder(options[sym], expiry, bars.o[first], width=12)
             tracker = StockSt(sym, eq_key, ladder, lot)
-            for rung in atm_strikes_used(tracker, book, day):
+            for rung in (atm_strikes_used(tracker, book, day) if picks.get(sym) else []):
                 for side in ("CE", "PE"):
                     sid = rung[side]["security_id"]
                     okey = f"FNO:{sid}"
                     book.of(okey).merge(fetch("NSE_FNO", sid, open_dt - timedelta(days=OPTION_WARM_DAYS)))
                     book.of(okey).trim_before(mkey(open_dt), OPTION_WARMUP_BARS)
             trackers.append(tracker)
-        frames, trades = replay_day(day, trackers, book, picks=self.store.pick_minutes(day))
+        frames, trades = replay_day(day, trackers, book, picks=picks)
 
         def stamp(at: int) -> str:
             return (datetime.fromtimestamp(at * 60, IST) + timedelta(seconds=ST_SECOND)).isoformat()
