@@ -137,3 +137,68 @@ def test_sensex_default_exit_uses_sensex_index_three_minute(tmp_path,monkeypatch
     assert w._signal(NOW).entry_side is None
     w._check_signal_exit(NOW)
     assert w.position is None
+
+
+def _hold_put_then_index_turns_up(tmp_path, monkeypatch):
+    """A PUT held while Sensex 3m turns up and the CALL side is fully aligned."""
+    w = setup_sensex_worker(tmp_path, monkeypatch, direction='UP')
+    w.enter('PUT', NOW-timedelta(minutes=1), 100)
+    w.cycle_allows_entry = lambda side, valid: True
+    w._can_enter_callback = lambda *args: (True, 'OK')
+    return w
+
+
+def _fresh_quotes(w, at):
+    for inst in (*w.indices.values(), w.call, w.put):
+        w._quotes[inst.security_id] = Tick(inst.security_id, at, 100)
+
+
+def test_index_st_exit_reverses_into_the_opposite_side_in_the_same_minute(
+        tmp_path, monkeypatch):
+    w = _hold_put_then_index_turns_up(tmp_path, monkeypatch)
+    w._check_signal_exit(NOW)
+    assert w.position is not None and w.position.side == 'CALL'
+    assert w.last_exit_at is not None                 # the PUT really closed first
+
+
+def test_index_st_reversal_stays_armed_for_the_rest_of_the_exit_minute(
+        tmp_path, monkeypatch):
+    w = _hold_put_then_index_turns_up(tmp_path, monkeypatch)
+    green = {'ready': False}
+    real = w._option_entry_trend
+    monkeypatch.setattr(w, '_option_entry_trend', lambda sid: (
+        real(sid) if green['ready'] or sid != w.call.security_id else 'DOWN'))
+    w._check_signal_exit(NOW)
+    assert w.position is None                         # CE not green yet: no entry
+    assert w.entry_gate_reason == 'WAITING_FOR_SELECTED_OPTION_GREEN'
+    w.last_exit_at = NOW
+    green['ready'] = True
+    _fresh_quotes(w, NOW+timedelta(seconds=20))
+    w.evaluate_entry(NOW+timedelta(seconds=20), w._can_enter_callback)
+    assert w.position is not None and w.position.side == 'CALL'
+
+
+def test_without_an_index_reversal_the_exit_minute_still_waits(tmp_path, monkeypatch):
+    w = setup_sensex_worker(tmp_path, monkeypatch, direction='UP')
+    w.cycle_allows_entry = lambda side, valid: True
+    w.enter('PUT', NOW-timedelta(minutes=1), 100)
+    w.close('Manual exit', 100)                       # not an index ST exit
+    w.last_exit_at = NOW
+    _fresh_quotes(w, NOW+timedelta(seconds=20))
+    w.evaluate_entry(NOW+timedelta(seconds=20), lambda *args: (True, 'OK'))
+    assert w.position is None
+    assert w.entry_gate_reason == 'WAITING_FOR_NEXT_COMPLETED_CANDLE'
+    # an armed reversal is for its own minute only
+    w._index_st_reversal = ('CALL', NOW.replace(second=0, microsecond=0) - timedelta(minutes=1))
+    _fresh_quotes(w, NOW+timedelta(seconds=30))
+    w.evaluate_entry(NOW+timedelta(seconds=30), lambda *args: (True, 'OK'))
+    assert w.position is None
+    assert w.entry_gate_reason == 'WAITING_FOR_NEXT_COMPLETED_CANDLE'
+
+
+def test_held_strike_st_exit_does_not_arm_a_reversal(tmp_path, monkeypatch):
+    w = _hold_put_then_index_turns_up(tmp_path, monkeypatch)
+    w.position.exit_plan['exit_rule'] = 'HELD_ST_1M'
+    w._check_signal_exit(NOW)
+    assert w.position is None
+    assert getattr(w, '_index_st_reversal', None) is None

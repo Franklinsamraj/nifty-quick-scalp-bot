@@ -55,8 +55,27 @@ const until = async (page, fn, arg, timeout = 10000) => {
       await until(page, () => document.querySelectorAll('#positions .card, #waiting .card').length === 3);
       // three card-sized charts: index, CE and PE of the selected strategy
       await until(page, () => ['INDEX', 'CALL', 'PUT'].every(side => document.querySelector(`.chartcard[data-pane="${side}"] canvas`)), null, 15000);
-      const widths = await page.$$eval('#charts .chartcard, #positions .card', els => els.map(e => Math.round(e.getBoundingClientRect().width)));
+      // CE and PE charts are card-sized; the index chart spans the charts card
+      const widths = await page.$$eval('#charts .chartcard:not([data-pane="INDEX"]), #positions .card', els => els.map(e => Math.round(e.getBoundingClientRect().width)));
       assert(Math.max(...widths) - Math.min(...widths) <= 2, `${label}: charts are card-sized ${widths}`);
+      // desk layout: open positions top left with the charts under them, awaiting entry top right
+      const box = id => page.evaluate(i => { const r = document.getElementById(i).getBoundingClientRect(); return { x: Math.round(r.left), y: Math.round(r.top), b: Math.round(r.bottom) }; }, id);
+      const [posB, waitB, chartB] = [await box('posSec'), await box('waitSec'), await box('chartPane')];
+      if (viewport.width >= 1200) {
+        assert(waitB.x > posB.x && Math.abs(waitB.y - posB.y) <= 2, `${label}: awaiting sits right of open positions ${JSON.stringify([posB, waitB])}`);
+        assert(chartB.y >= posB.b && Math.abs(chartB.x - posB.x) <= 2, `${label}: charts sit under open positions`);
+      } else {
+        assert(waitB.y >= posB.b && chartB.y >= waitB.b, `${label}: phone order is positions, awaiting, charts`);
+      }
+      // clicking the held contract opens its own chart with entry / SL / target lines
+      await page.click('#positions .card .symbtn');
+      await page.waitForSelector('#sm:not([hidden])');
+      await until(page, () => document.querySelector('#sm [data-sm="OPT"] canvas') && document.querySelector('#sm [data-sm="IDX"] canvas'), null, 15000);
+      await until(page, () => { const p = window.__updated.strike.panes.OPT; return p && p.plines && p.plines.Entry && p.plines.Stop; }, null, 10000);
+      assert(/Open position/.test(await page.textContent('#smTitle')), 'popup marks the held contract');
+      await until(page, () => /3m[\s\S]*5m/.test(document.getElementById('smSt').textContent), null, 10000);
+      await page.keyboard.press('Escape');
+      assert(await page.evaluate(() => document.getElementById('sm').hidden), 'Escape closes the strike popup');
       // N2 is charted with its own Supertrend (21,1), shown as a line plus a value badge
       await until(page, () => /ST\(21,1\) [\d.]+ [▲▼]/.test(document.querySelector('.chartcard[data-pane="INDEX"] [data-f=st]')?.textContent || ''), null, 10000);
       assert(requests.some(u => u.includes('st_period=21') && u.includes('st_mult=1')), 'Supertrend requested with the candles');

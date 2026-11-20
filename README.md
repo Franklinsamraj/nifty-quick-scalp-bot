@@ -25,7 +25,9 @@ index security ID 51, BSE_FNO option contracts and exchange-provided lot sizes.
   Sensex ST also requires Nifty 50 3m to agree before it arms; its exits use
   Sensex alone. A Sensex strike that stops ticking for 60 s is skipped and that
   side moves one strike ITM until a strike that trades is found. An opt-in adaptive exit trails the index 5m ST while the index
-  15m ST agrees with the position, and the 3m ST otherwise. See [N2](docs/n2-nifty-st.md).
+  15m ST agrees with the position, and the 3m ST otherwise. An index ST exit can
+  reverse into the opposite side in the same minute once that side passes every
+  entry check; other exits wait for the next minute. See [N2](docs/n2-nifty-st.md).
 
 For a call entry, the index and call charts must be bullish and the put charts
 bearish; reverse those directions for a put entry. These six chart checks plus

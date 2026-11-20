@@ -31,6 +31,14 @@ saved settings and risk state.
   full-exit trigger closes the remaining position, before reentry-leg exits.
   A new flat entry may proceed when entry conditions are met without requiring
   a signal break/restoration; entry windows, quote and account risk gates remain.
+- **Reversal after an index ST exit.** After any exit a new entry normally waits
+  for the next minute. An index Supertrend exit (`INDEX_ST_1M/3M/5M`, and the
+  adaptive rule's 3m/5m choice) is the exception: it arms the **opposite** side
+  for the rest of the exit minute. The entry is checked straight after the exit
+  fill and again on every later check in that minute, so the reversal is taken
+  as soon as the opposite side passes every entry check (index alignment, option
+  1m pair, re-entry lock, shared entry gate). Held- and opposite-strike ST exits,
+  SL, target, retrace and manual exits still wait for the next minute.
 
 ## Adaptive 15m trailing exit (opt-in)
 

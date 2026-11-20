@@ -466,7 +466,14 @@ class IndexConsensusWorker(MaCrossoverWorker):
         if not cycle_allowed:
             self.entry_gate_reason = 'REENTRY_LOCKED_WAITING_FOR_FRESH_SIGNAL'
             return
-        if (reversal_side is None and not getattr(self, '_entering_reentry', False)
+        # An index Supertrend exit arms the opposite side for the rest of its exit
+        # minute, so the reversal is not held back to the next candle. Every other
+        # entry check above and the shared gate below still apply.
+        armed_reversal = getattr(self, '_index_st_reversal', None)
+        index_reversal = bool(armed_reversal and armed_reversal[0] == signal.entry_side
+                              and armed_reversal[1] == now.replace(second=0, microsecond=0))
+        if (reversal_side is None and not index_reversal
+                and not getattr(self, '_entering_reentry', False)
                 and self.last_exit_at
                 and now.replace(second=0, microsecond=0)
                 <= self.last_exit_at.replace(second=0, microsecond=0)):
@@ -744,7 +751,23 @@ class IndexConsensusWorker(MaCrossoverWorker):
             self.close(f'{name.title()} {minutes}m close {close:.2f} {direction} '
                        f'Supertrend {line:.2f} (21,1)',
                        position.last_price or position.entry_price)
+            if source == 'INDEX':
+                self._arm_index_st_reversal(now, position.side)
         return True
+
+    def _arm_index_st_reversal(self, now, exited_side):
+        """After an index ST exit, let the opposite side enter in the same minute.
+
+        Like the legacy PRIMARY_INDEX_3M reversal: the entry is evaluated at once
+        when the exit is already flat, and any later evaluation in the exit minute
+        (ticks, or N2's +3 s / +6 s finalized checks) may still take it. Held- and
+        opposite-strike ST exits do not arm a reversal.
+        """
+        opposite = 'PUT' if exited_side == 'CALL' else 'CALL'
+        self._index_st_reversal = (opposite, now.replace(second=0, microsecond=0))
+        callback = getattr(self, '_can_enter_callback', None)
+        if self.position is None and callback is not None:
+            self.evaluate_entry(now, callback, reversal_side=opposite)
 
     def _index_st_reading(self, minutes):
         """Latest completed ST (21,1) of this strategy's own index on ``minutes`` bars.
