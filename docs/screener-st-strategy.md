@@ -118,10 +118,13 @@ capital. Two more tools:
 - **The pool** is shown in the results as the capital at the end, the return % and the
   lowest free capital.
 
-Inputs are stored in `st_bars` and `st_meta`, kept 20 days, for **every** stock in the
-universe: its 1-minute bars with warm-up history, its strike ladder, and the bars of every
-strike from 1 OTM to 3 ITM (CE and PE) around each strike that was ATM during the day. With
-these the simulator can try any strike choice. They are saved live and by a rebuild. The dashboard runs
+Inputs are stored in `st_bars` and `st_meta`, kept 10 days, for every **candidate**: a stock
+whose score reached ±40 (`CANDIDATE_SCORE`) at some scan, which includes the picks. For each
+candidate the store holds its 1-minute bars with warm-up history, its strike ladder, and the
+bars of every strike from 1 OTM to 3 ITM (CE and PE) around each strike that was ATM. A
+candidate's earlier bars are saved when it qualifies. With these the simulator can try any
+strike choice, and pick criteria down to ±40. The simulator process loads only the stocks
+picked under the criteria, to stay small. They are saved live and by a rebuild. The dashboard runs
 `python -m quick_scalp_live.screener_sim` as a separate process at nice 15, one run at a
 time (timeout 90 s), so a simulation never holds the trading process's interpreter.
 
@@ -132,15 +135,16 @@ bid/ask spread is not included.
 ## Data
 
 **Live candles.** The screener service opens its **own** Dhan market-data WebSocket in
-ticker mode. It subscribes the 40 stocks and their ±4 strike ladders (about 760
-instruments, sent 100 per message) and builds 1-minute bars itself.
+ticker mode. It subscribes every F&O stock and its ±4 strike ladder (about 4,100
+instruments, under Dhan's 5,000 per connection, sent 100 per message) and builds 1-minute
+bars itself.
 - The trading bot's feed, threads and pacing are not shared.
 - The minute in which the feed connects is dropped, because that bar would be partial.
 
 **Warm-up history.** 1m bars are fetched one call at a time:
-- 7 days for each stock.
-- 4 days for the opening ATM pair ±1 strike, and for any newly chosen ATM pair. Options
-  keep at most 400 bars from before today.
+- 5 calendar days for each stock.
+- 4 days for the opening ATM pair, and for any newly chosen pair. Options keep at most 400
+  bars from before today.
 
 Calls are spaced at least 1.5 s apart. During the session they are made only at seconds
 10–29 and 40–57, which keeps them away from the bot's +3/+6 s checks, this strategy's
@@ -150,8 +154,8 @@ Calls are spaced at least 1.5 s apart. During the session they are made only at 
 warm-up queue rebuilds the bars within a few minutes.
 
 **Storage.** Data is kept in `runtime/screener.sqlite3`:
-- `st_states`: one row per stock per minute, kept 20 days.
-- `st_trades`: kept 45 days.
+- `st_states`: one row per stock per minute, kept 10 days.
+- `st_trades` and the scans: kept 20 days.
 
 ## Replay
 
@@ -186,7 +190,7 @@ sudo -u ubuntu .venv/bin/python -m quick_scalp_live screener-rebuild --day 2026-
 - **Universe:** it uses the universe saved for that day, else the latest saved one.
 - **Option contracts:** they come from the current instrument list, so only days whose
   option expiry is still listed can be rebuilt.
-- **Run time:** about 40 stock calls plus 2 calls for each ATM strike used, at 1.5 s each:
-  typically 5–10 minutes.
+- **Run time:** one call per stock (about 215), plus option history for the candidates'
+  strikes (1 OTM to 3 ITM around each ATM used), at 1.5 s each. Expect 15–40 minutes.
 - **Overwrites:** it replaces that day's Supertrend rows.
 - **Today:** it refuses today before 15:31, while the live run is still writing it.

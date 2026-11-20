@@ -103,7 +103,7 @@ def test_simulator_reruns_a_rebuilt_day_and_the_api(tmp_path):
     pick(scr.store, "AAA", "CE", at(DAY, 10, 5, 35))
     rebuilt = scr.rebuild(DAY)
     metas, bars = scr.store.sim_data(DAY)
-    assert set(metas) == {"AAA", "BBB"} and {"EQ:1", "EQ:2"} <= set(bars)   # every stock: criteria can re-pick
+    assert set(metas) == {"AAA"} and "EQ:1" in bars and "EQ:2" not in bars   # candidates only (BBB never near a pick)
     db = tmp_path / "screener.sqlite3"
     out = run(db, DAY, [{}, {"target_kind": "pct", "target": 1}])
     plain, tight = out["results"]
@@ -215,3 +215,19 @@ def test_fixed_5m_and_3m_trails():
         with pytest.raises(ValueError):
             T.ExitConfig.from_dict(bad)
     assert T.ExitConfig.from_dict({}).trail_tf == "adaptive"
+
+
+def test_every_fno_stock_and_quotes_in_batches(tmp_path, monkeypatch):
+    from datetime import date as _date
+    futures = {s: [{"security_id": f"F{i}", "expiry": _date(2026, 12, 29), "lot": 100, "underlying": s}]
+               for i, s in enumerate("ABCDEFG")}
+    quotes = {f"F{i}": {"oi": 1000 + i, "last_price": 100, "volume": 10} for i in range(7)}
+    assert len(S.rank_universe(futures, quotes, DAY)) == 7                # no top-N cut any more
+    scr, *_ = make_screener(tmp_path, at(DAY, 10, 0))
+    monkeypatch.setattr(S, "QUOTE_LIMIT", 3)
+    calls = []
+    real = scr.quote
+    monkeypatch.setattr(scr, "quote", lambda chunk: calls.append(chunk) or real(chunk))
+    out = scr.quote_many({"IDX_I": ["13"], "NSE_EQ": ["1", "2"], "NSE_FNO": ["9000", "9010", "1120", "2121"]})
+    assert [sum(len(v) for v in c.values()) for c in calls] == [3, 3, 1]  # at most the limit per request
+    assert set(out["NSE_FNO"]) == {"9000", "9010", "1120", "2121"} and set(out["NSE_EQ"]) == {"1", "2"}

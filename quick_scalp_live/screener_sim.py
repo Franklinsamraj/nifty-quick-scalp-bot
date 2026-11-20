@@ -26,11 +26,11 @@ MAX_CONFIGS = 40
 
 def load(store: ScreenerStore, day: date, crit: PickCriteria | None = None):
     """Book, stocks' metadata, picks and the per-minute pick list for a saved day."""
-    metas, bars = store.sim_data(day)
+    picks, picked_now = store.pick_timeline(day, crit)
+    metas, bars = store.sim_data(day, set(picks))        # only the picked stocks: a small, quick process
     book = TrendBook()
     for key, rows in bars.items():
         book.of(key).merge(rows)
-    picks, picked_now = store.pick_timeline(day, crit)
     return book, metas, picks, picked_now
 
 
@@ -45,8 +45,9 @@ def run(db_path: Path, day: date, configs: list[dict[str, Any]], criteria: dict 
                         for side, minute in sides.items()), key=lambda p: (p["at"], p["symbol"]))
     missing = sorted(sym for sym in picks if sym not in metas)
     if not metas:
-        return {"ok": True, "day": day.isoformat(), "available": False, "results": [], "picks": pick_list,
-                "detail": "No saved 1-minute bars for this day."}
+        return {"ok": True, "day": day.isoformat(), "available": False, "results": [],
+                "picks": pick_list, "missing": missing,
+                "detail": "No saved 1-minute bars for this day's picks." if picks else "No stock is picked on this day."}
     results = []
     for cfg in parsed:
         trackers = [StockSt(m["symbol"], m["eq_key"], m["ladder"], int(m["lot"]), cfg)

@@ -22,7 +22,7 @@
       { href: '/record', label: 'Record', desc: 'Results across days: equity, drawdown, day by day, exits and premium bands', isNew: true, icon: 'M4 20V10m6 10V4m6 16v-7m4 7H2', stroke: true, match: ['/record'] }
     ] },
     { title: 'Research', color: '#a78bfa', blurb: 'Replay, test and learn', links: [
-      { href: '/screener', label: 'Stock screener', desc: 'Momentum score and a paper Supertrend strategy for the 40 most liquid F&O stocks, with day replay (display only)', isNew: true, icon: 'M3 3h18v4H3zM6 10h12v4H6zM10 17h4v4h-4z', stroke: true, match: ['/screener'] },
+      { href: '/screener', label: 'Stock screener', desc: 'Momentum score and a paper Supertrend strategy for every F&O stock, with day replay (display only)', isNew: true, icon: 'M3 3h18v4H3zM6 10h12v4H6zM10 17h4v4h-4z', stroke: true, match: ['/screener'] },
       { href: '/setups', label: 'The setups', desc: 'Every strategy and deployment ranked in option points, with a keep or drop verdict', isNew: true, icon: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z', stroke: true, match: ['/setups'] },
       { href: '/rulebook', label: 'Rulebook lab', desc: 'What if you had followed a rule? Replay real legs with time, day and loss rules', isNew: true, icon: 'M5 4h11l3 3v13H5zM9 9h6M9 13h6M9 17h3', stroke: true, match: ['/rulebook'] },
       { href: '/clock', label: 'The clock', desc: 'When the money is made: P&L by half-hour, weekday and the stop-entering curve', isNew: true, icon: 'M12 3a9 9 0 100 18 9 9 0 000-18zm0 3v6h5', stroke: true, match: ['/clock'] },

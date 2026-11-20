@@ -335,7 +335,7 @@ def test_prepare_queues_warm_up_and_paces_history_calls(tmp_path):
     scr.tick()                                                   # prepare
     assert set(scr.trackers) == {"AAA", "BBB"} and feed.started == 1
     assert len(feed.instruments) == 2 + 2 * 5 * 2                # each stock and its whole ladder
-    assert scr.warm_queue[:2] == [("EQ", "1"), ("EQ", "2")] and len(scr.warm_queue) == 2 + 2 * 3 * 2
+    assert scr.warm_queue[:2] == [("EQ", "1"), ("EQ", "2")] and len(scr.warm_queue) == 2 + 2 * 2   # + the ATM pairs
     intraday = lambda: len(scr.http.history)
     before = intraday()
     scr.tick(); scr.tick()                                       # one warm-up call per WARM_GAP
@@ -409,13 +409,19 @@ def test_rebuild_a_past_day_from_history(tmp_path):
         S.Screener(scr.settings, S.ScreenerStore(tmp_path / "empty.sqlite3"), http=Market(DAY)).rebuild(DAY)
 
 
-def test_rebuild_keeps_every_stock_for_the_simulator(tmp_path):
+def test_rebuild_keeps_candidates_for_the_simulator(tmp_path):
     scr, clock, mono, feed = make_screener(tmp_path, at(DAY, 16, 0))
     scr.store.save_universe(DAY, [{"symbol": "AAA", "rank": 1}, {"symbol": "BBB", "rank": 2}])
     pick(scr.store, "AAA", "CE", at(DAY, 10, 5, 35))
     scr.rebuild(DAY)
     options = [j["securityId"] for j in scr.http.history if j["instrument"] == "OPTSTK"]
-    assert {sid[0] for sid in options} == {"1", "2"}                      # both stocks' ATM options (re-picks)
+    assert {sid[0] for sid in options} == {"1"}                           # BBB never came near a pick
+    scr.store.save_scan(DAY, at(DAY, 11, 0, 35), [{"symbol": "BBB", "score": -45, "direction": None, "agree": 3,
+                                                   "pick": False}])        # a near-pick: a simulator candidate
+    scr.http.history.clear()
+    scr.rebuild(DAY)
+    assert {j["securityId"][0] for j in scr.http.history if j["instrument"] == "OPTSTK"} == {"1", "2"}
+    assert set(scr.store.sim_data(DAY)[0]) == {"AAA", "BBB"}
     rows = S.read_screener(tmp_path / "screener.sqlite3", day="2026-11-20", at="11:00")["st"]["rows"]
     assert next(r for r in rows if r["symbol"] == "BBB")["gate"] == "no smart-money pick yet"
 

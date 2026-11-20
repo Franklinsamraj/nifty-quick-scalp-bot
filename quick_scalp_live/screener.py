@@ -60,12 +60,13 @@ from zoneinfo import ZoneInfo
 LOG = logging.getLogger(__name__)
 IST = ZoneInfo("Asia/Kolkata")
 
-UNIVERSE_SIZE = 40              # the user's choice: 30-50 most liquid
+UNIVERSE_SIZE: int | None = None  # every F&O stock with a quoted future (was the 40 most liquid)
+CANDIDATE_SCORE = 40              # stocks reaching this |score| keep their bars for the simulator
 LADDER = 4                      # strikes each side of the opening ATM, fixed for the day
 FLOW_STRIKES = 2                # ATM ±2 for options flow
 ROLL_DAYS = 3                   # within this many days of expiry, use the next month
 SCAN_SECOND = 35
-PREP_AT, HISTORY_UNTIL = time(8, 35), time(9, 10)
+PREP_AT, HISTORY_UNTIL = time(8, 15), time(9, 10)   # early: warm-up for every F&O stock
 QUIET_FROM, SCAN_FROM, SCAN_UNTIL = time(9, 15), time(9, 17), time(15, 30)
 OR_END = time(9, 30)
 WEIGHTS = {"oi": 0.25, "rvol": 0.20, "flow": 0.20, "structure": 0.15, "rs": 0.10, "book": 0.10}
@@ -78,7 +79,7 @@ ST_SECOND = 3                   # the Supertrend check runs at +3 s, like N2
 ST_CONFIG_FILE = "screener_st_config.json"   # exit settings applied from the simulator
 ST_FROM, ST_UNTIL = time(9, 16), time(15, 31)
 WARM_GAP = 1.5                  # seconds between warm-up history calls
-EQ_WARM_DAYS, OPTION_WARM_DAYS = 7, 4
+EQ_WARM_DAYS, OPTION_WARM_DAYS = 5, 4
 NSE_EVENTS_URL = "https://www.nseindia.com/api/event-calendar"
 BROWSER_HEADERS = {
     "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36",
@@ -144,7 +145,7 @@ def pick_expiry(expiries: Iterable[date], today: date, roll_days: int = ROLL_DAY
 
 
 def rank_universe(futures: dict[str, list[dict]], quotes: dict[str, dict], today: date,
-                  size: int = UNIVERSE_SIZE) -> list[dict]:
+                  size: int | None = UNIVERSE_SIZE) -> list[dict]:
     """Most liquid stocks: the average of two ranks on the chosen-month future — open-interest
     value (OI × price, positions held) and turnover (volume × price, trading activity)."""
     ranked = []
@@ -158,7 +159,7 @@ def rank_universe(futures: dict[str, list[dict]], quotes: dict[str, dict], today
     by_oi = {r["security_id"]: i for i, r in enumerate(sorted(ranked, key=lambda r: -r["oi_value"]))}
     by_turnover = {r["security_id"]: i for i, r in enumerate(sorted(ranked, key=lambda r: -r["turnover"]))}
     ranked.sort(key=lambda r: (by_oi[r["security_id"]] + by_turnover[r["security_id"]], by_oi[r["security_id"]]))
-    return [dict(r, rank=i + 1) for i, r in enumerate(ranked[:size])]
+    return [dict(r, rank=i + 1) for i, r in enumerate(ranked[:size] if size else ranked)]
 
 
 def build_ladder(option_rows: list[dict], expiry: date, reference: float, width: int = LADDER) -> list[dict]:
@@ -585,19 +586,42 @@ class ScreenerStore:
                 db.executemany("INSERT OR REPLACE INTO st_bars VALUES (?,?,?,?,?,?,?)",
                                [(day.isoformat(), key, *row) for row in rows])
 
+    def save_st_bars_many(self, day: date, rows: list[tuple]) -> None:
+        """(key, minute, o, h, l, c) rows for any keys, in one transaction."""
+        if rows:
+            with self._db() as db:
+                db.executemany("INSERT OR REPLACE INTO st_bars VALUES (?,?,?,?,?,?,?)",
+                               [(day.isoformat(), *row) for row in rows])
+
+    def candidates(self, day: date, min_score: float) -> set[str]:
+        """Stocks whose |score| reached ``min_score`` at some scan of the day, or that were picked."""
+        with self._db() as db:
+            return {s for (s,) in db.execute(
+                "SELECT DISTINCT symbol FROM scores WHERE trading_date=? AND (abs(score)>=? OR pick=1)",
+                (day.isoformat(), min_score))}
+
     def save_st_meta(self, day: date, symbol: str, meta: dict) -> None:
         with self._db() as db:
             db.execute("INSERT OR REPLACE INTO st_meta VALUES (?,?,?)", (day.isoformat(), symbol, json.dumps(meta, default=str)))
 
-    def sim_data(self, day: date) -> tuple[dict[str, dict], dict[str, list[tuple]]]:
-        """The simulator's inputs for a day: {symbol: meta} and {key: [(minute, o, h, l, c)]}."""
+    def sim_data(self, day: date, symbols: set[str] | None = None) -> tuple[dict[str, dict], dict[str, list[tuple]]]:
+        """The simulator's inputs: {symbol: meta} and {key: [(minute, o, h, l, c)]}, for ``symbols``
+        only when given (the simulator loads just the picked stocks, to stay small)."""
         with self._db() as db:
             metas = {s: json.loads(d) for s, d in db.execute(
-                "SELECT symbol, data FROM st_meta WHERE trading_date=?", (day.isoformat(),))}
+                "SELECT symbol, data FROM st_meta WHERE trading_date=?", (day.isoformat(),))
+                     if symbols is None or s in symbols}
+            keys = []
+            for m in metas.values():
+                keys.append(m["eq_key"])
+                keys += [f"FNO:{r[s]['security_id']}" for r in m["ladder"] for s in ("CE", "PE") if r.get(s)]
             bars: dict[str, list[tuple]] = {}
-            for key, minute, o, h, l, c in db.execute(
-                    "SELECT key, minute, o, h, l, c FROM st_bars WHERE trading_date=? ORDER BY key, minute", (day.isoformat(),)):
-                bars.setdefault(key, []).append((minute, o, h, l, c))
+            for i in range(0, len(keys), 500):
+                part = keys[i:i + 500]
+                for key, minute, o, h, l, c in db.execute(
+                        f"SELECT key, minute, o, h, l, c FROM st_bars WHERE trading_date=? AND key IN ({','.join('?' * len(part))}) "
+                        "ORDER BY key, minute", (day.isoformat(), *part)):
+                    bars.setdefault(key, []).append((minute, o, h, l, c))
             return metas, bars
 
     def st_trades(self, day: date) -> list[dict]:
@@ -673,7 +697,7 @@ class ScreenerStore:
             return which, [json.loads(d) for (d,) in db.execute(
                 "SELECT data FROM universe WHERE trading_date=? ORDER BY rank", (which,))] if which else []
 
-    def prune(self, keep_days: int = 45, keep_st_days: int = 20) -> None:
+    def prune(self, keep_days: int = 20, keep_st_days: int = 10) -> None:
         today = datetime.now(IST).date()
         cut = (today - timedelta(days=keep_days)).isoformat()
         with self._db() as db:
@@ -762,7 +786,8 @@ def read_screener(path: Path, symbol: str | None = None, day: str | None = None,
                 "at": at, "live": live and day == days[0], "st": st,
                 "rules": {"weights": WEIGHTS, "pick_score": PICK_SCORE, "agree_min": AGREE_MIN,
                           "max_spread_pct": MAX_SPREAD_PCT, "min_option_lots": MIN_OPTION_LOTS,
-                          "universe": UNIVERSE_SIZE, "scan_second": SCAN_SECOND}}
+                          "universe": UNIVERSE_SIZE or "all", "candidate_score": CANDIDATE_SCORE,
+                          "scan_second": SCAN_SECOND}}
     finally:
         db.close()
 
@@ -905,6 +930,7 @@ class Screener:
         self.trackers: dict[str, StockSt] = {}
         self.picked: dict[str, dict[str, int]] = {}
         self.pick_now: dict[str, set[str]] = {}       # directions each stock passes the pick gates in, latest scan
+        self.sim_stocks: set[str] = set()              # candidates (near-picks) whose bars are saved
         self.sim_keys: dict[str, int] = {}             # picked stocks' bars saved for the simulator: key -> last minute
         self.skipped_today = 0
         self.ticks: deque = deque()
@@ -951,6 +977,20 @@ class Screener:
                 raise RuntimeError(f"Dhan {path} returned {resp.status_code}")
             return resp.json() if method != "GET" or "json" in resp.headers.get("content-type", "") else resp.text
         raise RuntimeError(f"Dhan {path} stayed rate limited")
+
+    def quote_many(self, by_segment: dict[str, list[str]]) -> dict[str, dict[str, dict]]:
+        """Quotes for any number of instruments, in requests of at most QUOTE_LIMIT, 1.1 s apart."""
+        items = [(seg, sid) for seg, ids in by_segment.items() for sid in ids]
+        out: dict[str, dict[str, dict]] = {}
+        for i in range(0, len(items), QUOTE_LIMIT):
+            if i:
+                self.sleep(1.1)
+            chunk: dict[str, list[str]] = {}
+            for seg, sid in items[i:i + QUOTE_LIMIT]:
+                chunk.setdefault(seg, []).append(sid)
+            for seg, rows in self.quote(chunk).items():
+                out.setdefault(seg, {}).update(rows)
+        return out
 
     def quote(self, by_segment: dict[str, list[str]]) -> dict[str, dict[str, dict]]:
         payload = {seg: [int(x) for x in ids] for seg, ids in by_segment.items() if ids}
@@ -1082,13 +1122,14 @@ class Screener:
             if trade.get("symbol") in self.trackers:
                 self.trackers[trade["symbol"]].restore(trade)
         self.sim_keys = {}
-        for sym in self.stocks:                   # every stock: the simulator can re-pick with other criteria
+        self.sim_stocks = set()
+        for sym in self.store.candidates(today, CANDIDATE_SCORE) | set(self.picked):   # after a restart
             self._track_for_sim(today, sym)
         queue = [("EQ", st.eq_id) for st in self.stocks.values()]
-        for st in self.stocks.values():          # the opening ATM pair and one strike either side
+        for st in self.stocks.values():          # the opening ATM pair; other strikes warm when they are chosen
             if st.ladder and st.reference:
                 mid = min(range(len(st.ladder)), key=lambda i: abs(st.ladder[i]["strike"] - st.reference))
-                queue += [("FNO", r[s]["security_id"]) for r in st.ladder[max(0, mid - 1): mid + 2] for s in ("CE", "PE")]
+                queue += [("FNO", st.ladder[mid][s]["security_id"]) for s in ("CE", "PE")]
         for tracker in self.trackers.values():   # restored positions first
             if tracker.position:
                 queue.insert(0, ("FNO", tracker.position.security_id))
@@ -1103,15 +1144,20 @@ class Screener:
         self.feed.start()
 
     def _track_for_sim(self, day: date, symbol: str) -> None:
-        """Save a stock's ladder and its own bars for the simulator; option bars follow as strikes
-        become ATM (see st_step)."""
+        """From now on, save a candidate stock's ladder and bars for the simulator (its earlier bars
+        too); its option strikes follow its ATM (see st_step)."""
         st = self.stocks.get(symbol)
-        if st is None:
+        if st is None or symbol in self.sim_stocks:
             return
+        self.sim_stocks.add(symbol)
         self.store.save_st_meta(day, symbol, sim_meta(symbol, f"EQ:{st.eq_id}", st.fut["lot"], st.ladder))
         self.sim_keys.setdefault(f"EQ:{st.eq_id}", -1)
+        tracker = self.trackers.get(symbol)
+        for row in (tracker.sim_rows(tracker.atm) if tracker else []):
+            self.sim_keys.setdefault(f"FNO:{row['security_id']}", -1)
 
     def _save_sim_bars(self, day: date, at: int) -> None:
+        batch = []
         for key, last in list(self.sim_keys.items()):
             bars = self.book.bars.get(key)
             if bars is None:
@@ -1120,8 +1166,9 @@ class Screener:
                 last, bars.merged = -1, False
             rows = bar_rows(bars, last, at)
             if rows:
-                self.store.save_st_bars(day, key, rows)
+                batch += [(key, *row) for row in rows]
                 self.sim_keys[key] = rows[-1][0]
+        self.store.save_st_bars_many(day, batch)     # one transaction for every key
 
     def _drain_ticks(self) -> None:
         while self.ticks:
@@ -1205,8 +1252,9 @@ class Screener:
             booked += sum(ev.get("pnl") or 0 for ev in evs if ev["type"] == "exit")
             states.append(state)
             events += evs
-            for row in tracker.sim_rows(tracker.atm):         # the simulator keeps 1 OTM to 3 ITM, both sides
-                self.sim_keys.setdefault(f"FNO:{row['security_id']}", -1)
+            if sym in self.sim_stocks:                        # candidates keep 1 OTM to 3 ITM, both sides
+                for row in tracker.sim_rows(tracker.atm):
+                    self.sim_keys.setdefault(f"FNO:{row['security_id']}", -1)
             for leg in (state.get("ce"), state.get("pe")):   # warm a newly chosen ATM pair first
                 if leg and f"FNO:{leg['security_id']}" not in self.warmed and ("FNO", leg["security_id"]) not in self.warm_queue:
                     self.warm_queue.insert(0, ("FNO", leg["security_id"]))
@@ -1241,7 +1289,9 @@ class Screener:
         open_dt = datetime.combine(day, time(9, 15), IST)
         end = datetime.combine(day, time(15, 30), IST)
         book, trackers, skipped_stocks = TrendBook(), [], []
-        picks = self.store.pick_minutes(day)     # only picked stocks can trade: no option history for the rest
+        picks = self.store.pick_minutes(day)
+        # near-picks (|score| >= CANDIDATE_SCORE at a scan) and picks get option history and simulator data
+        candidates = self.store.candidates(day, CANDIDATE_SCORE) | set(picks)
 
         def fetch(segment: str, sid: str, start: datetime) -> list[tuple]:
             while not self.history_slot(self.clock()):
@@ -1267,7 +1317,7 @@ class Screener:
             ladder = build_ladder(options[sym], expiry, bars.o[first], width=12)
             tracker = StockSt(sym, eq_key, ladder, lot)
             wanted = {}
-            for rung in atm_strikes_used(tracker, book, day):     # every stock, 1 OTM to 3 ITM around each ATM
+            for rung in (atm_strikes_used(tracker, book, day) if sym in candidates else []):   # 1 OTM .. 3 ITM
                 for row in tracker.sim_rows(rung):
                     wanted[row["security_id"]] = row
             for sid in wanted:
@@ -1285,12 +1335,14 @@ class Screener:
             return (datetime.fromtimestamp(at * 60, IST) + timedelta(seconds=ST_SECOND)).isoformat()
         self.store.replace_st_day(day, [(stamp(at), states) for at, states in frames], trades, source="history")
         close = mkey(end)
-        for tracker in trackers:                  # the simulator's inputs, for every stock
+        for tracker in trackers:                  # the simulator's inputs, for the candidates
+            if tracker.symbol not in candidates:
+                continue
             self.store.save_st_meta(day, tracker.symbol, sim_meta(tracker.symbol, tracker.eq_key, tracker.lot, tracker.ladder))
             keys = [tracker.eq_key] + [f"FNO:{r[s]['security_id']}" for r in tracker.ladder for s in ("CE", "PE")
                                        if f"FNO:{r[s]['security_id']}" in book.bars]
-            for key in keys:
-                self.store.save_st_bars(day, key, bar_rows(book.bars.get(key), -1, close + 1))
+            self.store.save_st_bars_many(day, [(key, *row) for key in keys
+                                               for row in bar_rows(book.bars.get(key), -1, close + 1)])
         result = dict(st_summary(trades, skipped, cfg.capital), day=day.isoformat(), universe_from=which, stocks=len(trackers),
                       not_rebuilt=skipped_stocks)
         LOG.info("screener rebuilt %s: %s", day, result)
@@ -1303,7 +1355,7 @@ class Screener:
             fno.append(st.fut["security_id"])
             fno += [r[s]["security_id"] for r in st.ladder for s in ("CE", "PE")]
         started = time_module.monotonic()
-        quotes = self.quote({"NSE_FNO": fno, "NSE_EQ": [s.eq_id for s in self.stocks.values()], "IDX_I": ["13"]})
+        quotes = self.quote_many({"IDX_I": ["13"], "NSE_EQ": [s.eq_id for s in self.stocks.values()], "NSE_FNO": fno})
         elapsed = time_module.monotonic() - started
         nifty = quotes.get("IDX_I", {}).get("13")
         stamps = [q.get("last_trade_time") for q in [nifty or {}] + list(quotes.get("NSE_FNO", {}).values())[:60]]
@@ -1318,6 +1370,9 @@ class Screener:
                          for r in results if "symbol" in r}
         for pick in new:                     # the Supertrend strategy may trade it from the next minute
             self.picked.setdefault(pick["symbol"], {}).setdefault(pick["direction"], mkey(now))
+        for r in results:                    # near-picks keep their bars, so the simulator can re-pick them
+            if r.get("pick") or abs(r.get("score") or 0) >= CANDIDATE_SCORE:
+                self._track_for_sim(now.date(), r["symbol"])
         fno_q = quotes.get("NSE_FNO", {})
         self.store.save_oi(now.date(), {sid: _f(q.get("oi")) for sid, q in fno_q.items() if _f(q.get("oi")) is not None})
         self.store.set_status("scan", {"ok": True, "at": now.isoformat(), "market": "open",

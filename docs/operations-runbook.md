@@ -195,19 +195,26 @@ Web), install a new token by hand.
 
 The screener runs as its **own systemd service**, `nifty-quick-scalp-screener`. It never
 places, modifies or cancels an order. It is a separate process with low CPU and IO priority
-(`Nice=15`, `CPUWeight=10`) and a 300 MB memory cap, so it can't hold up the trading service.
+(`Nice=15`, `CPUWeight=10`) and a 450 MB memory cap, so it can't hold up the trading service.
 The deploy script installs and restarts it after the bot.
 
 **Daily schedule (IST, Monday to Friday):**
-- **08:35 prepare:**
+- **08:15 prepare** (early, because the universe is every F&O stock):
   - the NSE F&O instrument list;
-  - the 40 most liquid stock futures (by OI value and turnover);
+  - **every F&O stock** with a quoted future, about 200–215, ranked by OI value and turnover
+    (until 20 Nov 2026 it was the 40 most liquid);
   - each stock's option expiry (rolled to the next month within 3 days) and a strike ladder;
   - 20-session volume curves from 15-minute equity candles, fetched only before 09:10 and never during the session;
   - today's corporate events from NSE's event calendar.
-- **09:17–15:30 scan:** one batched `/marketfeed/quote` call a minute at second 35. That is
-  about 800 instruments in 0.1 s, on the screener's own Dhan session. The bot uses the quote
-  endpoint only for a manual buy's fresh bid.
+- **09:17–15:30 scan:** a minute at second 35, `/marketfeed/quote` in requests of at most
+  1,000 instruments, 1.1 s apart. That is about 4,300 instruments in 4–5 requests, on the
+  screener's own Dhan session. The bot uses the quote endpoint only for a manual buy's
+  fresh bid.
+- **Warm-up after the prepare** (paced 1.5 s apart): 1m history for every stock and its
+  opening ATM pair, roughly 08:20–08:45.
+- **Data kept:** scans 20 days, Supertrend states and simulator bars 10 days. Simulator bars
+  are kept only for candidates, stocks reaching a score of ±40 at a scan, which includes the
+  picks.
 
 **Where things live:**
 - **Data:** `runtime/screener.sqlite3`, read by the dashboard at `/screener` and `/api/screener`.
