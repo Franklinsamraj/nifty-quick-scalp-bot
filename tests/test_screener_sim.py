@@ -196,3 +196,22 @@ def test_strike_selection_in_and_out_of_the_money():
     assert trades[0]["strike"] == 1000.0 and trades[0]["security_id"] == "C1000"   # 2 ITM below the 1020 ATM
     with pytest.raises(ValueError):
         T.ExitConfig.from_dict({"strike_offset": 4})
+
+
+def test_fixed_5m_and_3m_trails():
+    from test_screener_st import Book, aligned
+    tr, book = T.StockSt("X", "EQ:1", LADDER, 500, T.ExitConfig.from_dict({"trail_tf": "3"})), Book()
+    prices = {"FNO:C1000": 20.0, "FNO:P1000": 18.0}             # the fake readings put the ATM at 1000
+    now = m(DAY, 10, 0)
+    aligned(book, now)
+    tr.step(now, book, prices.get)
+    assert tr.position is not None
+    later = m(DAY, 10, 15)
+    aligned(book, later)
+    book.set("EQ:1", 3, "DOWN", later, close=999.0, value=1000.5, start=later - 3)   # 3m reverses, 15m still with it
+    state, events = tr.step(later, book, prices.get)
+    assert events and events[0]["reason"].endswith("· 3m trail")                      # a fixed 3m trail exits
+    for bad in ({"trail_tf": "15"}, {"trail_tf": "1"}):
+        with pytest.raises(ValueError):
+            T.ExitConfig.from_dict(bad)
+    assert T.ExitConfig.from_dict({}).trail_tf == "adaptive"

@@ -943,7 +943,7 @@ const until = async (page, fn, arg, timeout = 10000) => {
       await page.waitForFunction(() => /Next paper entries use/.test(document.getElementById("nextCfg").textContent));
       assert(/≈₹21\.20 → no T · no SL/.test(await page.textContent("#stOut")), "next entry plan on a picked stock");
       // exit simulator: the form, and a run reaching the simulator process (no saved bars in the mock)
-      assert.equal(await page.locator("#simForm select").count(), 7, "simulator settings");
+      assert.equal(await page.locator("#simForm select").count(), 8, "simulator settings");
       assert.equal(await page.locator("#critForm input").count(), 12, "pick criteria fields");
       assert(/the live screener's \(score ±60, 4 of 6/.test(await page.textContent("#critSum")), "criteria default to the screener's");
       await page.click("#simRun");

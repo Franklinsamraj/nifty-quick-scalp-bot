@@ -262,6 +262,7 @@ def history_rows(raw: Any) -> list[tuple[int, float, float, float, float]]:
 # option points, rupees per lot, % of the trade's capital (premium x lot x lots), % of the total capital pool
 LEVEL_KINDS = ("off", "pts", "rs", "pct", "pool")
 REENTRY_MODES = ("signal", "aligned", "picked")
+TRAIL_TFS = ("adaptive", "5", "3")
 
 
 @dataclass
@@ -276,7 +277,8 @@ class ExitConfig:
     be_kind: str = "off"          # breakeven: once up this much, the stop moves to the entry price
     be: float = 0.0
     partial_pct: int = 100        # % of the open lots booked at the target; the rest keeps trailing
-    trail: bool = True            # the 15m-adaptive Supertrend exit
+    trail: bool = True            # trail the open lots on the stock's Supertrend (21,1)
+    trail_tf: str = "adaptive"    # "adaptive": 5m while the 15m agrees, else 3m; or a fixed "5" or "3" minute trail
     # re-entry on a stock already traded today: "signal" = whenever the entry rules align (the day's
     # first pick is enough); "aligned" = the entry rules align AND the stock is still in the pick list;
     # "picked" = straight after a target, at the ATM, while the stock is still in the pick list
@@ -293,7 +295,9 @@ class ExitConfig:
             raise ValueError("unknown exit settings: " + ", ".join(sorted(unknown)))
         cfg = cls(**raw)
         cfg.lots, cfg.partial_pct = int(cfg.lots), int(cfg.partial_pct)
-        cfg.trail = bool(cfg.trail)
+        cfg.trail, cfg.trail_tf = bool(cfg.trail), str(cfg.trail_tf)
+        if cfg.trail_tf not in TRAIL_TFS:
+            raise ValueError("trail must be adaptive, 5 or 3 (minutes)")
         cfg.max_open, cfg.capital = int(cfg.max_open), float(cfg.capital or 0)
         cfg.strike_offset = int(cfg.strike_offset)
         if not -1 <= cfg.strike_offset <= 3:
@@ -554,13 +558,14 @@ class StockSt:
                     pos.be_on = True                         # from the next bar the stop sits at the entry
                     pos.stop_px = max(pos.stop_px or 0.0, pos.entry)
             if pos.open_lots and cfg.trail and now_t < SQUARE_OFF:
-                tf = self.exit_tf(reads[15], pos.side)
+                tf = self.exit_tf(reads[15], pos.side) if cfg.trail_tf == "adaptive" else int(cfg.trail_tf)
                 pos.exit_tf = tf
                 r = reads[tf]
                 if r and r.end > pos.entry_at and r.trend == ("DOWN" if pos.side == "CE" else "UP") and px is not None:
                     self._fill(pos, at, px, pos.open_lots,
                                f"{self.symbol} {tf}m close {r.close:.2f} {'below' if pos.side == 'CE' else 'above'} "
-                               f"Supertrend {r.value:.2f} (21,1) · 15m {'with' if tf == EXIT_WITH_15M else 'against'} the trade")
+                               f"Supertrend {r.value:.2f} (21,1)" + (f" · 15m {'with' if tf == EXIT_WITH_15M else 'against'} the trade"
+                                                       if cfg.trail_tf == "adaptive" else f" · {tf}m trail"))
             if pos.open_lots <= 0:
                 trade = dict(self._trade(pos), exit_at=mtime(at).isoformat(), reason=pos.fills[-1]["reason"],
                              **trade_result(pos))

@@ -83,7 +83,14 @@ re-entry whenever the entry rules align, at most 2 open, no capital pool.
     scan must pass every pick gate in the same direction.
   - `picked`: straight after a trade in which a target was booked, at the current ATM
     strike, while the stock is still in the pick list. No other check applies.
-- **Trail:** the 15m-adaptive Supertrend exit can be turned off.
+- **Trail** (`trail`, `trail_tf`), on the stock's completed Supertrend (21,1):
+  - **15m-adaptive** (default): 5m while the 15m agrees with the trade, otherwise 3m;
+  - a fixed **5m** trail;
+  - a fixed **3m** trail;
+  - **off**: the trade runs to the target, the stop or 15:20.
+
+  The exit reason names the trail that closed the trade ("· 5m trail", or "· 15m with the
+  trade" for the adaptive one).
 - **Strike** (`strike_offset`): ATM (default), 1 to 3 strikes in the money (CE a lower
   strike, PE a higher one, as in N2), or 1 out of the money. Both the 1m CE/PE confirmation
   and the trade use the chosen strikes; the ATM itself still follows the stock.

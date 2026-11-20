@@ -172,7 +172,7 @@ h3.sub{margin:14px 0 6px;font:800 11px var(--mono);letter-spacing:1.2px;text-tra
       <label>Breakeven after<span class="pair"><select name="be_kind"><option value="off">Off</option><option value="pct">% of trade capital</option><option value="pool">% of total capital</option><option value="pts">Points</option><option value="rs">₹ per lot</option></select><input type="number" name="be" min="0" step="any" value="5"></span></label>
       <label>Book at the target<select name="partial_pct"><option value="100">All lots</option><option value="50">Half the lots</option><option value="34">A third</option><option value="25">A quarter</option></select></label>
       <label>Re-entry<select name="reenter"><option value="signal">When the entry rules align (the first pick is enough)</option><option value="aligned" selected>When still a pick and the entry rules align</option><option value="picked">At once after a target (ATM) while still a pick</option></select></label>
-      <label class="chk"><input type="checkbox" name="trail" checked> Trail the rest on the 15m-adaptive Supertrend</label>
+      <label title="How the open lots trail on the stock's completed Supertrend (21,1) candles">Trail<select name="trail_mode"><option value="adaptive" selected>15m-adaptive: 5m with the 15m, else 3m</option><option value="5">5m Supertrend</option><option value="3">3m Supertrend</option><option value="off">Off (target, stop or 15:20)</option></select></label>
     </form>
     <details class="crit" id="critBox"><summary><b>Pick criteria</b> <span class="dim" id="critSum">the live screener's</span></summary>
       <form class="simform" id="critForm" autocomplete="off">
@@ -525,8 +525,8 @@ var UNIT={pct:'% of trade capital',pool:'% of total capital',pts:'pts',rs:'₹ p
 function simForm(){var f=$('simForm'),v={};Array.prototype.forEach.call(f.elements,function(el){if(!el.name)return;v[el.name]=el.type==='checkbox'?el.checked:el.value});
   return {capital:Number(v.capital)||0,strike_offset:Number(v.strike_offset)||0,lots:Number(v.lots)||1,max_open:Number(v.max_open)||0,target_kind:v.target_kind,target:v.target_kind==='off'?0:Number(v.target)||0,
     stop_kind:v.stop_kind,stop:v.stop_kind==='off'?0:Number(v.stop)||0,be_kind:v.be_kind,be:v.be_kind==='off'?0:Number(v.be)||0,
-    partial_pct:Number(v.partial_pct)||100,trail:!!v.trail,reenter:v.reenter}}
-function setForm(c){var f=$('simForm');Object.keys(c||{}).forEach(function(k){var el=f.elements[k];if(!el)return;if(el.type==='checkbox')el.checked=!!c[k];else if(c[k]!==0||!/_kind$/.test(k))el.value=String(c[k])})}
+    partial_pct:Number(v.partial_pct)||100,trail:v.trail_mode!=='off',trail_tf:v.trail_mode==='off'?'adaptive':v.trail_mode,reenter:v.reenter}}
+function setForm(c){var f=$('simForm');if(c&&(c.trail!=null||c.trail_tf!=null))f.elements.trail_mode.value=c.trail===false?'off':String(c.trail_tf||'adaptive');Object.keys(c||{}).forEach(function(k){var el=f.elements[k];if(!el)return;if(el.type==='checkbox')el.checked=!!c[k];else if(c[k]!==0||!/_kind$/.test(k))el.value=String(c[k])})}
 try{setForm(JSON.parse(store(SIM_KEY)||'null')||{})}catch(e){}
 $('simForm').addEventListener('change',function(){store(SIM_KEY,JSON.stringify(simForm()))});
 function simSay(cls2,msg){var m=$('simMsg');m.className='simmsg '+(cls2||'');m.textContent=msg||''}
@@ -539,7 +539,7 @@ function cfgText(c){var bits=[];if(num(c.capital))bits.push(inr(c.capital)+' cap
   bits.push(c.target_kind==='off'?'no target':'target '+c.target+' '+UNIT[c.target_kind]+(c.partial_pct<100?' (book '+c.partial_pct+'%)':''));
   bits.push(c.stop_kind==='off'?'no stop':'stop '+c.stop+' '+UNIT[c.stop_kind]);
   if(c.be_kind!=='off')bits.push('breakeven after '+c.be+' '+UNIT[c.be_kind]);
-  bits.push(c.trail?'trail on':'no trail');bits.push(c.reenter==='picked'?'re-enter at once after a target':c.reenter==='aligned'?'re-enter while still a pick':'re-enter on the entry rules');return bits.join(' · ')}
+  bits.push(!c.trail?'no trail':c.trail_tf==='5'?'5m trail':c.trail_tf==='3'?'3m trail':'15m-adaptive trail');bits.push(c.reenter==='picked'?'re-enter at once after a target':c.reenter==='aligned'?'re-enter while still a pick':'re-enter on the entry rules');return bits.join(' · ')}
 function sumRow(label,s){var wr=s.trades?Math.round(s.wins/s.trades*100):0;
   return '<tr><td><b>'+esc(label)+'</b></td><td class="n">'+esc(s.trades)+'</td><td class="n">'+esc(s.wins)+' ('+wr+'%)</td><td class="n '+cls(s.pnl)+'"><b>'+(s.pnl>0?'+':'')+inr(s.pnl)+'</b></td>'+
     '<td class="n">'+inr(s.charges)+'</td><td class="n" title="Had every trade exited at its high after entry (before charges)">'+inr(s.max_pnl)+'</td><td class="n">'+esc(s.skipped||0)+'</td><td class="n">'+inr(s.capital_peak)+'</td>'+
