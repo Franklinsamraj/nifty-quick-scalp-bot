@@ -166,9 +166,9 @@ h3.sub{margin:14px 0 6px;font:800 11px var(--mono);letter-spacing:1.2px;text-tra
       <label title="Capital dedicated to stock options. A trade is taken only when its premium x lot size x lots fits in what is free: the capital plus booked P&L, less what open trades tie up. 0 = no capital limit.">Capital for stock options ₹<input type="number" name="capital" min="0" step="10000" value="200000"></label>
       <label>Lots per trade<input type="number" name="lots" min="1" max="50" step="1" value="1"></label>
       <label>Open at once (max)<select name="max_open"><option value="0" selected>No limit (capital decides)</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select></label>
-      <label>Target<span class="pair"><select name="target_kind"><option value="off">Off</option><option value="pct" selected>% of capital</option><option value="pts">Points</option><option value="rs">₹ per lot</option></select><input type="number" name="target" min="0" step="any" value="10"></span></label>
-      <label title="% of capital: exit the trade once it is down this share of the capital it deployed (premium x lot size), e.g. 20 or 30">Stop-loss<span class="pair"><select name="stop_kind"><option value="off">Off</option><option value="pct" selected>% of capital</option><option value="pts">Points</option><option value="rs">₹ per lot</option></select><input type="number" name="stop" min="0" step="any" value="20"></span></label>
-      <label>Breakeven after<span class="pair"><select name="be_kind"><option value="off">Off</option><option value="pct">% of capital</option><option value="pts">Points</option><option value="rs">₹ per lot</option></select><input type="number" name="be" min="0" step="any" value="5"></span></label>
+      <label title="% of trade capital: of what this trade deployed (premium x lot size x lots). % of total capital: of the capital pool for stock options, whatever the trade deployed.">Target<span class="pair"><select name="target_kind"><option value="off">Off</option><option value="pct" selected>% of trade capital</option><option value="pool">% of total capital</option><option value="pts">Points</option><option value="rs">₹ per lot</option></select><input type="number" name="target" min="0" step="any" value="10"></span></label>
+      <label title="% of trade capital: exit once the trade is down this share of what it deployed (premium x lot size x lots), e.g. 20 or 30. % of total capital: exit once it is down this share of the whole capital pool, e.g. 1 or 2.">Stop-loss<span class="pair"><select name="stop_kind"><option value="off">Off</option><option value="pct" selected>% of trade capital</option><option value="pool">% of total capital</option><option value="pts">Points</option><option value="rs">₹ per lot</option></select><input type="number" name="stop" min="0" step="any" value="20"></span></label>
+      <label>Breakeven after<span class="pair"><select name="be_kind"><option value="off">Off</option><option value="pct">% of trade capital</option><option value="pool">% of total capital</option><option value="pts">Points</option><option value="rs">₹ per lot</option></select><input type="number" name="be" min="0" step="any" value="5"></span></label>
       <label>Book at the target<select name="partial_pct"><option value="100">All lots</option><option value="50">Half the lots</option><option value="34">A third</option><option value="25">A quarter</option></select></label>
       <label>Re-entry<select name="reenter"><option value="signal">When the entry rules align (the first pick is enough)</option><option value="aligned" selected>When still a pick and the entry rules align</option><option value="picked">At once after a target (ATM) while still a pick</option></select></label>
       <label class="chk"><input type="checkbox" name="trail" checked> Trail the rest on the 15m-adaptive Supertrend</label>
@@ -387,9 +387,10 @@ function tradeCapital(t){return num(t.capital)!==null?num(t.capital):(num(t.entr
 // The active exit settings (what the next paper entry uses), loaded from the server.
 var activeCfg=null;
 function loadActiveCfg(){fetch('/api/screener/st-config',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){if(j&&j.config){activeCfg=j.config;drawNextCfg();if(data)drawSt()}}).catch(function(){})}
-function levelPts(kind,value,entry,lot){return kind==='pts'?value:kind==='rs'?(lot?value/lot:null):kind==='pct'?entry*value/100:null}
+function levelPts(kind,value,entry,lot,cfg){var units=lot*((cfg&&cfg.lots)||1);
+  return kind==='pts'?value:kind==='rs'?(lot?value/lot:null):kind==='pct'?entry*value/100:kind==='pool'?(cfg&&num(cfg.capital)&&units?cfg.capital*value/100/units:null):null}
 function planFor(cfg,entry,lot){
-  var t=levelPts(cfg.target_kind,cfg.target,entry,lot),sl=levelPts(cfg.stop_kind,cfg.stop,entry,lot),be=levelPts(cfg.be_kind,cfg.be,entry,lot);
+  var t=levelPts(cfg.target_kind,cfg.target,entry,lot,cfg),sl=levelPts(cfg.stop_kind,cfg.stop,entry,lot,cfg),be=levelPts(cfg.be_kind,cfg.be,entry,lot,cfg);
   return {target:t?entry+t:null,stop:sl&&sl<entry?entry-sl:null,be:be?entry+be:null,capital:entry*lot*(cfg.lots||1),
     win:t?t*lot*(cfg.lots||1):null,loss:sl&&sl<entry?sl*lot*(cfg.lots||1):null}}
 function planCell(r){
@@ -403,7 +404,7 @@ function planCell(r){
 function drawNextCfg(){
   var c=activeCfg;if(!c){$('nextCfg').innerHTML='';return}
   $('nextCfg').innerHTML='<span><b>Next paper entries use:</b> '+esc(cfgText(c))+'</span>'+
-    (c.stop_kind==='pct'?'<span class="dim">exit if the trade is down '+esc(c.stop)+'% of its capital</span>':'')+
+    (c.stop_kind==='pct'?'<span class="dim">exit if the trade is down '+esc(c.stop)+'% of its capital</span>':c.stop_kind==='pool'&&num(c.capital)?'<span class="dim">exit if the trade is down '+esc(c.stop)+'% of total capital ('+inr(c.capital*c.stop/100)+')</span>':'')+
     '<button type="button" class="pbtn" id="loadCfg">Load into the simulator</button>';
 }
 $('simPanel').addEventListener('click',function(e){if(e.target&&e.target.id==='loadCfg'&&activeCfg){setForm(activeCfg);store(SIM_KEY,JSON.stringify(simForm()));simSay('','Loaded the paper strategy\'s settings.')}});
@@ -518,8 +519,8 @@ function initCrit(){if(critReady||!data||!data.rules)return;critReady=true;var s
 $('critForm').addEventListener('input',function(){store(CRIT_KEY,JSON.stringify(critForm()));drawCritSum()});
 $('critReset').addEventListener('click',function(){setCrit(critDefaults());store(CRIT_KEY,JSON.stringify(critForm()))});
 function critPayload(){return critReady&&critChanged()?critForm():null}
-var GRID={pct:[5,10,15,20,30],pts:[1,2,3,5,8],rs:[500,1000,2000,3000,5000]};
-var UNIT={pct:'% of capital',pts:'pts',rs:'₹ per lot',off:''};
+var GRID={pct:[5,10,15,20,30],pool:[0.5,1,1.5,2,3],pts:[1,2,3,5,8],rs:[500,1000,2000,3000,5000]};
+var UNIT={pct:'% of trade capital',pool:'% of total capital',pts:'pts',rs:'₹ per lot',off:''};
 function simForm(){var f=$('simForm'),v={};Array.prototype.forEach.call(f.elements,function(el){if(!el.name)return;v[el.name]=el.type==='checkbox'?el.checked:el.value});
   return {capital:Number(v.capital)||0,lots:Number(v.lots)||1,max_open:Number(v.max_open)||0,target_kind:v.target_kind,target:v.target_kind==='off'?0:Number(v.target)||0,
     stop_kind:v.stop_kind,stop:v.stop_kind==='off'?0:Number(v.stop)||0,be_kind:v.be_kind,be:v.be_kind==='off'?0:Number(v.be)||0,

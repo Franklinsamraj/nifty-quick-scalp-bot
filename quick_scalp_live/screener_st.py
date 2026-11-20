@@ -259,7 +259,8 @@ def history_rows(raw: Any) -> list[tuple[int, float, float, float, float]]:
 
 
 # ---------------------------------------------------------------- exit settings
-LEVEL_KINDS = ("off", "pts", "rs", "pct")      # option points, rupees per lot, % of the capital deployed
+# option points, rupees per lot, % of the trade's capital (premium x lot x lots), % of the total capital pool
+LEVEL_KINDS = ("off", "pts", "rs", "pct", "pool")
 REENTRY_MODES = ("signal", "aligned", "picked")
 
 
@@ -311,6 +312,8 @@ class ExitConfig:
                 raise ValueError(f"{name}: unit must be one of {', '.join(LEVEL_KINDS)}")
             if kind != "off" and value <= 0:
                 raise ValueError(f"{name}: enter a positive value or turn it off")
+            if kind == "pool" and not cfg.capital:
+                raise ValueError(f"{name}: % of total capital needs the capital for stock options set")
             if kind == "pct" and value >= 100 and name == "stop":
                 raise ValueError("a stop of 100% or more of the capital is no stop")
             setattr(cfg, name, value)
@@ -328,6 +331,9 @@ class ExitConfig:
             return value / lot if lot else None
         if kind == "pct":
             return entry * value / 100
+        if kind == "pool":                         # rupees out of the whole pool, spread over the trade's units
+            units = lot * self.lots
+            return self.capital * value / 100 / units if units else None
         return None
 
 

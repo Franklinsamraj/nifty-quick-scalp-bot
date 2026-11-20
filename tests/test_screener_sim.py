@@ -170,3 +170,14 @@ def test_pick_criteria_re_derive_the_picks_from_saved_scans(tmp_path):
         with pytest.raises(ValueError):
             S.PickCriteria.from_dict(bad)
     assert S.PickCriteria.from_dict({}).to_dict()["pick_score"] == S.PICK_SCORE
+
+
+def test_levels_as_a_percent_of_total_capital():
+    cfg = T.ExitConfig.from_dict({"capital": 200000, "max_open": 0, "target_kind": "pool", "target": 1,
+                                  "stop_kind": "pool", "stop": 0.5, "lots": 2})
+    # 1% of 2,00,000 = 2,000 over 2 lots x 500 units = 2 points; the stop 1,000 = 1 point
+    assert cfg.points("target", 50.0, 500) == 2.0 and cfg.points("stop", 50.0, 500) == 1.0
+    trades, _ = one_day({"capital": 200000, "max_open": 0, "target_kind": "pool", "target": 1}, RISE)
+    assert trades[0]["target_px"] == 54.0 and trades[0]["reason"] == "target 54.00"   # 1 lot: 2,000 / 500 = 4 pts
+    with pytest.raises(ValueError):
+        T.ExitConfig.from_dict({"max_open": 2, "target_kind": "pool", "target": 1})   # needs the pool set
