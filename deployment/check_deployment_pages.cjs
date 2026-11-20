@@ -249,7 +249,9 @@ const until = async (page, fn, arg, timeout = 10000) => {
         0,
         "no placeholder card",
       );
-      assert(/Today · LIVE/.test(await page.textContent("#summary")));
+      // the day tiles repeated the hero: only the counts remain, in the hero line
+      assert(/of \d+ running · LIVE/.test(await page.textContent("#hero")), "running count in the hero");
+      assert.equal(await page.locator("#summary .stat").count(), 0, "no repeated day tiles");
       // global controls: summary shows the profit halt and policy; no halt banner while running
       assert(
         /profit halt ₹20,000/.test(await page.textContent("#gsum")),
@@ -309,23 +311,11 @@ const until = async (page, fn, arg, timeout = 10000) => {
         halted.resume && halted.haltHidden,
         "resume action shown, Emergency Halt hidden while halted",
       );
-      assert(
-        /Floating\+₹4,063peak \+₹5,211/.test(
-          await page.textContent("#summary"),
-        ),
-        "floating tile shows the peak",
-      );
-      // the Dhan account's funds, margin used and available margin
+      // the funds strip keeps funds and margin only; after-charges, charges and Dhan P&L are in the hero
       const funds = await page.textContent("#funds");
-      assert(
-        /P&L after charges\+₹2,005/.test(funds) &&
-          /Charges₹637\.10trade-book estimate/.test(funds),
-        funds,
-      );
-      assert(
-        /Dhan P&L\+₹2,642/.test(funds) && /Funds available₹36,970/.test(funds),
-        funds,
-      );
+      assert(!/P&L after charges|Charges|Dhan P&L/.test(funds), funds);
+      assert(/Funds available₹36,970/.test(funds), funds);
+      assert(/P&L after charges\+₹2,005/.test(await page.textContent("#hero")), "after charges in the hero");
       assert(
         /used ₹12,878 of ₹49,848 · 26%/.test(funds) &&
           /Next entry marginCE/.test(funds),
@@ -334,23 +324,24 @@ const until = async (page, fn, arg, timeout = 10000) => {
       const live1 = page.locator("#positions .card").first();
       assert.equal(
         await page.locator(".lvl").count(),
-        4,
-        "ladder levels shown on live positions",
+        0,
+        "T1 fired and T2 is the only level left, already in the Next ladder box",
       );
       assert(
-        /✓ T1/.test(await live1.locator(".posbox").textContent()),
-        "fired ladder level is ticked",
+        !/✓ T1/.test(await live1.locator(".posbox").textContent()),
+        "a fired ladder level is not repeated",
       );
       assert(
         /Combined order/.test(await live1.locator(".posbox").textContent()),
       );
       // exit settings changed on the open position are shown (audit log)
       assert(
-        /Edited \d\d:\d\d · exit rule INDEX ST 3M → HELD ST 1M/.test(
-          await live1.locator(".posbox").textContent(),
-        ),
-        "exit edit shown",
+        !/Edited/.test(await live1.locator(".posbox").textContent()),
+        "a past exit edit is not repeated on the card",
       );
+      // in a trade the head tags are the exit setup, saying when there is no target or stop
+      const exitTagText = await live1.locator(".tagrow").textContent();
+      assert(/ladder \d left|T \d/.test(exitTagText) && /SL |no SL/.test(exitTagText), exitTagText);
       // no fixed target (target_enabled false): the box shows the next ladder level, never the entry price
       assert.equal(
         await live1.locator(".posbox [data-x=target]").textContent(),
@@ -601,15 +592,11 @@ const until = async (page, fn, arg, timeout = 10000) => {
         ["Sensex Quick Scalp", "N2 · 5m exit"],
         "paused strategies are listed, not carded",
       );
-      assert(/Today · PAPER/.test(await page.textContent("#summary")));
-      // paper strategies paused since the restart are called out with a Start-all action
+      assert(/running · PAPER/.test(await page.textContent("#hero")));
+      // no restart-pause banner: the Paused list already has a Start button per strategy
       assert(
-        /paused since the last restart/.test(await page.textContent("#alerts")),
-        "restart-pause banner",
-      );
-      assert(
-        /Sensex Quick Scalp/.test(await page.textContent(".alert.warn")),
-        "names the paused strategies",
+        !/paused since the last restart/.test(await page.textContent("#alerts")),
+        "no restart-pause banner",
       );
       const paperPos = page.locator("#positions .card").first();
       assert(
@@ -635,32 +622,22 @@ const until = async (page, fn, arg, timeout = 10000) => {
         "settings tags",
       );
       assert(
-        /best/.test(await paperPos.locator(".dayline").textContent()),
-        "one-line day strip with best / worst / per trade",
+        !/best|per trade|booked/.test(await paperPos.locator(".dayline").textContent()),
+        "in a trade the day strip is just the day total",
       );
+      const paperTags = await paperPos.locator(".tagrow").textContent();
+      assert(!/09:15 high|lot/.test(paperTags), "no entry settings once in the trade: " + paperTags);
       assert.equal(
         await paperPos.locator(".pnl .boxes, .pnl .pkrow").count(),
         0,
         "no booked box or day peak / low in a trade",
       );
-      // the open position compares delta and index level with the values recorded at entry
+      // no entry-time comparisons or high / low text: the range bar carries H / L
       assert(
-        /Δ -0\.44 \(entry -0\.48\)/.test(
-          await paperPos.locator(".posbox").textContent(),
-        ),
-        "delta now vs entry",
+        !/in favour|\(entry -0\.48\)/.test(await paperPos.locator(".posbox").textContent()),
+        "no entry-time comparison lines",
       );
-      assert(
-        /pts in favour/.test(await paperPos.locator(".posbox").textContent()),
-        "index points in favour",
-      );
-      // high / low since entry with retrace from the high and bounce from the low
-      const extremes = await paperPos.locator(".posbox .xrow").textContent();
-      assert(
-        /High 131\.50 · retrace 13\.50 pts/.test(extremes) &&
-          /Low 112\.80 · bounce 5\.20 pts/.test(extremes),
-        extremes,
-      );
+      assert.equal(await paperPos.locator(".posbox .xrow").count(), 0, "no high / low text row");
       assert.equal(
         await paperPos.locator(".pbar .mk.hi").count(),
         1,
