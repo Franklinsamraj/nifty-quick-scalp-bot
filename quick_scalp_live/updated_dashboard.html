@@ -204,6 +204,8 @@ details.exitplan>summary{cursor:pointer;padding:8px 12px;font-size:13px;font-wei
 .lform{padding:4px 12px 12px;display:grid;gap:8px}
 .lrow{display:grid;grid-template-columns:28px minmax(70px,1fr) minmax(64px,1fr) minmax(86px,1fr) minmax(64px,1fr);gap:6px;align-items:center;font-size:12px}
 .lrow b{color:var(--muted)}
+.lrow .lhint{grid-column:2/-1;font-size:11.5px;color:var(--muted);margin-top:-2px;font-variant-numeric:tabular-nums}.lrow .lhint:empty{display:none}
+.lrow .lhint.neg{color:var(--down)}.lrow .lhint.warnc{color:var(--warn)}
 .lform input,.lform select{width:100%;border:1px solid var(--border);background:var(--soft);color:var(--text);border-radius:8px;padding:6px 7px;font:inherit;font-size:12px;min-width:0}
 .lform .foot{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between}
 .lform .foot label{display:flex;gap:6px;align-items:center;font-size:12px;color:var(--muted)}
@@ -1237,14 +1239,15 @@ function savePosition(c,form){
 /* ---------- open-position exit plan editor ---------- */
 function planHtml(m){
   var p=m.pos,plan=p.exit_plan||{},pending=(plan.ladder||[]).filter(function(l){return !l.done}),rows='';
-  for(var i=0;i<3;i++){var l=pending[i]||{};
+  for(var i=0;i<3;i++){var l=pending[i]||{},trig=l.value==null?'price':l.trigger==='percent'?'percent':'points';
+    // A blank row defaults to an absolute premium price: "192.05" means T at 192.05, not entry + 192.05.
     rows+='<div class="lrow" data-row><b>'+(i+1)+'</b>'+
-      '<select data-k="trigger" aria-label="Target type"><option value="points"'+(l.trigger!=='percent'?' selected':'')+'>+ points</option><option value="percent"'+(l.trigger==='percent'?' selected':'')+'>+ % premium</option></select>'+
+      '<select data-k="trigger" aria-label="Target type"><option value="price"'+(trig==='price'?' selected':'')+'>at ₹ price</option><option value="points"'+(trig==='points'?' selected':'')+'>+ points</option><option value="percent"'+(trig==='percent'?' selected':'')+'>+ % premium</option></select>'+
       '<input data-k="value" type="number" min="0" step="any" inputmode="decimal" placeholder="target" aria-label="Target" value="'+esc(l.value!=null?l.value:'')+'">'+
       '<select data-k="qty" class="q" aria-label="Quantity type"><option value="lots"'+(l.qty!=='percent'?' selected':'')+'>lots</option><option value="percent"'+(l.qty==='percent'?' selected':'')+'>% of open</option></select>'+
-      '<input data-k="amount" type="number" min="0" step="any" inputmode="decimal" placeholder="exit" aria-label="Quantity" value="'+esc(l.amount!=null?l.amount:'')+'"></div>';}
+      '<input data-k="amount" type="number" min="0" step="any" inputmode="decimal" placeholder="exit" aria-label="Quantity" value="'+esc(l.amount!=null?l.amount:'')+'"><small class="lhint" data-hint></small></div>';}
   return '<details class="exitplan" data-open-key="'+esc(m.def.key)+'"><summary title="Profit-booking ladder">Exit plan · ladder</summary><form class="lform">'+
-    '<div class="viewnote">Each level books profit when the option reaches entry + target. Leave a row blank to skip it. The remaining lots keep the trail rule'+(m.def.key.indexOf('INDEX_CONSENSUS')>=0||m.def.type==='N2'?' (Nifty Supertrend reversal)':'')+'.</div>'+rows+
+    '<div class="viewnote">Each level books profit when the option reaches its price: a ₹ price, or entry ₹'+px(p.entry_price)+' + points / %. Leave a row blank to skip it. The remaining lots keep the trail rule'+(m.def.key.indexOf('INDEX_CONSENSUS')>=0||m.def.type==='N2'?' (Nifty Supertrend reversal)':'')+'.</div>'+rows+
     '<div class="foot"><label>Final target % <input data-final type="number" min="0" step="any" value="'+esc(plan.target_percent||'')+'" placeholder="off"></label>'+
     '<button class="btn primary" type="submit">Save exit plan</button></div><div class="lmsg" data-msg></div></form></details>';
 }
@@ -1258,17 +1261,47 @@ function renderPlan(c,m){
   if(wasOpen)host.querySelector('details').open=true;
   if(c.planMsg&&Date.now()<c.planMsg.until){var pm=host.querySelector('[data-msg]');pm.className='lmsg '+c.planMsg.cls;pm.textContent=c.planMsg.text;host.querySelector('details').open=true}
   host.querySelector('form').addEventListener('submit',function(e){e.preventDefault();saveLadder(c,host)});
+  host.querySelector('form').addEventListener('input',function(){ladderHints(c,host)});
+  host.querySelector('form').addEventListener('change',function(){ladderHints(c,host)});
+  ladderHints(c,host);
+}
+// The premium price a ladder row will trigger at (the bot stores points or % above entry).
+function ladderRowPrice(entry,trig,v){
+  if(entry===null||v===null)return null;
+  return trig==='price'?v:trig==='percent'?entry*(1+v/100):entry+v;
+}
+function ladderHints(c,host){
+  var m=c.model,p=m&&m.pos;if(!p)return;
+  var entry=num(p.entry_price),ltp=num(p.last_price);
+  host.querySelectorAll('[data-row]').forEach(function(r,i){
+    var trig=r.querySelector('[data-k="trigger"]').value,raw=r.querySelector('[data-k="value"]').value,hint=r.querySelector('[data-hint]');
+    r.querySelector('[data-k="value"]').placeholder=trig==='price'?'₹ price':trig==='percent'?'%':'points';
+    var price=raw===''?null:ladderRowPrice(entry,trig,Number(raw));
+    if(price===null||!isFinite(price)){hint.textContent='';hint.className='lhint';return}
+    var bad=price<=entry,soon=!bad&&ltp!==null&&price<=ltp;
+    hint.className='lhint'+(bad?' neg':soon?' warnc':'');
+    hint.textContent='→ T'+(i+1)+' at ₹'+price.toFixed(2)+' ('+(price-entry>=0?'+':'')+(price-entry).toFixed(2)+' pts from entry'+(ltp!==null?', '+(price-ltp>=0?'+':'')+(price-ltp).toFixed(2)+' from LTP':'')+')'+
+      (bad?' — at or below entry':soon?' — already reached, books at once':'');
+  });
 }
 function saveLadder(c,host){
-  var levels=[],msg=host.querySelector('[data-msg]'),bad=null;
+  var levels=[],msg=host.querySelector('[data-msg]'),bad=null,entry=num(c.model&&c.model.pos&&c.model.pos.entry_price),ltp=num(c.model&&c.model.pos&&c.model.pos.last_price),now=[];
   host.querySelectorAll('[data-row]').forEach(function(r,i){
-    var get=function(k){return r.querySelector('[data-k="'+k+'"]').value},v=get('value'),a=get('amount');
+    var get=function(k){return r.querySelector('[data-k="'+k+'"]').value},v=get('value'),a=get('amount'),trig=get('trigger');
     if(v===''&&a==='')return;
     if(v===''||a===''){bad='Row '+(i+1)+': enter both the target and the quantity';return}
-    levels.push({trigger:get('trigger'),value:Number(v),qty:get('qty'),amount:Number(a)});
+    var value=Number(v);
+    if(trig==='price'){
+      if(entry===null){bad='Row '+(i+1)+': the entry price is unknown; use points';return}
+      if(!(value>entry)){bad='Row '+(i+1)+': ₹'+value.toFixed(2)+' must be above the entry ₹'+entry.toFixed(2);return}
+      trig='points';value=Math.round((value-entry)*100)/100;
+    }
+    var price=ladderRowPrice(entry,trig,value);if(price!==null&&ltp!==null&&price<=ltp)now.push('T'+(i+1)+' ₹'+price.toFixed(2));
+    levels.push({trigger:trig,value:value,qty:get('qty'),amount:Number(a)});
   });
   function say(cls,text){msg.className='lmsg '+cls;msg.textContent=text;c.planMsg={cls:cls,text:text,until:Date.now()+8000}}
   if(bad){say('bad',bad);return}
+  if(now.length&&!window.confirm(now.join(', ')+' is at or below the current price ₹'+px(ltp)+' and will book straight away. Save anyway?'))return;
   var fin=host.querySelector('[data-final]').value;
   msg.className='lmsg';msg.textContent='Saving…';
   post(c.model.def.ladderUrl,{exit_ladder:levels,target_percent:fin===''?null:Number(fin)}).then(function(r){
