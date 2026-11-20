@@ -1032,6 +1032,7 @@ class ExistingStrategyWorker(TradeControls):
                 }
             return {
                 "strategy_id": self.strategy_id,
+                "st_watch": self.st_watch_status(),
                 "product_type": self.product_type,
                 "mode": self.mode,
                 "enabled": self.settings.existing_strategy_enabled,

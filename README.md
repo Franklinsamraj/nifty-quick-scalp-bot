@@ -82,6 +82,12 @@ targets. A new floor must be below the current running P/L. For example, at
 ₹6,000 a ₹5,000 floor is valid and exits if P/L falls back to ₹5,000; at
 −₹1,000, a −₹1,500 floor is valid. A daily-floor exit pauses all strategies.
 
+Supertrend (21,1) reversal exits on completed 3m and 5m candles are available to every
+strategy: N2 / Sensex ST through their exit rule and partial rule (index or held strike,
+1m / 3m / 5m), and Quick Scalp through two opt-in settings, a final exit and a once-only
+partial (index or held option, 3m / 5m), which must agree with the trade before a reversal
+counts. All are off unless selected.
+
 Detailed rules: [S1](docs/strategy-1-0915-quick-scalp-entry-exit.md),
 [S2](docs/strategy-2-vwma-entry-exit.md), [S3](docs/ma-crossover-entry-exit.md).
 

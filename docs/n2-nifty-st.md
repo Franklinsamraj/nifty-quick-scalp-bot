@@ -25,6 +25,8 @@ saved settings and risk state.
   legacy choices migrate to Nifty index 3m. Existing open legacy plans migrate
   when evaluated; newly saved choices persist.
 - SL, target, retrace, partials, lots and account risk checks remain in force.
+- The partial exit's Supertrend option can be the index or held strike on 1m, 3m or **5m**
+  completed candles (5m added 20 Nov 2026), alongside its price target.
 - Retrace uses the high since the latest confirmed entry/add/reentry fill.
   A partial exit alone preserves that high. Fixed points or 10%/20% of that
   high remain active alongside the selected exit rule; the first observed

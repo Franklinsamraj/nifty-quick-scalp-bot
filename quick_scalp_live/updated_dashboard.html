@@ -710,6 +710,9 @@ function settingTags(m){
   if(num(t.sl_points)>0)out.push('SL '+num(t.sl_points)+' pts');
   if(!qs&&t.exit_rule)out.push(EXIT_SHORT[t.exit_rule]||('exit '+String(t.exit_rule).toLowerCase().replace(/_/g,' ')));
   if(qs&&TRAIL_SHORT[t.trailing_mode])out.push(TRAIL_SHORT[t.trailing_mode]);
+  var sp=m.pos&&m.pos.exit_plan||t;
+  if(qs&&stShort(sp.st_exit_rule))out.push('exit '+stShort(sp.st_exit_rule));
+  if(qs&&stShort(sp.st_partial_rule)&&num(sp.st_partial_lots))out.push('partial '+num(sp.st_partial_lots)+' on '+stShort(sp.st_partial_rule));
   if(num(t.retrace_percent)>0)out.push('retrace '+num(t.retrace_percent)+'%');else if(num(t.retrace_points)>0)out.push('retrace '+num(t.retrace_points)+' pts');
   if(Array.isArray(t.exit_ladder)&&t.exit_ladder.length)out.push('ladder '+t.exit_ladder.length);
   return out;
@@ -843,6 +846,17 @@ function exitWatchRows(m){
         dtxt:vw!==null&&ltp!==null?away(ltp-vw):'—',note:strike(String(p.security_id),p.symbol)})}
     else if(mode&&mode!=='OFF')rows.push({k:'loss',what:'<b>'+esc(String(mode).replace(/_/g,' ').toLowerCase())+'</b> <span class="dim">trail on the held option</span>',dist:null,dtxt:'on close',note:strike(String(p.security_id),p.symbol)});
   }
+  if(isQuickScalp(m.def))['st_exit_rule','st_partial_rule'].forEach(function(key){
+    var r=String(plan[key]||'OFF'),x=/^(INDEX|HELD)_ST_(\d+)M$/.exec(r),partial=key==='st_partial_rule';
+    if(!x||(partial&&(plan.st_partial_done||!num(plan.st_partial_lots))))return;
+    var tf=Number(x[2]),onIdx=x[1]==='INDEX',wt=(s.st_watch||{})[r]||null,lvl=wt?num(wt.value):null,left=candleLeft(tf);
+    var cur=onIdx?idx:ltp,di=lvl!==null&&cur!==null?(onIdx?(call?cur-lvl:lvl-cur):cur-lvl):null,armed=!!(wt&&wt.armed);
+    rows.push({k:'loss',what:'<b>'+(onIdx?esc(name):'Held option')+' '+tf+'m ST'+(partial?' · '+num(plan.st_partial_lots)+' lot(s)':'')+'</b> <span class="dim">'+
+        ((onIdx&&!call)?'close above ':'close below ')+(lvl!==null?(onIdx?fmtIdx(lvl):px(lvl)):'Supertrend (21,1)')+'</span>',
+      dist:armed&&di!==null?(onIdx&&ad?di*ad:di):null,
+      dtxt:!wt?'reading…':!armed?'arms once in favour':di===null?'—':di<=0?'crossed':(onIdx?di.toFixed(1)+' idx pts':di.toFixed(2)+' pts'),
+      note:(partial?'partial exit · ':'')+(onIdx&&armed&&di!==null&&ad&&di>0?'≈ '+(di*ad).toFixed(1)+' premium pts · ':'')+(left!==null?tf+'m candle closes in '+span(left):'')});
+  });
   var sl=num(p.hard_stop_price),ex=posExtremes(m,p);
   if(sl>0&&ltp!==null)rows.push({k:'loss',what:'<b>Stop</b> <span class="dim">'+px(sl)+'</span>',dist:ltp-sl,dtxt:away(ltp-sl),note:''});
   if(ex.retraceExit!==null&&ltp!==null)rows.push({k:'loss',what:'<b>Retrace</b> <span class="dim">'+px(ex.retraceExit)+' from high '+px(ex.high)+'</span>',dist:ltp-ex.retraceExit,dtxt:away(ltp-ex.retraceExit),note:''});
@@ -957,7 +971,7 @@ function renderPosition(c,m){
 // Exit-edit audit: "exit rule INDEX ST 3M → HELD ST 1M" from POSITION_EXIT_EDITED changes.
 var EDIT_LABELS={target_price:'target',stop_price:'stop',exit_rule:'exit rule',trailing_mode:'trail',trailing_lots:'trail lots',
   retrace_points:'retrace pts',retrace_percent:'retrace %',partial_exit_lots:'partial lots',partial_exit_price:'partial price',
-  partial_exit_rule:'partial rule',target_enabled:'fixed target',target_percent:'target %',ladder:'ladder'};
+  partial_exit_rule:'partial rule',st_exit_rule:'ST exit',st_partial_rule:'ST partial',st_partial_lots:'ST partial lots',target_enabled:'fixed target',target_percent:'target %',ladder:'ladder'};
 function editValue(key,v){
   if(v===null||v===undefined||v==='')return '—';
   if(key==='ladder')return Array.isArray(v)?(v.length?v.map(function(l){return (l[0]||'T')+'@'+Number(l[1]).toFixed(2)}).join(' '):'none'):String(v);
@@ -1041,7 +1055,28 @@ function index15mText(t){if(!t||!t.trend)return '';return indexKeyLabel(String(t
 var QS_TRAILS=[['VWAP_1M','Option 1m close below VWAP'],['SUPERTREND_1M','Option 1m Supertrend'],['SUPERTREND_3M','Option 3m Supertrend'],
   ['SUPERTREND_10_2_1M','Option 1m Supertrend (10,2)'],['MA_CROSSOVER_1M','Option 1m MA crossover (EMA9/SMA14)']];
 var PARTIAL_RULES=[['OFF','Price target only'],['INDEX_ST_1M','or index 1m ST reversal'],['INDEX_ST_3M','or index 3m ST reversal'],
-  ['HELD_ST_1M','or held strike 1m ST reversal'],['HELD_ST_3M','or held strike 3m ST reversal']];
+  ['INDEX_ST_5M','or index 5m ST reversal'],['HELD_ST_1M','or held strike 1m ST reversal'],['HELD_ST_3M','or held strike 3m ST reversal'],
+  ['HELD_ST_5M','or held strike 5m ST reversal']];
+// Quick Scalp Supertrend (21,1) reversal exits on completed 3m / 5m candles (opt-in)
+var QS_ST=[['OFF','Off'],['INDEX_ST_3M','index 3m ST (21,1)'],['INDEX_ST_5M','index 5m ST (21,1)'],['HELD_ST_3M','held option 3m ST (21,1)'],['HELD_ST_5M','held option 5m ST (21,1)']];
+function stShort(r){var x=/^(INDEX|HELD)_ST_(\d+)M$/.exec(String(r||''));return x?(x[1]==='INDEX'?'idx':'held')+' ST '+x[2]+'m':''}
+function stFormHtml(m){
+  if(isN2(m))return '';
+  var plan=m.pos.exit_plan||{},fin=plan.st_exit_rule||'OFF',par=plan.st_partial_rule||'OFF',lots=num(plan.st_partial_lots)||0;
+  var name=m.def.indexName.charAt(0)+m.def.indexName.slice(1).toLowerCase();
+  var o=function(cur){return QS_ST.map(function(r){return opt(r[0],r[0].indexOf('INDEX')===0?r[1].replace('index',name):r[1],cur)}).join('')};
+  return '<form class="lform pe-sec" data-form="stx"><b>Supertrend reversal exits</b>'+(plan.st_partial_done?' <span class="dim">partial done</span>':'')+'<div class="pe-grid">'+
+    '<label>Exit all lots on <select data-k="final">'+o(fin)+'</select></label>'+
+    '<label>Partial exit on <select data-k="partial">'+o(par)+'</select></label>'+
+    '<label>Partial lots <input data-k="lots" type="number" min="0" max="'+Math.max(0,openLots(m.pos)-1)+'" step="1" value="'+esc(lots)+'"></label></div>'+
+    '<div class="foot"><span class="viewnote">Completed-candle Supertrend (21,1): it must agree with the trade first, then reverse. Runs alongside the trail, target and stop; the first to trigger wins.</span><button class="btn primary" type="submit">Apply</button></div><div class="lmsg" data-msg></div></form>';
+}
+function saveStx(c,form){
+  var m=c.model;if(!m||!m.pos)return;
+  var fin=form.querySelector('[data-k="final"]').value,par=form.querySelector('[data-k="partial"]').value,lots=Number(form.querySelector('[data-k="lots"]').value||0);
+  if(par!=='OFF'&&(!Number.isInteger(lots)||lots<1||lots>=openLots(m.pos))){sayIn(c,form,'bad','Partial lots must be 1–'+Math.max(1,openLots(m.pos)-1)+' (one lot stays open)');return}
+  submitEdit(c,form,m.def.posUrl,{st_exit_rule:fin,st_partial_rule:par,st_partial_lots:par==='OFF'?0:lots});
+}
 function openLots(p){var q=num(p.remaining_quantity!=null?p.remaining_quantity:p.quantity)||0,size=(num(p.quantity)||0)/(num(p.lots)||1);return size>0?Math.round(q/size):0}
 function opt(v,label,cur,disabled){return '<option value="'+esc(v)+'"'+(String(v)===String(cur)?' selected':'')+(disabled?' disabled':'')+'>'+esc(label)+'</option>'}
 function trailFormHtml(m){
@@ -1087,11 +1122,12 @@ function posEditHtml(m){
       (isN2(m)?' Target price 0 removes the fixed target.':'')+
       (m.mode==='live'?' Setting or moving a stop places or modifies a stop-loss order at Dhan.':'')+'</div>'+
     '<div class="foot"><span></span><button class="btn primary" type="submit">Save target &amp; stop</button></div><div class="lmsg" data-msg></div></form>'+
-    trailFormHtml(m)+retraceFormHtml(m)+partialFormHtml(m)+'</details>';
+    trailFormHtml(m)+retraceFormHtml(m)+partialFormHtml(m)+stFormHtml(m)+'</details>';
 }
 function peSig(p){var plan=p.exit_plan||{};return JSON.stringify([p.trade_id,p.target_price,p.hard_stop_price,p.entry_price,p.remaining_quantity,
   plan.exit_rule,plan.trailing_mode,plan.trail_remaining,plan.trailing_lots,plan.retrace_points,plan.retrace_percent,
-  plan.partial_exit_lots,plan.partial_exit_price,plan.partial_exit_rule,plan.partial_done])}
+  plan.partial_exit_lots,plan.partial_exit_price,plan.partial_exit_rule,plan.partial_done,
+  plan.st_exit_rule,plan.st_partial_rule,plan.st_partial_lots,plan.st_partial_done])}
 function sayIn(c,form,cls,text){var msg=form.querySelector('[data-msg]');msg.className='lmsg '+cls;msg.textContent=text;
   (c.peMsgs=c.peMsgs||{})[form.getAttribute('data-form')]={cls:cls,text:text,until:Date.now()+8000}}
 function submitEdit(c,form,url,body){
@@ -1137,7 +1173,7 @@ function renderPosEdit(c,m){
   var tgt=host.querySelector('form[data-form="tgt"]');
   tgt.querySelector('[data-unit]').addEventListener('change',function(e){peConvert(c,tgt,e.target.value)});
   tgt.addEventListener('input',function(){peHints(c,c.model)});
-  var savers={tgt:savePosition,trail:saveTrail,retrace:saveRetrace,partial:savePartial};
+  var savers={tgt:savePosition,trail:saveTrail,retrace:saveRetrace,partial:savePartial,stx:saveStx};
   host.querySelectorAll('form[data-form]').forEach(function(fm){
     fm.addEventListener('input',function(){fm.setAttribute('data-dirty','1')});
     fm.addEventListener('change',function(){fm.setAttribute('data-dirty','1')});

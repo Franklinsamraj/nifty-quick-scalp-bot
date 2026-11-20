@@ -23,7 +23,7 @@ class IndexConsensusWorker(MaCrossoverWorker):
                   'TWO_INDICES', 'ANY_INDEX', 'HELD_OPTION'}
     PARTIAL_ST_RULES = {'OFF', *(f'{source}_ST_{minutes}M'
                                   for source in ('INDEX', 'HELD')
-                                  for minutes in (1, 3))}
+                                  for minutes in (1, 3, 5))}
     def __init__(self, settings, *args, strategy_id=None, **kwargs):
         values = dict(vars(settings))
         values.setdefault('index_name', 'NIFTY')
@@ -846,6 +846,8 @@ class IndexConsensusWorker(MaCrossoverWorker):
         bars = self.candles.get(instrument.security_id, [])
         if minutes == 3:
             bars = aggregate_1m_to_3m(bars)
+        elif minutes == 5:
+            bars = aggregate_1m_to_5m(bars)
         if not bars:
             return False
         closed = bars[-1].timestamp + timedelta(minutes=minutes)

@@ -33,6 +33,7 @@ from .broker import BrokerError, round_to_tick
 from .index_consensus_worker import IndexConsensusWorker
 from .models import Position
 from .nifty_st_worker import NiftyStWorker
+from .trade_controls import QS_ST_RULES
 from .workers import ExistingStrategyWorker
 
 LOG = logging.getLogger(__name__)
@@ -66,7 +67,8 @@ ID_PATTERN = re.compile(r"^(NIFTY_QS|SENSEX_QS|NIFTY_N2|SENSEX_ST)\d{1,5}(_EXIST
 # Parameters accepted from the UI. Values are validated by the workers' own
 # update_trade_controls(), the single source of truth for ranges and rules.
 QS_PARAMS = ("entry_lots", "funds_percent", "target_points", "target_percent", "sl_points", "trailing_mode",
-             "trailing_lots", "retrace_multiplier", "retrace_percent", "exit_ladder")
+             "trailing_lots", "retrace_multiplier", "retrace_percent", "exit_ladder",
+             "st_exit_rule", "st_partial_rule", "st_partial_lots")
 N2_PARAMS = ("entry_lots", "target_points", "target_percent", "sl_points", "exit_rule",
              "exit_ladder", "partial_exit_lots", "partial_exit_price", "partial_exit_rule",
              "retrace_points", "retrace_percent", "funds_percent", "strike_mode",
@@ -101,6 +103,16 @@ def param_specs() -> dict[str, list[dict[str, Any]]]:
              help="Lots the indicator trail closes; must not exceed Lots"),
         dict(key="retrace_multiplier", label="Retrace multiplier", kind="number", min=0.05, default=1.5),
         dict(key="retrace_percent", label="Retrace %", kind="select", default=0, options=[0, 10, 20]),
+        dict(key="st_exit_rule", label="Supertrend final exit", kind="select", default="OFF",
+             options=list(QS_ST_RULES),
+             help="Exit all remaining lots when this completed-candle Supertrend (21,1) reverses after "
+                  "agreeing with the trade: INDEX = the strategy's index, HELD = the held option. "
+                  "Works alongside the trail, target and stop; the first to trigger wins"),
+        dict(key="st_partial_rule", label="Supertrend partial exit", kind="select", default="OFF",
+             options=list(QS_ST_RULES),
+             help="Exit the lots below once, on this Supertrend (21,1) reversal"),
+        dict(key="st_partial_lots", label="Supertrend partial lots", kind="int", min=0, max=99, default=0,
+             help="Used only when a Supertrend partial exit is selected"),
     ]
     def st_specs(index):
       return [
@@ -504,6 +516,10 @@ class DeploymentManager:
         if "retrace_points" in payload or "retrace_percent" in payload:
             return worker.modify_retrace_points(payload.get("retrace_points"),
                                                 payload.get("retrace_percent", 0))
+        if (getattr(worker, "is_s1", False)
+                and any(key in payload for key in ("st_exit_rule", "st_partial_rule", "st_partial_lots"))):
+            return worker.configure_st_exits(payload.get("st_exit_rule"), payload.get("st_partial_rule"),
+                                             payload.get("st_partial_lots"))
         if "partial_exit_lots" in payload:
             if not isinstance(worker, IndexConsensusWorker):
                 return _fail(422, "Partial exits are not available for Quick Scalp")

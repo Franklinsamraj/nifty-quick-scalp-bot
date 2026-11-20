@@ -5,6 +5,17 @@ import math
 from datetime import timedelta
 
 from .indicators import calculate_supertrend
+
+# Quick Scalp Supertrend (21,1) reversal exits, opt-in. INDEX = the strategy's own index
+# (Nifty / Sensex), HELD = the held option; each on completed 3m or 5m candles.
+QS_ST_RULES = ('OFF', 'INDEX_ST_3M', 'INDEX_ST_5M', 'HELD_ST_3M', 'HELD_ST_5M')
+
+
+def _qs_st_rule(value, label):
+    rule = str(value or 'OFF').upper()
+    if rule not in QS_ST_RULES:
+        raise ValueError(f"{label} must be one of " + ", ".join(QS_ST_RULES))
+    return rule
 from .session_exits import late_session, option_pair_exit, LATE_EXIT_RULE
 from . import exit_ladder
 
@@ -229,6 +240,7 @@ class TradeControls:
         }
         if self.is_s1:
             defaults["funds_percent"] = 0
+            defaults.update(st_exit_rule="OFF", st_partial_rule="OFF", st_partial_lots=0)
         if not self.is_s1:
             defaults["target_multiplier"] = 1.5
         result = {**defaults, **saved}
@@ -309,6 +321,9 @@ class TradeControls:
                 # 0 uses the fixed entry lots.
                 controls["funds_percent"] = integer(candidate.get("funds_percent", 0) or 0,
                                                     "Funds percent", 0, 100)
+                controls.update(self._validated_st_rules(
+                    candidate.get("st_exit_rule"), candidate.get("st_partial_rule"),
+                    candidate.get("st_partial_lots"), lots))
             if target_multiplier is not None:
                 controls["target_multiplier"] = target_multiplier
             # The complete validated document is saved in one database operation.
@@ -354,6 +369,8 @@ class TradeControls:
             controls.update(trailing_mode="OFF", trailing_lots=0)
         pos.exit_plan = {**controls, "trade_id": pos.trade_id, "trail_remaining": controls["trailing_lots"],
                          "partial_done": False, "last_bar": None, "trend": "NEUTRAL", "pending": None}
+        if self.is_s1:
+            pos.exit_plan.update(st_partial_done=False, st_seen={})
         pos.exit_plan['original_stop_price'] = pos.hard_stop_price
         if float(controls.get('target_percent') or 0) > 0:
             pos.target_price = exit_ladder.percent_target(
@@ -480,7 +497,9 @@ class TradeControls:
         reason = {"partial": "Configured Partial Target", "target": "Fixed Target Hit",
                   "trail": plan.get("trail_reason", "Indicator Trailing Exit"),
                   "stop": "Fixed SL Hit",
-                  "ladder": plan.get("ladder_reason", "Ladder Target")}[kind]
+                  "ladder": plan.get("ladder_reason", "Ladder Target"),
+                  "st_final": plan.get("st_reason", "Supertrend Reversal Exit"),
+                  "st_partial": plan.get("st_reason", "Supertrend Reversal Partial Exit")}[kind]
         if qty == pos.remaining_quantity:
             self._plan_close(reason, price, timestamp)
         else:
@@ -496,6 +515,8 @@ class TradeControls:
                 plan["partial_done"] = True
             elif pending["kind"] == "trail":
                 plan["trail_remaining"] = 0
+            elif pending["kind"] == "st_partial":
+                plan["st_partial_done"] = True
             plan["pending"] = None
             self.save_day()
 
@@ -601,6 +622,152 @@ class TradeControls:
                       if trailing_stop is not None and pos.hard_stop_price == trailing_stop
                       else "")
             return {"ok": True, "message": f"{mode} enabled for {count} lot(s){detail}"}
+
+    # ------------------------------------------------ Quick Scalp ST(21,1) reversal exits
+    def _validated_st_rules(self, final_rule, partial_rule, partial_lots, lots):
+        final_rule = _qs_st_rule(final_rule, "Supertrend final exit")
+        partial_rule = _qs_st_rule(partial_rule, "Supertrend partial exit")
+        partial_lots = integer(partial_lots or 0, "Supertrend partial lots", 0, 100)
+        if partial_rule == "OFF":
+            partial_lots = 0
+        elif partial_lots < 1:
+            raise ValueError("Select at least one lot for the Supertrend partial exit")
+        elif lots and partial_lots >= lots:
+            raise ValueError("Supertrend partial lots must be fewer than the lots held")
+        return dict(st_exit_rule=final_rule, st_partial_rule=partial_rule, st_partial_lots=partial_lots)
+
+    def configure_st_exits(self, final_rule=None, partial_rule=None, partial_lots=None):
+        """Set the open Quick Scalp position's ST(21,1) reversal exits."""
+        if not self.is_s1:
+            raise ValueError("Supertrend reversal exits are configured on the exit rule for this strategy")
+        with self.lock:
+            pos = self.position
+            if pos is None:
+                raise ValueError("No open position")
+            if not pos.exit_plan:
+                self.start_exit_plan(pos)
+            plan = pos.exit_plan
+            if pos.execution_pending or plan.get("pending"):
+                raise ValueError("Reconcile the pending exit before changing exits")
+            open_lots = pos.remaining_quantity // self._lot_size(pos)
+            values = self._validated_st_rules(
+                plan.get("st_exit_rule") if final_rule is None else final_rule,
+                plan.get("st_partial_rule") if partial_rule is None else partial_rule,
+                plan.get("st_partial_lots") if partial_lots is None else partial_lots,
+                open_lots)
+            if values["st_partial_rule"] != plan.get("st_partial_rule"):
+                plan["st_partial_done"] = False
+            plan.update(values)
+            plan.setdefault("st_seen", {})
+            self.save_day()
+            bits = []
+            if values["st_exit_rule"] != "OFF":
+                bits.append(f"all lots on {values['st_exit_rule'].replace('_', ' ').lower()} reversal")
+            if values["st_partial_rule"] != "OFF":
+                bits.append(f"{values['st_partial_lots']} lot(s) on "
+                            f"{values['st_partial_rule'].replace('_', ' ').lower()} reversal")
+            return {"ok": True, "message": "Supertrend exits: " + ("; ".join(bits) if bits else "off")}
+
+    def st_rule_hit(self, pos, rule, now, reader):
+        """Reason text when ``rule`` has reversed against the position, else None.
+
+        A reversal needs the Supertrend to have been in the position's favour on
+        a completed candle since entry (Quick Scalp entries do not require it to
+        agree), then a later completed candle against it.
+        """
+        source, _, timeframe = rule.partition("_ST_")
+        minutes = int(timeframe[:-1])
+        sid = self.spot.security_id if source == "INDEX" else pos.security_id
+        reading = reader(sid, minutes, now)
+        watch = self.__dict__.setdefault("_st_watch", {})
+        if not reading or reading.get("value") is None or reading.get("trend") not in {"UP", "DOWN"}:
+            return None
+        call = pos.side == "CALL"
+        favour = (reading["trend"] == ("UP" if call else "DOWN")) if source == "INDEX" else reading["trend"] == "UP"
+        seen = pos.exit_plan.setdefault("st_seen", {})
+        closed_at = reading["bucket_start"] + timedelta(minutes=minutes)
+        watch[rule] = dict(reading, bucket_start=reading["bucket_start"].isoformat(),
+                           favour=favour, armed=bool(seen.get(rule)), minutes=minutes, source=source)
+        if favour:
+            if not seen.get(rule):
+                seen[rule] = closed_at.isoformat()
+                watch[rule]["armed"] = True
+                self.save_day()
+            return None
+        if not seen.get(rule) or closed_at <= pos.entry_time:
+            return None
+        name = (getattr(self.settings, "index_name", "NIFTY").title() if source == "INDEX" else "Held strike")
+        direction = "below" if (source == "HELD" or call) else "above"
+        return (f"{name} {minutes}m close {reading['close']:.2f} {direction} "
+                f"Supertrend {reading['value']:.2f} (21,1)")
+
+    def check_st_exits(self, now, reader):
+        """Run the open position's ST(21,1) reversal exits (final first, then partial)."""
+        if not self.is_s1:
+            return False
+        with self.lock:
+            pos = self.position
+            if pos is None or not pos.exit_plan or self.closing:
+                return False
+            plan = pos.exit_plan
+            if pos.execution_pending or plan.get("pending"):
+                return False
+            final_rule = str(plan.get("st_exit_rule") or "OFF").upper()
+            partial_rule = str(plan.get("st_partial_rule") or "OFF").upper()
+            if final_rule == "OFF" and partial_rule == "OFF":
+                return False
+            open_lots = pos.remaining_quantity // self._lot_size(pos)
+            retry_after = plan.get("st_retry_after")
+            if retry_after and now.isoformat() < retry_after:
+                return False
+            if final_rule in QS_ST_RULES[1:]:
+                reason = self.st_rule_hit(pos, final_rule, now, reader)
+                if reason:
+                    plan["st_reason"] = reason
+                    self._plan_sell(open_lots, "st_final", pos.last_price or pos.entry_price, now)
+                    self._st_after_sell(pos, now, retry=True)
+                    return True
+            lots = int(plan.get("st_partial_lots") or 0)
+            if (partial_rule in QS_ST_RULES[1:] and lots > 0 and not plan.get("st_partial_done")
+                    and self.position is pos):
+                reason = self.st_rule_hit(pos, partial_rule, now, reader)
+                if reason:
+                    plan["st_reason"] = reason + " (partial)"
+                    self._plan_sell(min(lots, open_lots), "st_partial",
+                                    pos.last_price or pos.entry_price, now)
+                    self._st_after_sell(pos, now, retry=False)
+                    return True
+            return False
+
+    def _st_after_sell(self, pos, now, *, retry):
+        """A definite (not in-flight) failed ST exit must not freeze the plan.
+
+        ``pending`` otherwise stays set and every exit check, the stop included,
+        waits for a manual reconcile. The final exit retries after 10 s; the
+        partial is not retried.
+        """
+        if self.position is not pos or pos.execution_pending:
+            return
+        plan = pos.exit_plan
+        pending = plan.get("pending")
+        if not pending or pos.remaining_quantity != pending.get("before"):
+            return
+        plan["pending"] = None
+        if retry:
+            plan["st_retry_after"] = (now + timedelta(seconds=10)).isoformat()
+        else:
+            plan["st_partial_done"] = True
+        self.store.event("ERROR", "ST_EXIT_NOT_FILLED", strategy_id=self.strategy_id,
+                         trade_id=pos.trade_id, kind=pending.get("kind"), reason=plan.get("st_reason"))
+        self.save_day()
+
+    def st_watch_status(self):
+        """Latest ST(21,1) readings behind the open position's Supertrend exits."""
+        pos = self.position
+        if not self.is_s1 or pos is None or not pos.exit_plan:
+            return {}
+        rules = {str(pos.exit_plan.get(k) or "OFF").upper() for k in ("st_exit_rule", "st_partial_rule")}
+        return {rule: value for rule, value in self.__dict__.get("_st_watch", {}).items() if rule in rules}
 
     def configure_exit_ladder(self, levels, target_percent=None):
         """Replace the open position's pending ladder levels (fired ones are kept)."""

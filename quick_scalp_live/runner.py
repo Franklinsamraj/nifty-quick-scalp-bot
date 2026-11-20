@@ -630,6 +630,58 @@ class TradingBot:
                 cache.clear()
         return payload
 
+    def _check_quick_scalp_st_exits(self, now: datetime) -> None:
+        """Quick Scalp ST(21,1) 3m/5m reversal exits (opt-in), on the 250 ms timer."""
+        for worker in self._all_workers():
+            if not getattr(worker, "is_s1", False) or getattr(worker, "position", None) is None:
+                continue
+            try:
+                worker.check_st_exits(now, self._completed_st_reading)
+            except Exception as exc:
+                LOG.warning("[%s] Supertrend exit check skipped: %s",
+                            getattr(worker, "strategy_id", "?"), exc)
+
+    def _completed_st_reading(self, sid: str, tf: int, now: datetime) -> dict[str, Any] | None:
+        """Close and ST(21,1) of the last fully completed ``tf``-minute candle.
+
+        Built from the finalized 1m history cache (7-day warm-up, like the
+        strategies) and never waits for HTTP: None until every minute of that
+        candle is in the cache. Cached per candle.
+        """
+        instrument = getattr(self, "_subscribed_instruments", {}).get(str(sid))
+        rest = getattr(self, "rest", None)
+        if instrument is None or rest is None or getattr(rest, "_history_service", None) is None:
+            return None
+        day_open = datetime.combine(now.date(), MARKET_OPEN, IST)
+        minute = now.replace(second=0, microsecond=0)
+        elapsed = int((minute - day_open).total_seconds() // 60)
+        if elapsed < tf:
+            return None
+        bucket_end = day_open + timedelta(minutes=(elapsed // tf) * tf)
+        bucket_start = bucket_end - timedelta(minutes=tf)
+        cache = self.__dict__.setdefault("_st_reading_cache", {})
+        key = (str(sid), tf, bucket_start)
+        if key in cache:
+            return cache[key]
+        try:
+            bars = [bar for bar in rest.cached_intraday(instrument, day_open - timedelta(days=7), now)
+                    if bar.timestamp < bucket_end]
+        except DhanApiError:
+            return None
+        if not bars or bars[-1].timestamp < bucket_end - timedelta(minutes=1):
+            return None                      # the candle's last minute is not final yet
+        grouped = aggregate_1m_to_3m(bars) if tf == 3 else aggregate_1m_to_5m(bars) if tf == 5 else bars
+        if not grouped or grouped[-1].timestamp != bucket_start:
+            return None
+        from .indicators import calculate_supertrend
+        reading = calculate_supertrend(grouped, 21, 1.0)
+        result = {"bucket_start": bucket_start, "close": grouped[-1].close,
+                  "value": reading.supertrend, "trend": reading.trend}
+        if len(cache) > 256:
+            cache.clear()
+        cache[key] = result
+        return result
+
     def _candles_with_supertrend(self, sid: str, tf: int, st: tuple[int, float]) -> dict[str, Any]:
         from .indicators import supertrend_series
         instrument = getattr(self, "_subscribed_instruments", {}).get(sid)
@@ -2272,6 +2324,10 @@ class TradingBot:
                 if command == "partial_exit":
                     return {"ok": False, "status_code": 410, "error": "Partial exits are disabled"}
                 if command == "modify_position":
+                    if (getattr(worker, "is_s1", False)
+                            and any(k in payload for k in ("st_exit_rule", "st_partial_rule", "st_partial_lots"))):
+                        return worker.configure_st_exits(
+                            payload.get("st_exit_rule"), payload.get("st_partial_rule"), payload.get("st_partial_lots"))
                     if "exit_ladder" in payload and hasattr(worker, "configure_exit_ladder"):
                         return worker.configure_exit_ladder(payload["exit_ladder"], payload.get("target_percent"))
                     if "partial_exit_lots" in payload and isinstance(worker, IndexConsensusWorker):
@@ -2499,6 +2555,9 @@ class TradingBot:
         if action == "existing_trail_supertrend":
             return self.existing_worker.enable_supertrend_trailing(payload.get("lots", 1))
         if action == "existing_modify_position":
+            if any(key in payload for key in ("st_exit_rule", "st_partial_rule", "st_partial_lots")):
+                return self.existing_worker.configure_st_exits(
+                    payload.get("st_exit_rule"), payload.get("st_partial_rule"), payload.get("st_partial_lots"))
             if "exit_ladder" in payload:
                 return self.existing_worker.configure_exit_ladder(payload["exit_ladder"], payload.get("target_percent"))
             if payload.get("retrace_points") is not None:
@@ -2798,6 +2857,7 @@ class TradingBot:
         if manual is not None and getattr(self, 'credentials_ready', False):
             manual.refresh()
         self._enforce_pnl_locks()
+        self._check_quick_scalp_st_exits(now)
         if self._enforce_closed_profit_halt():
             return
         self._enforce_restart_pause_flags()

@@ -174,7 +174,8 @@ def test_settings_recover_and_remain_separate_by_mode(cls, tmp_path, monkeypatch
     worker.update_trade_controls(CONTROLS)
     recovered = make_worker(cls, tmp_path, monkeypatch)
     expected = {**CONTROLS, "trailing_mode": "SUPERTREND_1M", "retrace_multiplier": 1.5,
-                "funds_percent": 0} if cls is ExistingStrategyWorker else {
+                "funds_percent": 0, "st_exit_rule": "OFF", "st_partial_rule": "OFF",
+                "st_partial_lots": 0} if cls is ExistingStrategyWorker else {
         **CONTROLS,
         "target_points": 12,
         "reentry_target_points": 10,
