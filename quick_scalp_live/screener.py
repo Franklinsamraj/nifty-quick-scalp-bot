@@ -511,6 +511,16 @@ class ScreenerStore:
             return [json.loads(d) for (d,) in db.execute(
                 "SELECT data FROM st_trades WHERE trading_date=? AND exit_at IS NULL", (day.isoformat(),))]
 
+    def pick_minutes(self, day: date) -> dict[str, dict[str, int]]:
+        """{symbol: {direction: minute of the first pick}} for a day."""
+        with self._db() as db:
+            out: dict[str, dict[str, int]] = {}
+            for symbol, direction, first_at in db.execute(
+                    "SELECT symbol, direction, first_at FROM picks WHERE trading_date=?", (day.isoformat(),)):
+                if direction in ("CE", "PE"):
+                    out.setdefault(symbol, {})[direction] = mkey(datetime.fromisoformat(first_at))
+            return out
+
     def universe_rows(self, day: date | None = None) -> tuple[str | None, list[dict]]:
         """The universe saved for ``day``, else the latest one saved: (its date, rows by rank)."""
         with self._db() as db:
@@ -749,6 +759,7 @@ class Screener:
         # Supertrend strategy (paper): 1m bars from the screener's own feed plus warm-up history
         self.book = TrendBook()
         self.trackers: dict[str, StockSt] = {}
+        self.picked: dict[str, dict[str, int]] = {}
         self.ticks: deque = deque()
         self.builder = MinuteCandleBuilder()
         self.ltp: dict[str, float] = {}
@@ -916,6 +927,7 @@ class Screener:
         self.ticks.clear()
         self.warmed, self._warm_failures, self.last_st_minute = set(), {}, None
         self.trackers = {sym: StockSt(sym, f"EQ:{st.eq_id}", st.ladder, st.fut["lot"]) for sym, st in self.stocks.items()}
+        self.picked = self.store.pick_minutes(today)            # the smart-money pick gates the Supertrend entries
         for trade in self.store.open_st_trades(today):
             if trade.get("symbol") in self.trackers:
                 self.trackers[trade["symbol"]].restore(trade)
@@ -1007,7 +1019,7 @@ class Screener:
             return []
         states, events = [], []
         for sym, tracker in self.trackers.items():
-            state, evs = tracker.step(at, self.book, self.ltp.get, self.events.get(sym))
+            state, evs = tracker.step(at, self.book, self.ltp.get, self.events.get(sym), self.picked.get(sym, {}))
             states.append(state)
             events += evs
             for leg in (state.get("ce"), state.get("pe")):   # warm a newly chosen ATM pair first
@@ -1072,7 +1084,7 @@ class Screener:
                     book.of(okey).merge(fetch("NSE_FNO", sid, open_dt - timedelta(days=OPTION_WARM_DAYS)))
                     book.of(okey).trim_before(mkey(open_dt), OPTION_WARMUP_BARS)
             trackers.append(tracker)
-        frames, trades = replay_day(day, trackers, book)
+        frames, trades = replay_day(day, trackers, book, picks=self.store.pick_minutes(day))
 
         def stamp(at: int) -> str:
             return (datetime.fromtimestamp(at * 60, IST) + timedelta(seconds=ST_SECOND)).isoformat()
@@ -1099,6 +1111,8 @@ class Screener:
             return []
         results = [evaluate(st, quotes, nifty, now, self.events.get(st.symbol)) for st in self.stocks.values()]
         new = self.store.save_scan(now.date(), now, results)
+        for pick in new:                     # the Supertrend strategy may trade it from the next minute
+            self.picked.setdefault(pick["symbol"], {}).setdefault(pick["direction"], mkey(now))
         fno_q = quotes.get("NSE_FNO", {})
         self.store.save_oi(now.date(), {sid: _f(q.get("oi")) for sid, q in fno_q.items() if _f(q.get("oi")) is not None})
         self.store.set_status("scan", {"ok": True, "at": now.isoformat(), "market": "open",

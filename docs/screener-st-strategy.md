@@ -1,13 +1,20 @@
 # Screener: Supertrend strategy and day replay
 
-The stock-options screener (`/screener`) runs N2's staged Supertrend entry on each of its
-40 stocks, as a **paper** strategy. It never places an order. Every minute's state and
+The stock-options screener (`/screener`) runs N2's staged Supertrend entry on the stocks
+its smart-money score picks, as a **paper** strategy. It never places an order. Every minute's state and
 every paper trade are saved, so any saved day can be replayed minute by minute.
 
 ## Rules (`quick_scalp_live/screener_st.py`)
 
 All Supertrends are (21,1) on completed candles, aligned to 09:15.
 
+0. **The smart-money pick comes first.** A stock is traded only after the momentum screener
+   has picked it that day (score ±60, 4 of 6 components agreeing, liquid ATM option, no
+   corporate event), from the minute after the pick, and only in the pick's direction: a
+   CE pick allows CE trades, a PE pick PE trades. The rules below then decide every entry and
+   exit for the rest of the day, re-entries included. Unpicked stocks show "no smart-money
+   pick yet"; a picked stock aligned the other way shows "Supertrend says CE, the pick was PE".
+   A rebuilt day uses that day's saved picks, so a day with no saved scans has no trades.
 1. **Alignment.** The stock's 15m, 5m and 3m Supertrends must agree: all green selects
    CE, all red selects PE.
    - Each reading must be the latest bar that should have closed, and it must be from

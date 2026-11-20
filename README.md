@@ -89,7 +89,8 @@ partial (index or held option, 3m / 5m), which must agree with the trade before 
 counts. All are off unless selected.
 
 The stock-options screener (`/screener`, its own service, display only) also runs N2's
-Supertrend entry on its 40 stocks as a paper strategy: the stock's 15m, 5m and 3m
+Supertrend entry as a paper strategy on the stocks its smart-money score picks, in the
+pick's direction: the stock's 15m, 5m and 3m
 Supertrends (21,1) aligned, then the ATM CE/PE pair on 1m, trailing on the stock's 5m
 Supertrend while its 15m agrees and the 3m when it does not. Every minute is saved, and the page replays any saved day with play / pause.
 A past day's Supertrend part can be rebuilt from Dhan history. See

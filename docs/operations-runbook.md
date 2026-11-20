@@ -223,7 +223,8 @@ sudo systemctl disable --now nifty-quick-scalp-screener   # keep it off across r
 ```
 
 **Supertrend strategy and replay (paper).**
-- The screener also runs N2's staged Supertrend entry on each stock.
+- The screener also runs N2's staged Supertrend entry, as a paper strategy, on each stock it
+  has picked that day, in the pick's direction.
 - It takes candles from its **own** Dhan WebSocket. This is a second market-data
   connection; Dhan allows five.
 - Warm-up history is paced at least 1.5 s apart and, during the session, only at seconds

@@ -1,7 +1,12 @@
 """Supertrend (21,1) strategy on the screener's stocks: paper only, never an order.
 
-N2's staged entry, applied to each stock instead of Nifty:
+N2's staged entry, applied to the stocks the smart-money screener picks:
 
+0. **The pick comes first.** A stock is traded only after the momentum screener has picked
+   it today (score ±60, 4 of 6 components agreeing, liquid ATM option, no event), and only
+   in the pick's direction: a CE pick allows CE trades, a PE pick PE trades. From the
+   minute after the pick, the Supertrend rules below decide the entry and the exit, for
+   the rest of the day (re-entries included).
 1. **Alignment.** The stock's completed 15m, 5m and 3m Supertrends (21,1) all agree:
    all green selects CE, all red selects PE. Each one must come from a bar that closed
    today, and from the latest bar that should have closed, so the first entry is
@@ -298,8 +303,14 @@ class StockSt:
                 "entry_at": mtime(position.entry_at).isoformat(), "entry": position.entry}
 
     def step(self, at: int, book: TrendBook, price: Callable[[str], float | None],
-             event: str | None = None) -> tuple[dict, list[dict]]:
-        """Run the checks for the minute that has just closed (bars before ``at``)."""
+             event: str | None = None, picks: dict[str, int] | None = None) -> tuple[dict, list[dict]]:
+        """Run the checks for the minute that has just closed (bars before ``at``).
+
+        ``picks`` maps a direction (CE / PE) to the minute the screener picked the stock that
+        way; entries are allowed only in a picked direction from the next minute. ``None``
+        means no pick gate (tests of the Supertrend rules alone).
+        """
+        allowed = None if picks is None else {side for side, minute in picks.items() if minute < at}
         open_m = day_open(at)
         now_t = mtime(at).time()
         reads = {tf: book.reading(self.eq_key, tf, at) for tf in (15, 5, 3, 1)}
@@ -363,10 +374,14 @@ class StockSt:
             gate = "no new entries after 15:00"
         elif event:
             gate = f"event: {event}"
+        elif allowed is not None and not allowed:
+            gate = "no smart-money pick yet"
         elif problem:
             gate = problem
         elif direction is None:
             gate = "not aligned: " + " · ".join(f"{tf}m {_trend_word(t)}" for tf, t in zip(ALIGN_TFS, trends))
+        elif allowed is not None and direction not in allowed:
+            gate = f"Supertrend says {direction}, the pick was {'/'.join(sorted(allowed))}"
         elif rung is None or set(legs) != {"CE", "PE"}:
             gate = "no ATM option pair"
         else:
@@ -394,7 +409,8 @@ class StockSt:
                     self.position = Position(direction, float(rung["strike"]), str(row["security_id"]),
                                              row.get("display") or "", int(row.get("lot") or self.lot), at, px, px)
                     events.append(dict(self._trade(self.position), type="entry",
-                                       signal=f"15m·5m·3m {'green' if direction == 'CE' else 'red'}, "
+                                       signal=(f"{direction} pick {hhmm(picks[direction])}, " if picks else "") +
+                                              f"15m·5m·3m {'green' if direction == 'CE' else 'red'}, "
                                               f"{direction} 1m green, {other} 1m red"))
         pos = self.position
         state = {"symbol": self.symbol, "at": hhmm(at), "price": spot,
@@ -403,6 +419,8 @@ class StockSt:
                        for tf in (15, 5, 3, 1)},
                  "stale": stale, "dir": direction, "atm": rung["strike"] if rung else None,
                  "ce": legs.get("CE"), "pe": legs.get("PE"), "signal": signal, "gate": gate, "event": event,
+                 "picks": None if picks is None else {side: hhmm(minute) for side, minute in sorted(picks.items())
+                                                      if minute < at},
                  "pos": None if pos is None else {"side": pos.side, "strike": pos.strike, "display": pos.display,
                                                   "entry": pos.entry, "entry_at": hhmm(pos.entry_at), "mark": pos.mark,
                                                   "lot": pos.lot, "exit_tf": pos.exit_tf,
@@ -430,8 +448,12 @@ def atm_strikes_used(tracker: StockSt, book: TrendBook, day: date) -> list[dict]
 
 
 def replay_day(day: date, trackers: list[StockSt], book: TrendBook,
-               events_by_symbol: dict[str, str] | None = None) -> tuple[list[tuple[int, list[dict]]], list[dict]]:
-    """Run every tracker through a whole session on history bars: (frames, trades)."""
+               events_by_symbol: dict[str, str] | None = None,
+               picks: dict[str, dict[str, int]] | None = None) -> tuple[list[tuple[int, list[dict]]], list[dict]]:
+    """Run every tracker through a whole session on history bars: (frames, trades).
+
+    ``picks`` is {symbol: {direction: pick minute}}; ``None`` runs without the pick gate.
+    """
     frames: list[tuple[int, list[dict]]] = []
     trades: dict[tuple[str, str], dict] = {}
     events_by_symbol = events_by_symbol or {}
@@ -439,7 +461,8 @@ def replay_day(day: date, trackers: list[StockSt], book: TrendBook,
         states = []
         for tracker in trackers:
             state, events = tracker.step(at, book, lambda key, at=at: book.fill_price(key, at),
-                                         events_by_symbol.get(tracker.symbol))
+                                         events_by_symbol.get(tracker.symbol),
+                                         None if picks is None else picks.get(tracker.symbol, {}))
             states.append(state)
             for ev in events:          # an exit carries the entry fields too; the entry adds the signal
                 trades.setdefault((ev["symbol"], ev["entry_at"]), {}).update(
@@ -457,7 +480,7 @@ def summary(trades: list[dict]) -> dict[str, Any]:
             "charges": round(sum(t.get("charges") or 0 for t in closed), 2)}
 
 
-RULES = {"period": PERIOD, "multiplier": MULTIPLIER, "align": list(ALIGN_TFS),
+RULES = {"period": PERIOD, "multiplier": MULTIPLIER, "align": list(ALIGN_TFS), "needs_pick": True,
          "exit_with_15m": EXIT_WITH_15M, "exit_against_15m": EXIT_AGAINST_15M,
          "entry_until": ENTRY_UNTIL.strftime("%H:%M"), "square_off": SQUARE_OFF.strftime("%H:%M"),
          "option_fresh_minutes": OPTION_FRESH}

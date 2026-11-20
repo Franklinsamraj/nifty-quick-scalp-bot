@@ -913,9 +913,17 @@ const until = async (page, fn, arg, timeout = 10000) => {
       // Supertrend strategy panel and the replay player
       assert.equal(
         await page.locator("#stOut tr.strow").count(),
-        8,
-        "eight stocks in the Supertrend table",
+        3,
+        "picked stocks only by default",
       );
+      assert(/Picked: 3 of 8/.test(await page.textContent("#stSum")), "picked count");
+      await page.click("#stPicked");
+      assert.equal(
+        await page.locator("#stOut tr.strow").count(),
+        8,
+        "all eight stocks when unticked",
+      );
+      await page.click("#stPicked");
       assert(
         /IN CE 1050/.test(await page.textContent("#stOut")),
         "the open paper trade in the Supertrend table",

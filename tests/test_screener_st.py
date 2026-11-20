@@ -347,8 +347,14 @@ def test_prepare_queues_warm_up_and_paces_history_calls(tmp_path):
     assert S.Screener.history_slot(at(DAY, 10, 0, 15)) and S.Screener.history_slot(at(DAY, 8, 50, 4))
 
 
+def pick(store, sym, direction, when):
+    store.save_scan(when.date(), when, [{"symbol": sym, "score": 70 if direction == "CE" else -70,
+                                         "direction": direction, "agree": 5, "pick": True}])
+
+
 def test_live_step_saves_states_and_restores_an_open_trade(tmp_path):
     scr, clock, mono, feed = make_screener(tmp_path, at(DAY, 8, 40))
+    pick(scr.store, "AAA", "CE", at(DAY, 9, 40, 35))      # only AAA is a smart-money pick
     scr.tick()
     clock["now"] = at(DAY, 15, 40)          # warm up after the close, so history covers the whole made-up day
     while scr.warm_queue:
@@ -360,9 +366,11 @@ def test_live_step_saves_states_and_restores_an_open_trade(tmp_path):
     states = scr.st_step(at(DAY, 9, 45, 3), at(DAY, 9, 45))
     aaa = next(s for s in states if s["symbol"] == "AAA")
     assert aaa["dir"] == "CE" and aaa["atm"] == 100.0 and aaa["signal"], aaa
-    assert scr.trackers["BBB"].position.side == "CE"          # no event for BBB on 20 Nov
+    assert "CE pick 09:40" in scr.store.open_st_trades(DAY)[0]["signal"]
+    bbb = next(s for s in states if s["symbol"] == "BBB")        # aligned too, but never picked
+    assert scr.trackers["BBB"].position is None and bbb["gate"] == "no smart-money pick yet"
     data = S.read_screener(tmp_path / "screener.sqlite3")
-    assert data["status"]["st"]["market"] == "open" and data["st"]["summary"]["open"] == 2
+    assert data["status"]["st"]["market"] == "open" and data["st"]["summary"]["open"] == 1
     assert data["st"]["trades"][0]["entry"] in (5.9, 7.1)
     # a restart picks the open paper trades back up
     again, *_ = make_screener(tmp_path, at(DAY, 10, 0))
@@ -381,8 +389,14 @@ def test_step_waits_while_no_stock_is_trading(tmp_path):
 def test_rebuild_a_past_day_from_history(tmp_path):
     scr, clock, mono, feed = make_screener(tmp_path, at(DAY, 16, 0))
     scr.store.save_universe(DAY, [{"symbol": "AAA", "rank": 1}, {"symbol": "BBB", "rank": 2}])
+    pick(scr.store, "AAA", "CE", at(DAY, 10, 5, 35))
+    pick(scr.store, "BBB", "PE", at(DAY, 10, 5, 35))      # against the rising stock: never trades
     result = scr.rebuild(DAY)
-    assert result["stocks"] == 2 and result["universe_from"] == "2026-11-20" and result["trades"] == 2
+    assert result["stocks"] == 2 and result["universe_from"] == "2026-11-20" and result["trades"] == 1
+    trade = S.read_screener(tmp_path / "screener.sqlite3", day="2026-11-20")["st"]["trades"][0]
+    assert trade["symbol"] == "AAA" and trade["entry_at"].startswith("2026-11-20T10:06")   # the minute after the pick
+    late = S.read_screener(tmp_path / "screener.sqlite3", day="2026-11-20", at="11:00")["st"]["rows"]
+    assert next(r for r in late if r["symbol"] == "BBB")["gate"] == "Supertrend says CE, the pick was PE"
     data = S.read_screener(tmp_path / "screener.sqlite3", day="2026-11-20")
     assert len(data["timeline"]) == 375 and data["timeline"][0] == "09:16"
     assert all(t["reason"] == "15:20 square-off" for t in data["st"]["trades"])

@@ -384,7 +384,8 @@ def _st_rows(_k, _when):
                            "close": 18.0, "bar": _when.strftime("%H:%M"), "fresh": True, "ltp": 17.9},
                     "signal": _sym == "SBIN" and _k == 2, "pos": _pos,
                     "gate": None if _pos or _dir else "not aligned: 15m green · 5m red · 3m green",
-                    "event": "Financial Results" if _sym == "TCS" else None})
+                    "event": "Financial Results" if _sym == "TCS" else None,
+                    "picks": {"RELIANCE": {"CE": "10:00"}, "SBIN": {"CE": "10:02"}, "HDFCBANK": {"PE": "10:05"}}.get(_sym, {})})
     return out
 for _k in range(6):
     _ts = NOW - timedelta(minutes=5 * (5 - _k))
