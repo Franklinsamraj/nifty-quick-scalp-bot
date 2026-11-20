@@ -181,3 +181,18 @@ def test_levels_as_a_percent_of_total_capital():
     assert trades[0]["target_px"] == 54.0 and trades[0]["reason"] == "target 54.00"   # 1 lot: 2,000 / 500 = 4 pts
     with pytest.raises(ValueError):
         T.ExitConfig.from_dict({"max_open": 2, "target_kind": "pool", "target": 1})   # needs the pool set
+
+
+def test_strike_selection_in_and_out_of_the_money():
+    tr = T.StockSt("X", "EQ:1", LADDER, 500, T.ExitConfig.from_dict({"strike_offset": 1}))
+    rung = next(r for r in LADDER if r["strike"] == 1020.0)
+    chosen = tr.strike_rows(rung)
+    assert (chosen["CE"][0], chosen["PE"][0]) == (1010.0, 1030.0)           # one ITM: CE lower, PE higher
+    otm = tr.strike_rows(rung, -1)
+    assert (otm["CE"][0], otm["PE"][0]) == (1030.0, 1010.0)
+    assert len(tr.sim_rows(rung)) == 10                                     # 1 OTM .. 3 ITM, both sides
+    assert "CE" not in tr.strike_rows(LADDER[1], 3)                         # past the ladder's low end
+    trades, _ = one_day({"strike_offset": 2, "target_kind": "pct", "target": 10}, RISE)
+    assert trades[0]["strike"] == 1000.0 and trades[0]["security_id"] == "C1000"   # 2 ITM below the 1020 ATM
+    with pytest.raises(ValueError):
+        T.ExitConfig.from_dict({"strike_offset": 4})

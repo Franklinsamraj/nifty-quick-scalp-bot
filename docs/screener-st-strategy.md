@@ -65,8 +65,13 @@ Not included from N2: the index 1m entry check and retrace.
 Defaults are the plain rules above: 1 lot, no target, no stop, the 15m-adaptive trail,
 re-entry whenever the entry rules align, at most 2 open, no capital pool.
 
-- **Target / stop-loss / breakeven** in option points, rupees per lot (÷ lot size) or % of
-  the capital deployed (entry premium × %). They are checked on each completed 1-minute
+- **Target / stop-loss / breakeven** in four units:
+  - option points;
+  - rupees per lot (÷ lot size);
+  - **% of trade capital**: a share of what this trade deployed (entry premium × lot size ×
+    lots), so 10% is entry premium × 1.1;
+  - **% of total capital**: a share of the capital pool, in rupees, spread over the trade's
+    units. 1% of ₹2,00,000 is ₹2,000 for any trade. It needs the pool set. They are checked on each completed 1-minute
   option bar. When both are touched in one bar, the stop is assumed first. A gap through a
   level fills at the bar's open. Breakeven moves the stop to the entry price from the bar
   after the gain is reached.
@@ -79,6 +84,9 @@ re-entry whenever the entry rules align, at most 2 open, no capital pool.
   - `picked`: straight after a trade in which a target was booked, at the current ATM
     strike, while the stock is still in the pick list. No other check applies.
 - **Trail:** the 15m-adaptive Supertrend exit can be turned off.
+- **Strike** (`strike_offset`): ATM (default), 1 to 3 strikes in the money (CE a lower
+  strike, PE a higher one, as in N2), or 1 out of the money. Both the 1m CE/PE confirmation
+  and the trade use the chosen strikes; the ATM itself still follows the stock.
 
 The live paper strategy reads these settings from `runtime/screener_st_config.json` every
 minute. New entries use them; a position already open keeps the levels it was opened with.
@@ -104,8 +112,9 @@ capital. Two more tools:
   lowest free capital.
 
 Inputs are stored in `st_bars` and `st_meta`, kept 20 days, for **every** stock in the
-universe: its 1-minute bars with warm-up history, the bars of each option strike that was
-ATM during the day, and its strike ladder. They are saved live and by a rebuild. The dashboard runs
+universe: its 1-minute bars with warm-up history, its strike ladder, and the bars of every
+strike from 1 OTM to 3 ITM (CE and PE) around each strike that was ATM during the day. With
+these the simulator can try any strike choice. They are saved live and by a rebuild. The dashboard runs
 `python -m quick_scalp_live.screener_sim` as a separate process at nice 15, one run at a
 time (timeout 90 s), so a simulation never holds the trading process's interpreter.
 

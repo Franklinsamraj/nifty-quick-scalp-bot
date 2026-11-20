@@ -164,6 +164,7 @@ h3.sub{margin:14px 0 6px;font:800 11px var(--mono);letter-spacing:1.2px;text-tra
     <h2>Exit simulator <span class="dim">· re-runs the day's picked stocks with these exit settings · paper</span></h2>
     <form class="simform" id="simForm" autocomplete="off">
       <label title="Capital dedicated to stock options. A trade is taken only when its premium x lot size x lots fits in what is free: the capital plus booked P&L, less what open trades tie up. 0 = no capital limit.">Capital for stock options ₹<input type="number" name="capital" min="0" step="10000" value="200000"></label>
+      <label title="Which strike the 1m CE/PE confirmation and the trade use. In the money: CE a lower strike, PE a higher one.">Strike<select name="strike_offset"><option value="0" selected>ATM</option><option value="1">1 ITM</option><option value="2">2 ITM</option><option value="3">3 ITM</option><option value="-1">1 OTM</option></select></label>
       <label>Lots per trade<input type="number" name="lots" min="1" max="50" step="1" value="1"></label>
       <label>Open at once (max)<select name="max_open"><option value="0" selected>No limit (capital decides)</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select></label>
       <label title="% of trade capital: of what this trade deployed (premium x lot size x lots). % of total capital: of the capital pool for stock options, whatever the trade deployed.">Target<span class="pair"><select name="target_kind"><option value="off">Off</option><option value="pct" selected>% of trade capital</option><option value="pool">% of total capital</option><option value="pts">Points</option><option value="rs">₹ per lot</option></select><input type="number" name="target" min="0" step="any" value="10"></span></label>
@@ -522,7 +523,7 @@ function critPayload(){return critReady&&critChanged()?critForm():null}
 var GRID={pct:[5,10,15,20,30],pool:[0.5,1,1.5,2,3],pts:[1,2,3,5,8],rs:[500,1000,2000,3000,5000]};
 var UNIT={pct:'% of trade capital',pool:'% of total capital',pts:'pts',rs:'₹ per lot',off:''};
 function simForm(){var f=$('simForm'),v={};Array.prototype.forEach.call(f.elements,function(el){if(!el.name)return;v[el.name]=el.type==='checkbox'?el.checked:el.value});
-  return {capital:Number(v.capital)||0,lots:Number(v.lots)||1,max_open:Number(v.max_open)||0,target_kind:v.target_kind,target:v.target_kind==='off'?0:Number(v.target)||0,
+  return {capital:Number(v.capital)||0,strike_offset:Number(v.strike_offset)||0,lots:Number(v.lots)||1,max_open:Number(v.max_open)||0,target_kind:v.target_kind,target:v.target_kind==='off'?0:Number(v.target)||0,
     stop_kind:v.stop_kind,stop:v.stop_kind==='off'?0:Number(v.stop)||0,be_kind:v.be_kind,be:v.be_kind==='off'?0:Number(v.be)||0,
     partial_pct:Number(v.partial_pct)||100,trail:!!v.trail,reenter:v.reenter}}
 function setForm(c){var f=$('simForm');Object.keys(c||{}).forEach(function(k){var el=f.elements[k];if(!el)return;if(el.type==='checkbox')el.checked=!!c[k];else if(c[k]!==0||!/_kind$/.test(k))el.value=String(c[k])})}
@@ -534,7 +535,7 @@ function simPost(configs){
   return fetch('/api/screener/simulate',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json','X-Requested-With':'quick-scalp-dashboard'},body:JSON.stringify({day:day,configs:configs,criteria:critPayload()})})
     .then(function(r){return r.json().then(function(j){if(!r.ok||j.ok===false)throw new Error(j.error||j.detail||('Simulation failed ('+r.status+')'));return j})});
 }
-function cfgText(c){var bits=[];if(num(c.capital))bits.push(inr(c.capital)+' capital');bits.push(c.lots+' lot'+(c.lots>1?'s':''));if(num(c.max_open))bits.push('max '+c.max_open+' open');
+function cfgText(c){var bits=[];if(num(c.capital))bits.push(inr(c.capital)+' capital');var so=Number(c.strike_offset)||0;bits.push(so>0?so+' ITM':so<0?(-so)+' OTM':'ATM');bits.push(c.lots+' lot'+(c.lots>1?'s':''));if(num(c.max_open))bits.push('max '+c.max_open+' open');
   bits.push(c.target_kind==='off'?'no target':'target '+c.target+' '+UNIT[c.target_kind]+(c.partial_pct<100?' (book '+c.partial_pct+'%)':''));
   bits.push(c.stop_kind==='off'?'no stop':'stop '+c.stop+' '+UNIT[c.stop_kind]);
   if(c.be_kind!=='off')bits.push('breakeven after '+c.be+' '+UNIT[c.be_kind]);
@@ -545,7 +546,7 @@ function sumRow(label,s){var wr=s.trades?Math.round(s.wins/s.trades*100):0;
     '<td class="n">'+(num(s.pool)?inr(s.pool_end)+' <small class="'+cls(s.pool_return_pct)+'">'+(s.pool_return_pct>0?'+':'')+Number(s.pool_return_pct).toFixed(2)+'%</small>':'—')+'</td><td class="n">'+(num(s.pool)?inr(s.pool_lowest_free):'—')+'</td></tr>'}
 function simRun(){
   var cfg=simForm();simSay('','Running…');$('simRun').disabled=true;
-  simPost([{max_open:cfg.max_open,lots:cfg.lots,capital:cfg.capital},cfg]).then(function(out){
+  simPost([{max_open:cfg.max_open,lots:cfg.lots,capital:cfg.capital,strike_offset:cfg.strike_offset},cfg]).then(function(out){
     $('simRun').disabled=false;
     if(!out.available){simSay('bad',out.detail||'No saved bars for this day.');$('simOut').innerHTML='';return}
     if(!(out.picks||[]).length){simSay('bad','No stock is picked with these criteria on '+dayName(out.day)+'.');$('simOut').innerHTML='';return}

@@ -283,6 +283,7 @@ class ExitConfig:
     reenter: str = "signal"
     max_open: int = 2             # paper positions open at once across all stocks (0 = no limit)
     capital: float = 0.0          # capital dedicated to stock options (0 = no pool): a trade needs room in it
+    strike_offset: int = 0        # strikes from ATM: +1 = one in the money (CE lower, PE higher), -1 = one OTM
 
     @classmethod
     def from_dict(cls, raw: dict | None) -> "ExitConfig":
@@ -294,6 +295,9 @@ class ExitConfig:
         cfg.lots, cfg.partial_pct = int(cfg.lots), int(cfg.partial_pct)
         cfg.trail = bool(cfg.trail)
         cfg.max_open, cfg.capital = int(cfg.max_open), float(cfg.capital or 0)
+        cfg.strike_offset = int(cfg.strike_offset)
+        if not -1 <= cfg.strike_offset <= 3:
+            raise ValueError("strike must be 1 OTM to 3 ITM")
         if not 0 <= cfg.max_open <= 10:
             raise ValueError("open positions at once must be 0 (no limit) to 10")
         if cfg.capital < 0:
@@ -418,6 +422,28 @@ class StockSt:
         self.atm = nearest
         return nearest
 
+    def strike_rows(self, rung: dict | None, offset: int | None = None) -> dict[str, tuple[float, dict]]:
+        """{side: (strike, row)} traded and confirmed for this ATM rung: ``offset`` strikes in the money
+        (CE lower, PE higher; negative = out of the money). A side past the ladder's end is left out."""
+        if rung is None:
+            return {}
+        offset = self.cfg.strike_offset if offset is None else offset
+        i = next((k for k, r in enumerate(self.ladder) if r["strike"] == rung["strike"]), None)
+        if i is None:
+            return {}
+        out = {}
+        for side, j in (("CE", i - offset), ("PE", i + offset)):
+            if 0 <= j < len(self.ladder) and self.ladder[j].get(side):
+                out[side] = (self.ladder[j]["strike"], self.ladder[j][side])
+        return out
+
+    def sim_rows(self, rung: dict | None) -> list[dict]:
+        """The option rows the simulator keeps for an ATM rung: every strike from 1 OTM to 3 ITM, both sides."""
+        rows = []
+        for offset in range(-1, 4):
+            rows += [row for _, row in self.strike_rows(rung, offset).values()]
+        return rows
+
     def restore(self, trade: dict) -> None:
         """An open paper trade written before a restart."""
         lots = int(trade.get("lots") or 1)
@@ -439,18 +465,18 @@ class StockSt:
             return f"needs ₹{need:,.0f}, ₹{max(0.0, capital_free):,.0f} free"
         return None
 
-    def _skip(self, events: list[dict], side: str, at: int, rung: dict, px: float, why: str) -> str:
+    def _skip(self, events: list[dict], side: str, at: int, strike: float, px: float, why: str) -> str:
         if self._last_skip != (side, at - 1):            # a signal that persists counts once
             events.append({"type": "skipped", "symbol": self.symbol, "side": side, "at": hhmm(at),
-                           "strike": rung["strike"], "entry": px, "why": why})
+                           "strike": strike, "entry": px, "why": why})
         self._last_skip = (side, at)
         return f"signal skipped: {why}"
 
-    def _open(self, side: str, rung: dict, at: int, px: float) -> Position:
+    def _open(self, side: str, strike: float, row: dict, at: int, px: float) -> Position:
         self.entries += 1
-        row, cfg, lot = rung[side], self.cfg, int(rung[side].get("lot") or self.lot)
+        cfg, lot = self.cfg, int(row.get("lot") or self.lot)
         tgt, stp, be = (cfg.points(n, px, lot) for n in ("target", "stop", "be"))
-        return Position(side, float(rung["strike"]), str(row["security_id"]), row.get("display") or "", lot, at, px, px,
+        return Position(side, float(strike), str(row["security_id"]), row.get("display") or "", lot, at, px, px,
                         lots=cfg.lots, open_lots=cfg.lots,
                         target_px=round(px + tgt, 2) if tgt else None,
                         stop_px=round(px - stp, 2) if stp and stp < px else None,
@@ -563,30 +589,33 @@ class StockSt:
         trends = [reads[tf].trend if reads[tf] else None for tf in ALIGN_TFS]
         direction = "CE" if all(t == "UP" for t in trends) else "PE" if all(t == "DOWN" for t in trends) else None
         rung = self.pick_atm(spot)
+        chosen = self.strike_rows(rung)                # ATM, or the configured strikes in / out of the money
         legs: dict[str, dict] = {}
         for side in ("CE", "PE"):
-            row = rung.get(side) if rung else None
+            row = chosen[side][1] if side in chosen else None
             if row:
                 okey = self.option_key(row)
                 r = book.reading(okey, 1, at)
                 legs[side] = {"security_id": row["security_id"], "display": row.get("display"),
                               "trend": r.trend if r else None, "value": r.value if r else None,
                               "close": r.close if r else None, "bar": hhmm(r.start) if r else None,
-                              "fresh": bool(r and r.end >= at - OPTION_FRESH + 1), "ltp": price(okey)}
+                              "fresh": bool(r and r.end >= at - OPTION_FRESH + 1), "ltp": price(okey),
+                              "strike": chosen[side][0]}
         gate = None
         signal = False
         if (reenter_side and self.position is None and now_t < ENTRY_UNTIL and picked_now is not None
-                and reenter_side in picked_now and rung is not None and rung.get(reenter_side)):
-            px = price(self.option_key(rung[reenter_side]))
+                and reenter_side in picked_now and reenter_side in chosen):
+            strike, row = chosen[reenter_side]
+            px = price(self.option_key(row))
             if px is not None and px > 0:
-                why = self._no_room(px, int(rung[reenter_side].get("lot") or self.lot), open_elsewhere, capital_free)
+                why = self._no_room(px, int(row.get("lot") or self.lot), open_elsewhere, capital_free)
                 if why:
-                    gate = self._skip(events, reenter_side, at, rung, px, why)
+                    gate = self._skip(events, reenter_side, at, strike, px, why)
                 else:
                     signal = True
-                    self.position = self._open(reenter_side, rung, at, px)
+                    self.position = self._open(reenter_side, strike, row, at, px)
                     events.append(dict(self._trade(self.position), type="entry",
-                                       signal=f"re-entry after the target: still a {reenter_side} pick, ATM {rung['strike']:g}"))
+                                       signal=f"re-entry after the target: still a {reenter_side} pick, strike {strike:g}"))
         if self.position is not None:
             gate = None
         elif gate:
@@ -607,7 +636,7 @@ class StockSt:
               and direction not in picked_now):
             gate = "re-entry needs the stock still in the pick list"
         elif rung is None or set(legs) != {"CE", "PE"}:
-            gate = "no ATM option pair"
+            gate = "no option pair at the chosen strikes"
         else:
             other = "PE" if direction == "CE" else "CE"
             sel, opp = legs[direction], legs[other]
@@ -624,15 +653,15 @@ class StockSt:
             elif opp["trend"] != "DOWN":
                 gate = f"{other} 1m green"
             else:
-                row = rung[direction]
+                strike, row = chosen[direction]
                 px = price(self.option_key(row))
                 if px is None or px <= 0:
                     gate = f"no {direction} price"
                 elif why := self._no_room(px, int(row.get("lot") or self.lot), open_elsewhere, capital_free):
-                    gate = self._skip(events, direction, at, rung, px, why)
+                    gate = self._skip(events, direction, at, strike, px, why)
                 else:
                     signal = True
-                    self.position = self._open(direction, rung, at, px)
+                    self.position = self._open(direction, strike, row, at, px)
                     events.append(dict(self._trade(self.position), type="entry",
                                        signal=(f"{direction} pick {hhmm(picks[direction])}, " if picks else "") +
                                               f"15m·5m·3m {'green' if direction == 'CE' else 'red'}, "

@@ -1205,9 +1205,8 @@ class Screener:
             booked += sum(ev.get("pnl") or 0 for ev in evs if ev["type"] == "exit")
             states.append(state)
             events += evs
-            for leg in (state.get("ce"), state.get("pe")):   # the simulator keeps every ATM pair's bars
-                if leg:
-                    self.sim_keys.setdefault(f"FNO:{leg['security_id']}", -1)
+            for row in tracker.sim_rows(tracker.atm):         # the simulator keeps 1 OTM to 3 ITM, both sides
+                self.sim_keys.setdefault(f"FNO:{row['security_id']}", -1)
             for leg in (state.get("ce"), state.get("pe")):   # warm a newly chosen ATM pair first
                 if leg and f"FNO:{leg['security_id']}" not in self.warmed and ("FNO", leg["security_id"]) not in self.warm_queue:
                     self.warm_queue.insert(0, ("FNO", leg["security_id"]))
@@ -1267,12 +1266,14 @@ class Screener:
                 continue
             ladder = build_ladder(options[sym], expiry, bars.o[first], width=12)
             tracker = StockSt(sym, eq_key, ladder, lot)
-            for rung in atm_strikes_used(tracker, book, day):     # every stock: the simulator may re-pick
-                for side in ("CE", "PE"):
-                    sid = rung[side]["security_id"]
-                    okey = f"FNO:{sid}"
-                    book.of(okey).merge(fetch("NSE_FNO", sid, open_dt - timedelta(days=OPTION_WARM_DAYS)))
-                    book.of(okey).trim_before(mkey(open_dt), OPTION_WARMUP_BARS)
+            wanted = {}
+            for rung in atm_strikes_used(tracker, book, day):     # every stock, 1 OTM to 3 ITM around each ATM
+                for row in tracker.sim_rows(rung):
+                    wanted[row["security_id"]] = row
+            for sid in wanted:
+                okey = f"FNO:{sid}"
+                book.of(okey).merge(fetch("NSE_FNO", sid, open_dt - timedelta(days=OPTION_WARM_DAYS)))
+                book.of(okey).trim_before(mkey(open_dt), OPTION_WARMUP_BARS)
             trackers.append(tracker)
         cfg = load_st_config(self._config_path())
         for tracker in trackers:
