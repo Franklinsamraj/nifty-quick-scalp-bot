@@ -15,7 +15,24 @@
 body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:0 16px}
 :root[data-theme="dark"] body,:root[data-theme="midnight"] body{background:radial-gradient(1100px 520px at 72% -8%,rgba(167,139,250,.10),transparent 70%),radial-gradient(900px 480px at 8% 108%,rgba(34,211,238,.06),transparent 70%),var(--bg);background-attachment:fixed}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]) body{background:radial-gradient(1100px 520px at 72% -8%,rgba(167,139,250,.10),transparent 70%),radial-gradient(900px 480px at 8% 108%,rgba(34,211,238,.06),transparent 70%),var(--bg);background-attachment:fixed}}
-main{max-width:1400px;margin:0 auto;padding:16px 0 40px}
+main{max-width:1880px;margin:0 auto;padding:16px 0 40px}
+.layout{display:grid;grid-template-columns:330px minmax(0,1fr) 390px;gap:14px;align-items:start}
+.lcol,.rcol{position:sticky;top:112px;max-height:calc(100vh - 124px);overflow:auto;min-width:0;scrollbar-width:thin}
+.mcol{min-width:0}
+.lcol .simform{grid-template-columns:minmax(0,1fr)}
+.lcol .panel,.rcol .panel{margin-bottom:0}
+.tcards{display:flex;flex-direction:column;gap:8px}
+.tcard{border:1px solid var(--border);border-radius:10px;padding:8px 10px;background:var(--soft);font-size:12px;font-variant-numeric:tabular-nums}
+.tcard .tc1{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.tcard .tc1 b{font-size:13px}.tcard .no{font:700 10.5px var(--mono);color:var(--muted);margin-right:4px}
+.tcard .net{font:800 13px var(--mono)}
+.tcard .tc2,.tcard .tc3{color:var(--muted);margin-top:2px}
+.tcard .tc3{font-size:11.5px}
+.cmp2{width:100%;border-collapse:collapse;font-size:12.5px;min-width:0}
+.cmp2 th,.cmp2 td{padding:4px 6px 4px 0;border-bottom:1px solid var(--border);text-align:right;white-space:nowrap}
+.cmp2 th:first-child,.cmp2 td:first-child{text-align:left;color:var(--muted);font-weight:500}
+@media (max-width:1400px){.layout{grid-template-columns:310px minmax(0,1fr)}.rcol{grid-column:1 / -1;position:static;max-height:none}}
+@media (max-width:900px){.layout{grid-template-columns:minmax(0,1fr)}.lcol{position:static;max-height:none}}
 .pos{color:var(--up)}.neg{color:var(--down)}.dim{color:var(--muted)}.warnc{color:var(--warn)}
 h1{margin:0;font-size:20px}h1 small{display:block;font:500 12px system-ui,sans-serif;color:var(--muted)}
 .statusline{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin:10px 0 12px;font-size:12.5px;color:var(--muted)}
@@ -130,7 +147,7 @@ h3.sub{margin:14px 0 6px;font:800 11px var(--mono);letter-spacing:1.2px;text-tra
 </head>
 <body>
 <main>
-  <h1>Stock options screener<small>Momentum · the 40 most liquid F&amp;O stocks · scored every minute from Dhan quotes</small></h1>
+  <h1>Stock options screener<small>Momentum · every F&amp;O stock · scored every minute from Dhan quotes</small></h1>
   <div class="statusline" id="status"><span class="p1">PHASE 1 · DISPLAY ONLY</span><span>Loading…</span></div>
   <section class="player" id="player" aria-label="Replay the screener">
     <div class="seg" id="days" role="group" aria-label="Trading day"></div>
@@ -143,25 +160,17 @@ h3.sub{margin:14px 0 6px;font:800 11px var(--mono);letter-spacing:1.2px;text-tra
     <button type="button" class="pbtn live" id="pLive" title="Back to the live view">● Live</button>
     <div class="pnote" id="pNote"></div>
   </section>
-  <div class="bar">
-    <div class="flabel">Direction<div class="seg" id="dir"><button type="button" data-v="all">All</button><button type="button" data-v="CE">Bullish · CE</button><button type="button" data-v="PE">Bearish · PE</button></div></div>
-    <div class="flabel">Score<div class="seg" id="min"><button type="button" data-v="0">Any</button><button type="button" data-v="40">±40</button><button type="button" data-v="60">±60</button></div></div>
-    <div class="flabel">Find<input type="search" id="q" placeholder="Stock name" aria-label="Find a stock"></div>
-    <label class="toggle"><input type="checkbox" id="onlyPicks"> picks only</label>
-  </div>
-  <section class="panel" aria-label="Today's picks"><h2 id="picksTitle">Today's picks <span class="dim">· the first time each stock passed every gate · logged, not traded</span></h2><div id="picks" class="picks"><span class="dim">None yet.</span></div></section>
-  <section class="panel" aria-label="Supertrend strategy" id="stPanel">
-    <div class="sthead"><h2 id="stTitle">Supertrend strategy <span class="dim">· smart-money pick → 15m · 5m · 3m aligned → ATM CE / PE 1m · paper</span></h2>
-      <label class="toggle"><input type="checkbox" id="stPicked"> picked stocks only</label></div>
-    <div id="stSum" class="stsum"></div>
-    <div id="stOpen" class="stopen"></div>
-    <div id="stOut"><div class="empty">Loading…</div></div>
-    <h3 class="sub">Paper trades</h3>
-    <div id="stTrades"></div>
-    <p class="note" id="stRules"></p>
-  </section>
+  <div class="layout">
+  <aside class="lcol" aria-label="Exit simulator">
   <section class="panel" aria-label="Exit simulator" id="simPanel">
-    <h2>Exit simulator <span class="dim">· re-runs the day's picked stocks with these exit settings · paper</span></h2>
+    <h2>Exit simulator <span class="dim">· re-runs the day's picks with these settings · paper</span></h2>
+    <div class="simacts">
+      <button type="button" class="pbtn play" id="simRun">Run</button>
+      <button type="button" class="pbtn" id="simGridBtn" title="Every target against every stop, in the units chosen above">Compare targets × stops</button>
+      <button type="button" class="pbtn" id="simApply" title="New paper entries from the screener's next minute use these settings">Use for the paper strategy</button>
+      <span class="simmsg" id="simMsg"></span>
+    </div>
+    <div id="simOut"></div>
     <form class="simform" id="simForm" autocomplete="off">
       <label title="Capital dedicated to stock options. A trade is taken only when its premium x lot size x lots fits in what is free: the capital plus booked P&L, less what open trades tie up. 0 = no capital limit.">Capital for stock options ₹<input type="number" name="capital" min="0" step="10000" value="200000"></label>
       <label title="Which strike the 1m CE/PE confirmation and the trade use. In the money: CE a lower strike, PE a higher one.">Strike<select name="strike_offset"><option value="0" selected>ATM</option><option value="1">1 ITM</option><option value="2">2 ITM</option><option value="3">3 ITM</option><option value="-1">1 OTM</option></select></label>
@@ -192,18 +201,38 @@ h3.sub{margin:14px 0 6px;font:800 11px var(--mono);letter-spacing:1.2px;text-tra
       <div class="simacts"><button type="button" class="pbtn" id="critReset">Reset to the live screener's</button><span class="simmsg">Picks are re-derived from each minute's saved scan; at the live values the actual picks are used.</span></div>
     </details>
     <div class="nextcfg" id="nextCfg"></div>
-    <div class="simacts">
-      <button type="button" class="pbtn play" id="simRun">Run</button>
-      <button type="button" class="pbtn" id="simGridBtn" title="Every target against every stop, in the units chosen above">Compare targets × stops</button>
-      <button type="button" class="pbtn" id="simApply" title="New paper entries from the screener's next minute use these settings">Use for the paper strategy</button>
-      <span class="simmsg" id="simMsg"></span>
-    </div>
-    <div id="simOut"></div>
-    <div id="simGrid"></div>
     <p class="note">Re-runs the same engine on the saved 1-minute bars of the day's picked stocks: the entries follow the picks and the Supertrend rules, the exits follow these settings. Target, stop and breakeven are checked on each completed 1-minute option bar (a stop first when both touch, a gap fills at the bar's open); % of capital is the entry premium x lot size x the %. Booking part of the lots leaves the rest on the trail (or to 15:20 with the trail off). Re-entry at once takes the current ATM strike right after a target while the stock still passes every pick gate. Fills use the next 1-minute bar's open, so the bid/ask spread is not included. Paper only.</p>
   </section>
+  </aside>
+  <div class="mcol">
+  <div class="bar">
+    <div class="flabel">Direction<div class="seg" id="dir"><button type="button" data-v="all">All</button><button type="button" data-v="CE">Bullish · CE</button><button type="button" data-v="PE">Bearish · PE</button></div></div>
+    <div class="flabel">Score<div class="seg" id="min"><button type="button" data-v="0">Any</button><button type="button" data-v="40">±40</button><button type="button" data-v="60">±60</button></div></div>
+    <div class="flabel">Find<input type="search" id="q" placeholder="Stock name" aria-label="Find a stock"></div>
+    <label class="toggle"><input type="checkbox" id="onlyPicks"> picks only</label>
+  </div>
+  <section class="panel" aria-label="Today's picks"><h2 id="picksTitle">Today's picks <span class="dim">· the first time each stock passed every gate · logged, not traded</span></h2><div id="picks" class="picks"><span class="dim">None yet.</span></div></section>
+  <section class="panel" aria-label="Supertrend strategy" id="stPanel">
+    <div class="sthead"><h2 id="stTitle">Supertrend strategy <span class="dim">· smart-money pick → 15m · 5m · 3m aligned → ATM CE / PE 1m · paper</span></h2>
+      <label class="toggle"><input type="checkbox" id="stPicked"> picked stocks only</label></div>
+    <div id="stSum" class="stsum"></div>
+    <div id="stOpen" class="stopen"></div>
+    <div id="stOut"><div class="empty">Loading…</div></div>
+    <p class="note" id="stRules"></p>
+  </section>
+  <section class="panel" aria-label="Targets and stops" id="simGridPanel" hidden><h2>Targets × stops <span class="dim">· net after charges for each pair; click one to load it</span></h2><div id="simGrid"></div></section>
   <section class="panel" aria-label="Latest scan"><h2 id="scanTitle">Latest scan</h2><div id="out"><div class="empty">Loading…</div></div></section>
   <p class="note" id="rules"></p>
+  </div>
+  <aside class="rcol" aria-label="Completed trades">
+    <section class="panel" id="tradesPanel">
+      <h2>Completed trades</h2>
+      <div class="seg" id="tradeTab" role="tablist" style="margin:0 0 10px"><button type="button" data-v="paper" class="on">Paper · replay</button><button type="button" data-v="sim">Simulation</button></div>
+      <div id="stTrades"></div>
+      <div id="simTrades" hidden><div class="dim">Run the exit simulator to see its trades here.</div></div>
+    </section>
+  </aside>
+  </div>
 </main>
 <script>
 (function(){
@@ -418,22 +447,21 @@ function stRows(){
     if(state.stPicked&&!picked(r)&&!r.pos)return false;
     return true}).sort(function(a,b){return stRank(a)-stRank(b)||String(a.symbol).localeCompare(String(b.symbol))});
 }
-// Paper trades: capital, the high made after entry, every booking, net after charges.
-function tradeTable(list){
+// Completed trades as compact numbered cards (the right-hand column): entry -> exit, high after entry, net.
+function tradeCards(list){
   var order=list.slice().sort(function(a,b){return String(a.entry_at).localeCompare(String(b.entry_at))||String(a.symbol).localeCompare(String(b.symbol))});
-  var no=function(t){return order.indexOf(t)+1};
-  return '<div class="scroll"><table class="st"><thead><tr><th>#</th><th>Stock</th><th>Contract</th><th>In</th><th class="n">Entry</th><th class="n" title="Premium x lot size x lots at entry">Capital</th>'+
-    '<th class="n" title="The option\'s high after entry, and when">High after entry</th><th>Out</th><th class="n">Exit</th><th class="n">Pts</th><th class="n">Net ₹</th><th>Exit</th></tr></thead><tbody>'+
-    list.map(function(t){var open=!t.exit_at,px=open?t.mark:t.exit,pts=open?(num(t.mark)!==null?t.mark-t.entry:null):t.pts,lots=num(t.lots)||1;
-      var hi=num(t.high),mx=hi!==null?hi-t.entry:null,fills=t.fills||[];
-      return '<tr><td class="no">Trade '+no(t)+'</td><td><b>'+esc(t.symbol)+'</b></td><td><span class="dir '+esc(t.side)+'">'+esc(t.side)+'</span> '+esc(t.strike)+'<small>'+lots+' × lot '+esc(t.lot)+'</small></td>'+
-        '<td>'+esc(hm(t.entry_at))+'</td><td class="n">'+inr(t.entry,2)+'</td><td class="n">'+inr(tradeCapital(t))+'</td>'+
-        '<td class="n">'+(hi!==null?inr(hi,2)+'<small class="'+cls(mx)+'">'+(mx>0?'+':'')+mx.toFixed(2)+' pts'+(t.high_at?' · '+esc(hm(t.high_at)):'')+'</small>':'<span class="dim">—</span>')+'</td>'+
-        '<td>'+(open?'<span class="dim">open</span>':esc(hm(t.exit_at)))+'</td>'+
-        '<td class="n">'+(px!=null?inr(px,2):'—')+'</td><td class="n '+cls(pts)+'">'+(pts!=null?(pts>0?'+':'')+Number(pts).toFixed(2):'—')+'</td>'+
-        '<td class="n '+cls(open?null:t.pnl)+'">'+(open?'<span class="dim">marked '+(pts!=null?inr(pts*t.lot*lots):'—')+'</span>':(t.pnl>0?'+':'')+inr(t.pnl))+'</td>'+
-        '<td class="gate">'+esc(open?(t.signal||''):(t.reason||''))+(fills.length>1?'<span class="fills">'+fills.map(function(x){return esc(x.at+' '+x.lots+' lot @ '+Number(x.px).toFixed(2)+' · '+x.reason)}).join('<br>')+'</span>':'')+'</td></tr>'}).join('')+'</tbody></table></div>';
+  return '<div class="tcards">'+list.map(function(t){var open=!t.exit_at,px=open?t.mark:t.exit,pts=open?(num(t.mark)!==null?t.mark-t.entry:null):t.pts,lots=num(t.lots)||1;
+    var hi=num(t.high),mx=hi!==null?hi-t.entry:null,fills=t.fills||[],net=open?(pts!=null?pts*t.lot*lots:null):t.pnl;
+    return '<div class="tcard"><div class="tc1"><span><span class="no">Trade '+(order.indexOf(t)+1)+'</span><b>'+esc(t.symbol)+'</b> <span class="dir '+esc(t.side)+'">'+esc(t.side)+'</span> '+esc(t.strike)+'</span>'+
+      '<span class="net '+cls(net)+'">'+(net==null?'—':(net>0?'+':'')+inr(net))+(open?' <small class="dim">open</small>':'')+'</span></div>'+
+      '<div class="tc2">'+esc(hm(t.entry_at))+' '+inr(t.entry,2)+' → '+(open?'now':esc(hm(t.exit_at)))+' '+(px!=null?inr(px,2):'—')+' · <b class="'+cls(pts)+'">'+(pts!=null?(pts>0?'+':'')+Number(pts).toFixed(2)+' pts':'')+'</b> · '+lots+' × '+esc(t.lot)+' · '+inr(tradeCapital(t))+'</div>'+
+      (hi!==null?'<div class="tc3">high after entry '+inr(hi,2)+' <span class="'+cls(mx)+'">'+(mx>0?'+':'')+mx.toFixed(2)+' pts</span>'+(t.high_at?' at '+esc(hm(t.high_at)):'')+'</div>':'')+
+      '<div class="tc3">'+esc(open?(t.signal||''):(t.reason||''))+'</div>'+
+      (fills.length>1?'<div class="tc3">'+fills.map(function(x){return esc(x.at+' '+x.lots+' lot @ '+Number(x.px).toFixed(2)+' · '+x.reason)}).join('<br>')+'</div>':'')+'</div>'}).join('')+'</div>';
 }
+function setTab(v){Array.prototype.forEach.call($('tradeTab').children,function(b){b.className=b.getAttribute('data-v')===v?'on':''});
+  $('stTrades').hidden=v!=='paper';$('simTrades').hidden=v!=='sim'}
+$('tradeTab').addEventListener('click',function(e){var b=e.target.closest('button');if(b)setTab(b.getAttribute('data-v'))});
 function drawSt(){
   var st=data.st||{},sum=st.summary||{},rules=st.rules||{},trades=st.trades||[];
   var open=trades.filter(function(t){return !t.exit_at}),mtm=0;
@@ -464,7 +492,7 @@ function drawSt(){
         '<td class="n">'+esc(r.atm!=null?r.atm:'—')+'</td><td class="n">'+(rowCapital(r)!==null?inr(rowCapital(r)):'<span class="dim">—</span>')+'</td><td>'+planCell(r)+'</td><td>'+legCell(r.ce,'CE')+'</td><td>'+legCell(r.pe,'PE')+'</td>'+
         '<td class="stat'+(r.signal&&!p?' sig':'')+'">'+status+'</td></tr>'}).join('')+'</tbody></table></div>';
   var list=trades.slice().reverse();
-  $('stTrades').innerHTML=list.length?tradeTable(list):'<div class="dim">No paper trades '+(isLive()?'yet today':'by this minute')+'.</div>';
+  $('stTrades').innerHTML=list.length?tradeCards(list):'<div class="dim">No paper trades '+(isLive()?'yet today':'by this minute')+'.</div>';
   $('stRules').textContent=rules.period?'Only stocks the smart-money screener has picked are traded, from the minute after the pick and only in the pick\'s direction. Entry: the stock\'s completed 15m, 5m and 3m Supertrend ('+rules.period+','+rules.multiplier+') all green (CE) or all red (PE), each from the latest bar that should have closed today, so 09:30 is the earliest; then the ATM pair on completed 1m candles: the chosen side\'s option green and the other side\'s red, both traded in the last '+rules.option_fresh_minutes+' minutes. Exit (15m-adaptive trail): while the stock\'s 15m Supertrend agrees with the trade, its first completed '+rules.exit_with_15m+'m candle against the trade; while the 15m is against it, the first '+rules.exit_against_15m+'m candle; or '+rules.square_off+'. No new entries from '+rules.entry_until+'. An exit can be followed at once by the other side when it passes every check. One lot; the capital shown is premium x lot size, all an option buyer pays (charges extra). Filled at the option\'s last traded price (live) or the next 1m bar\'s open (history), so the bid/ask spread is not included; charges are an NSE option round trip. Paper only: nothing here is traded.'+
     (function(){var c=((data.status||{}).st||{}).config;return c?' Exit settings now: '+cfgText(c)+' (change them with the exit simulator below).':''})():'';
 }
@@ -486,8 +514,10 @@ function draw(){
   if(!data.available){$('out').innerHTML='<div class="empty">No scans yet. After the next deploy the screener service starts preparing at 08:35 and scans every minute from 09:17.</div>';return}
   $('scanTitle').innerHTML=(isLive()?'Latest scan':'Scan at '+esc(data.at||''))+' <span class="dim">· '+esc(dayName(data.trading_date))+' '+esc(hms(data.scan_at))+' · '+esc((data.rows||[]).length)+' stocks</span>';
   if(!(data.rows||[]).length){$('out').innerHTML='<div class="empty">No score scans '+(data.scan_at===null&&data.timeline&&data.timeline.length?'were saved for this day'+(data.at?' by '+esc(data.at):''):'yet')+'. The score needs live quotes (futures OI, depth, option flow), so it cannot be rebuilt from history.</div>';return}
-  var rows=visible();
+  var rows=visible(),shown=rows.length;
   if(!rows.length){$('out').innerHTML='<div class="empty">No stock matches these filters.</div>';return}
+  if(!state.q.trim()&&rows.length>60){rows=rows.slice(0,60)}   // every F&O stock is scored; show the strongest
+  if(shown>rows.length)$('scanTitle').innerHTML+=' <span class="dim">· showing the '+rows.length+' strongest of '+shown+'; search a name for any other</span>';
   $('out').innerHTML='<div class="scroll"><table><thead><tr><th>Stock</th><th>Score</th><th class="n">Agree</th><th>Signals</th><th class="n">Chg</th><th>Contract</th><th class="n">Ask</th><th class="n">Spread</th><th class="n">1 lot</th><th class="n">Charges</th><th>Gate</th></tr></thead><tbody>'+
     rows.map(function(r){
       if(r.error)return '<tr><td><b>'+esc(r.symbol)+'</b></td><td colspan="10" class="dim">'+esc(r.error)+'</td></tr>';
@@ -540,10 +570,15 @@ function cfgText(c){var bits=[];if(num(c.capital))bits.push(inr(c.capital)+' cap
   bits.push(c.stop_kind==='off'?'no stop':'stop '+c.stop+' '+UNIT[c.stop_kind]);
   if(c.be_kind!=='off')bits.push('breakeven after '+c.be+' '+UNIT[c.be_kind]);
   bits.push(!c.trail?'no trail':c.trail_tf==='5'?'5m trail':c.trail_tf==='3'?'3m trail':'15m-adaptive trail');bits.push(c.reenter==='picked'?'re-enter at once after a target':c.reenter==='aligned'?'re-enter while still a pick':'re-enter on the entry rules');return bits.join(' · ')}
-function sumRow(label,s){var wr=s.trades?Math.round(s.wins/s.trades*100):0;
-  return '<tr><td><b>'+esc(label)+'</b></td><td class="n">'+esc(s.trades)+'</td><td class="n">'+esc(s.wins)+' ('+wr+'%)</td><td class="n '+cls(s.pnl)+'"><b>'+(s.pnl>0?'+':'')+inr(s.pnl)+'</b></td>'+
-    '<td class="n">'+inr(s.charges)+'</td><td class="n" title="Had every trade exited at its high after entry (before charges)">'+inr(s.max_pnl)+'</td><td class="n">'+esc(s.skipped||0)+'</td><td class="n">'+inr(s.capital_peak)+'</td>'+
-    '<td class="n">'+(num(s.pool)?inr(s.pool_end)+' <small class="'+cls(s.pool_return_pct)+'">'+(s.pool_return_pct>0?'+':'')+Number(s.pool_return_pct).toFixed(2)+'%</small>':'—')+'</td><td class="n">'+(num(s.pool)?inr(s.pool_lowest_free):'—')+'</td></tr>'}
+function cmpTable(a,b){
+  var row=function(k,fa,fb){return '<tr><td>'+k+'</td><td>'+fa+'</td><td>'+fb+'</td></tr>'};
+  var pn=function(v){return '<b class="'+cls(v)+'">'+(v>0?'+':'')+inr(v)+'</b>'},wr=function(s){return s.trades?s.wins+' ('+Math.round(s.wins/s.trades*100)+'%)':'0'};
+  var end=function(s){return num(s.pool)?inr(s.pool_end)+' <small class="'+cls(s.pool_return_pct)+'">'+(s.pool_return_pct>0?'+':'')+Number(s.pool_return_pct).toFixed(2)+'%</small>':'—'};
+  return '<table class="cmp2"><thead><tr><th></th><th>Plain rules</th><th>These settings</th></tr></thead><tbody>'+
+    row('Trades',esc(a.trades),esc(b.trades))+row('Won',wr(a),wr(b))+row('Net after charges',pn(a.pnl),pn(b.pnl))+row('Charges',inr(a.charges),inr(b.charges))+
+    row('At the highs',inr(a.max_pnl),inr(b.max_pnl))+row('Skipped',esc(a.skipped||0),esc(b.skipped||0))+row('Peak capital',inr(a.capital_peak),inr(b.capital_peak))+
+    row('Capital at the end',end(a),end(b))+row('Lowest free',num(a.pool)?inr(a.pool_lowest_free):'—',num(b.pool)?inr(b.pool_lowest_free):'—')+'</tbody></table>';
+}
 function simRun(){
   var cfg=simForm();simSay('','Running…');$('simRun').disabled=true;
   simPost([{max_open:cfg.max_open,lots:cfg.lots,capital:cfg.capital,strike_offset:cfg.strike_offset},cfg]).then(function(out){
@@ -553,10 +588,11 @@ function simRun(){
     var plain=out.results[0],mine=out.results[1];
     simSay('good',dayName(out.day)+' · '+(critPayload()?'custom criteria':'the screener\'s picks')+': '+((out.picks||[]).map(function(p){return p.symbol+' '+p.side+' '+p.at}).join(', ')||'no picks')+
       ((out.missing||[]).length?' · no saved bars for '+out.missing.join(', '):''));
-    $('simOut').innerHTML='<div class="scroll"><table class="cmp"><thead><tr><th></th><th class="n">Trades</th><th class="n">Won</th><th class="n">Net after charges</th><th class="n">Charges</th><th class="n">At the highs</th><th class="n" title="Signals not taken: no capital free, or the open-position limit">Skipped</th><th class="n">Peak capital</th><th class="n">Capital at the end</th><th class="n" title="The least capital that was free during the day">Lowest free</th></tr></thead><tbody>'+
-      sumRow('Plain rules (trail only)',plain.summary)+sumRow('These settings',mine.summary)+'</tbody></table></div>'+
-      '<p class="note">'+esc(cfgText(mine.config))+'</p>'+(mine.trades.length?tradeTable(mine.trades.slice().reverse()):'<div class="dim">No trades with these settings.</div>')+
+    $('simOut').innerHTML=cmpTable(plain.summary,mine.summary)+'<p class="note">'+esc(cfgText(mine.config))+'</p>';
+    $('simTrades').innerHTML='<p class="note" style="margin:0 0 8px">'+esc(dayName(out.day))+' · '+esc(cfgText(mine.config))+'</p>'+
+      (mine.trades.length?tradeCards(mine.trades.slice().reverse()):'<div class="dim">No trades with these settings.</div>')+
       (mine.skipped.length?'<p class="note">Signals skipped: '+esc(mine.skipped.map(function(x){return x.at+' '+x.symbol+' '+x.side+' '+x.strike+' ('+(x.why||'')+')'}).join(', '))+'</p>':'');
+    setTab('sim');
   }).catch(function(e){$('simRun').disabled=false;simSay('bad',e.message)});
 }
 function simGrid(){
@@ -570,7 +606,7 @@ function simGrid(){
     var nets=out.results.map(function(r){return r.summary.pnl}),best=Math.max.apply(null,nets),mx=Math.max.apply(null,nets.map(Math.abs).concat([1]));
     var cell=function(i){var r=out.results[i],n=r.summary.pnl,a=Math.min(.55,Math.abs(n)/mx*.55);
       return '<td class="cell'+(n===best?' best':'')+'" data-i="'+i+'" title="'+esc(cfgText(r.config)+' · '+r.summary.trades+' trades, '+r.summary.wins+' won')+'" style="background:color-mix(in srgb,var(--'+(n>=0?'up':'down')+') '+Math.round(a*100)+'%,transparent)">'+(n>0?'+':'')+inr(n)+'</td>'};
-    simSay('good','Net after charges for each target (across) and stop (down). Click a cell to load it.');
+    simSay('good','Net after charges for each target (across) and stop (down), in the middle column. Click a cell to load it.');$('simGridPanel').hidden=false;
     $('simGrid').innerHTML='<div class="scroll"><table class="grid"><thead><tr><th>Stop ↓ · Target →</th>'+tv.map(function(t){return '<th>'+(t?t+' '+esc(UNIT[tk]):'off')+'</th>'}).join('')+'</tr></thead><tbody>'+
       sv.map(function(s,si){return '<tr><th>'+(s?s+' '+esc(UNIT[sk]):'off')+'</th>'+tv.map(function(t,ti){return cell(si*tv.length+ti)}).join('')+'</tr>'}).join('')+'</tbody></table></div>';
     $('simGrid').__configs=out.results.map(function(r){return r.config});

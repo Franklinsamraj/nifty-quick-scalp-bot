@@ -929,7 +929,7 @@ const until = async (page, fn, arg, timeout = 10000) => {
         "the open paper trade in the Supertrend table",
       );
       assert.equal(
-        await page.locator("#stTrades tbody tr").count(),
+        await page.locator("#stTrades .tcard").count(),
         2,
         "one closed and one open paper trade",
       );
@@ -938,7 +938,8 @@ const until = async (page, fn, arg, timeout = 10000) => {
         "exit reason in the paper trades",
       );
       assert.equal(await page.locator("#stOpen .stpos").count(), 1, "open position card");
-      assert(/High after entry/.test(await page.textContent("#stTrades")), "high after entry column");
+      assert(/high after entry/.test(await page.textContent("#stTrades")), "high after entry on the trade cards");
+      assert(await page.isVisible("#tradesPanel") && await page.isVisible("#simPanel"), "side columns");
       assert(/Trade 1/.test(await page.textContent("#stTrades")) && /Trade 2/.test(await page.textContent("#stTrades")), "trades numbered");
       await page.waitForFunction(() => /Next paper entries use/.test(document.getElementById("nextCfg").textContent));
       assert(/≈₹21\.20 → no T · no SL/.test(await page.textContent("#stOut")), "next entry plan on a picked stock");
