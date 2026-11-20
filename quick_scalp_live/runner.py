@@ -950,6 +950,11 @@ class TradingBot:
                 except DhanApiError as exc:
                     self._charges_source = 'DHAN_TRADE_HISTORY_ERROR'
                     LOG.warning("Dhan charge statement refresh deferred: %s", exc)
+            if not has_open_positions and not self._account_traded_today(rest, today, now):
+                # Before today's first fill Dhan can still list the previous
+                # session's closed positions (19 Nov's +9,085.75 showed up on
+                # 20 Nov). Flat with nothing traded today, today's P/L is zero.
+                overall = 0.0
             charges = self._estimated_charges
             self._account_snapshot = {
                 "available": self._number(
@@ -973,6 +978,34 @@ class TradingBot:
         except DhanApiError as exc:
             self._account_snapshot["error"] = str(exc)
         return dict(self._account_snapshot)
+
+    def _account_traded_today(self, rest, today: str, now: float) -> bool:
+        """Whether any Dhan order has traded today (sticky once seen).
+
+        A charge statement or trade book for today already proves it. Otherwise
+        the order book is read at most every 15 s; if it cannot be read, Dhan's
+        position P/L is kept as before.
+        """
+        if getattr(self, '_charges_source', None) in {
+                'DHAN_TRADE_HISTORY', 'ESTIMATED_DHAN_TRADE_BOOK', 'PENDING_DHAN_TRADE_HISTORY'}:
+            return True
+        if getattr(self, '_traded_today_date', None) != today:
+            self._traded_today_date, self._traded_today = today, False
+            self._traded_today_checked = float('-inf')
+        if self._traded_today:
+            return True
+        if now - self._traded_today_checked < 15:
+            return False
+        self._traded_today_checked = now
+        try:
+            orders = rest.orders()
+        except Exception:
+            return True
+        self._traded_today = any(
+            str(row.get('orderStatus', '')).upper() in {'TRADED', 'PART_TRADED'}
+            and str(row.get('exchangeTime') or row.get('createTime') or '').startswith(today)
+            for row in orders or [])
+        return self._traded_today
 
     @classmethod
     def _estimate_intraday_option_charges(cls, trades: list[dict[str, Any]]) -> float | None:
@@ -2950,7 +2983,12 @@ class TradingBot:
                      'peaks': dict(saved.get('peaks') or {}) if same_day else {},
                      'booked': dict(saved.get('booked') or {}) if same_day else {},
                      'total': dict(saved.get('total') or {}) if same_day else {},
-                     'after_charges': saved.get('after_charges') if same_day else None,
+                     # v2: values from before the previous-session fix are dropped
+                     # and re-seeded from the day's live high (see below).
+                     'after_charges': (saved.get('after_charges')
+                                       if same_day and saved.get('after_charges_v') == 2 else None),
+                     'reseed_after_charges': same_day and saved.get('after_charges_v') != 2
+                                             and saved.get('after_charges') is not None,
                      'saved_at': 0.0, 'dirty': False}
             self._floating_peaks = state
         return state
@@ -2970,7 +3008,8 @@ class TradingBot:
             state['saved_at'], state['dirty'] = mono, False
             try:
                 self.store.save_runtime_settings(
-                    'global', {key: state.get(key) for key in ('day', 'peaks', 'booked', 'total', 'after_charges')},
+                    'global', {**{key: state.get(key) for key in ('day', 'peaks', 'booked', 'total', 'after_charges')},
+                               'after_charges_v': 2},
                     strategy_id='GLOBAL_FLOATING_PEAK')
             except Exception as exc:
                 LOG.warning('Dashboard peaks not saved: %s', exc)
@@ -3006,6 +3045,14 @@ class TradingBot:
         """Highest Dhan P/L after estimated charges reached today (display only)."""
         state = self._peak_state(trading_date)
         holder = {'value': state['after_charges']}
+        if state.get('reseed_after_charges') and not account.get('error'):
+            # The day's live booked + floating high less today's charges so far is
+            # a floor for the true after-charges peak (charges only grow).
+            high = ((state.get('total') or {}).get('live') or {}).get('high')
+            charges = account.get('estimated_charges')
+            if high is not None and charges is not None:
+                state['reseed_after_charges'] = False
+                self._raise_peak(state, holder, 'value', float(high) - float(charges))
         if not account.get('error'):
             self._raise_peak(state, holder, 'value', account.get('approx_pnl_after_charges'))
         state['after_charges'] = holder['value']

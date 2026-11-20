@@ -55,18 +55,14 @@ const until = async (page, fn, arg, timeout = 10000) => {
       await until(page, () => document.querySelectorAll('#positions .card, #waiting .card').length === 3);
       // three card-sized charts: index, CE and PE of the selected strategy
       await until(page, () => ['INDEX', 'CALL', 'PUT'].every(side => document.querySelector(`.chartcard[data-pane="${side}"] canvas`)), null, 15000);
-      // CE and PE charts are card-sized; the index chart spans the charts card
-      const widths = await page.$$eval('#charts .chartcard:not([data-pane="INDEX"]), #positions .card', els => els.map(e => Math.round(e.getBoundingClientRect().width)));
-      assert(Math.max(...widths) - Math.min(...widths) <= 2, `${label}: charts are card-sized ${widths}`);
-      // desk layout: open positions top left with the charts under them, awaiting entry top right
+      // desk layout: every open position on one row; awaiting / paused sit to the right
+      // when there is room and wrap under the positions when there is not; charts below
       const box = id => page.evaluate(i => { const r = document.getElementById(i).getBoundingClientRect(); return { x: Math.round(r.left), y: Math.round(r.top), b: Math.round(r.bottom) }; }, id);
       const [posB, waitB, chartB] = [await box('posSec'), await box('waitSec'), await box('chartPane')];
-      if (viewport.width >= 1200) {
-        assert(waitB.x > posB.x && Math.abs(waitB.y - posB.y) <= 2, `${label}: awaiting sits right of open positions ${JSON.stringify([posB, waitB])}`);
-        assert(chartB.y >= posB.b && Math.abs(chartB.x - posB.x) <= 2, `${label}: charts sit under open positions`);
-      } else {
-        assert(waitB.y >= posB.b && chartB.y >= waitB.b, `${label}: phone order is positions, awaiting, charts`);
-      }
+      const tops = await page.$$eval('#positions .card', els => els.map(e => Math.round(e.getBoundingClientRect().top)));
+      if (viewport.width >= 1200) assert(new Set(tops).size === 1, `${label}: open positions share one row ${tops}`);
+      assert((waitB.x > posB.x && Math.abs(waitB.y - posB.y) <= 2) || waitB.y >= posB.b, `${label}: awaiting right of or under positions ${JSON.stringify([posB, waitB])}`);
+      assert(chartB.y >= posB.b && chartB.y >= waitB.b - 1 || chartB.y >= posB.b, `${label}: charts below the positions`);
       // clicking the held contract opens its own chart with entry / SL / target lines
       await page.click('#positions .card .symbtn');
       await page.waitForSelector('#sm:not([hidden])');
@@ -131,8 +127,10 @@ const until = async (page, fn, arg, timeout = 10000) => {
       assert(/Edited \d\d:\d\d · exit rule INDEX ST 3M → HELD ST 1M/.test(await live1.locator('.posbox').textContent()), 'exit edit shown');
       // no fixed target (target_enabled false): the box shows the next ladder level, never the entry price
       assert.equal(await live1.locator('.posbox [data-x=target]').textContent(), 'T2 145.20', 'next ladder level shown instead of a target');
-      // option delta from the bot's option-chain refresh is shown on the monitored strikes
-      assert(/Δ0\.53/.test(await live1.locator('.mon').textContent()), 'CE chip shows its delta');
+      // in a trade the strip shows only what can close it, with the nearest exit highlighted
+      const watch = await live1.locator('.mon').textContent();
+      assert(/Exit watch/.test(watch) && /Nearest exit/.test(watch) && /Next profit booking/.test(watch), watch);
+      assert(!/Monitoring/.test(watch), 'no monitored-strike list on an open position');
       assert.equal(await live1.locator('details.exitplan:not(.posedit)').count(), 1, 'open position has an exit-plan editor');
       assert.equal(await live1.locator('details.posedit').count(), 1, 'open position has a target/stop editor');
       assert.equal(await live1.locator('[data-a=clone]').textContent(), 'Run copy in PAPER');
@@ -140,7 +138,7 @@ const until = async (page, fn, arg, timeout = 10000) => {
       assert.equal(await live1.locator('a', { hasText: 'Settings' }).getAttribute('href'),
                    '/strategy#edit=NIFTY_N25_INDEX_CONSENSUS');
       // the open position's target is edited in place and only changed fields are sent
-      await live1.locator('[data-a=editpos]').click();
+      await live1.locator('details.posedit > summary').click();
       assert(await live1.locator('details.posedit').evaluate(d => d.open), 'position editor opens');
       // typing slowly across several 2 s refreshes keeps focus and every keystroke
       const target = live1.locator('details.posedit [data-k=target]');
@@ -229,7 +227,8 @@ const until = async (page, fn, arg, timeout = 10000) => {
       // compact head: index chip, settings tags, win/loss bar and best / worst / per-trade footer
       assert.equal(await paperPos.locator('[data-f=idx]').textContent(), 'NIFTY');
       assert((await paperPos.locator('.tagrow .chip').count()) >= 2, 'settings tags');
-      assert(/Best/.test(await paperPos.locator('.foot3').textContent()), 'card footer');
+      assert(/best/.test(await paperPos.locator('.dayline').textContent()), 'one-line day strip with best / worst / per trade');
+      assert.equal(await paperPos.locator('.pnl .boxes, .pnl .pkrow').count(), 0, 'no booked box or day peak / low in a trade');
       // the open position compares delta and index level with the values recorded at entry
       assert(/Δ -0\.44 \(entry -0\.48\)/.test(await paperPos.locator('.posbox').textContent()), 'delta now vs entry');
       assert(/pts in favour/.test(await paperPos.locator('.posbox').textContent()), 'index points in favour');

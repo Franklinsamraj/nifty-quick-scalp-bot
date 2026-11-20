@@ -53,11 +53,17 @@ main{padding-bottom:32px}
    Every grid uses the same column size, so a chart is exactly one card wide. */
 .board{display:flex;flex-direction:column;gap:18px}
 .posgrid,.waitgrid,.chartgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,400px),1fr));gap:14px;align-items:start}
-.deskgrid{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);gap:16px;align-items:start}
-.dside{display:flex;flex-direction:column;gap:16px;min-width:0}
-.dleft .chartcard[data-pane="INDEX"]{grid-column:1/-1}
-@media (max-width:1100px){.deskgrid{grid-template-columns:minmax(0,1fr)}.dside{display:contents}
-  #posSec{order:1}#waitSec{order:2}#idleSec{order:3}#chartPane{order:4}}
+.deskgrid{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start}
+/* Open positions ask for room for every card side by side; when that and the awaiting /
+   paused column do not fit, the column wraps to the next row instead of the cards. */
+#posSec{flex:1 1 calc(var(--npos,1) * 372px + 30px);min-width:0}
+#posSec .posgrid{grid-template-columns:repeat(var(--npos,1),minmax(330px,1fr));overflow-x:auto}
+.dside{display:flex;flex-direction:column;gap:16px;flex:1 1 380px;min-width:min(100%,380px)}
+#chartPane{flex:1 1 100%;min-width:0}
+#chartPane .chartgrid{grid-template-columns:repeat(2,minmax(0,1fr))}
+#chartPane .chartcard[data-pane="INDEX"]{grid-column:1/-1}
+@media (min-width:1500px){#chartPane .chartgrid{grid-template-columns:repeat(3,minmax(0,1fr))}#chartPane .chartcard[data-pane="INDEX"]{grid-column:auto}}
+@media (max-width:760px){#posSec{flex-basis:100%}#posSec .posgrid,#chartPane .chartgrid{grid-template-columns:minmax(0,1fr)}}
 .dcol{border:1px solid var(--border);border-radius:16px;padding:12px 14px 14px;min-width:0}
 .dcol>.sechead{margin-top:0}
 .dcol .waitgrid{grid-template-columns:repeat(auto-fill,minmax(min(100%,380px),1fr))}
@@ -199,6 +205,28 @@ details.exitplan>summary{cursor:pointer;padding:8px 12px;font-size:13px;font-wei
 .lmsg{font-size:12px}.lmsg.bad{color:var(--down)}.lmsg.good{color:var(--up)}
 @media (max-width:520px){.lrow{grid-template-columns:24px 1fr 1fr;}.lrow .q{grid-column:2}}
 .mon{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:0 14px 8px;font-size:12px}
+/* exit watch: only what can close the open position, nearest exit highlighted */
+.xw{display:flex;flex-direction:column;gap:6px;width:100%}
+.xwh{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+.xwr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;align-items:baseline;border:1px solid var(--border);border-left-width:4px;border-radius:10px;padding:7px 11px;background:var(--panel)}
+.xwr .xk{grid-column:1/-1;font:700 9.5px var(--mono);letter-spacing:.8px;text-transform:uppercase;color:var(--muted)}
+.xwr .xw1{min-width:0}.xwr .xw1 b{font-size:13px}
+.xwr .xd{font-size:15px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.xwr small{grid-column:1/-1;color:var(--muted);font-size:11px}
+.xwr.loss{border-color:color-mix(in srgb,var(--down) 55%,var(--border));background:color-mix(in srgb,var(--down) 8%,var(--panel))}
+.xwr.loss .xk,.xwr.loss .xd{color:var(--down)}
+.xwr.win{border-color:color-mix(in srgb,var(--up) 50%,var(--border));background:color-mix(in srgb,var(--up) 7%,var(--panel))}
+.xwr.win .xk,.xwr.win .xd{color:var(--up)}
+.xwo{color:var(--muted);font-size:11.5px;display:flex;flex-wrap:wrap;gap:2px 12px}.xwo b{color:var(--text);font-weight:600}
+/* in a trade: a one-line day strip, no booked / open boxes */
+.dayline{display:flex;flex-wrap:wrap;gap:2px 12px;font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+.dayline b{color:var(--text)}.dayline b.pos{color:var(--up)}.dayline b.neg{color:var(--down)}
+.posbox .meter-l{display:none}
+.posbox .float small{font-size:12px;font-weight:600;color:var(--muted)}
+.xedit{display:flex;flex-wrap:wrap;gap:6px;padding:8px 14px 0}.card:not(.inpos) .xedit{display:none}
+.xedit>div:empty{display:none}.xedit>div:has(details[open]){flex:1 1 100%}
+.xedit details.exitplan{margin:0}
+.card.inpos details.exitplan:not([open])>summary{padding:5px 11px;font-size:12px}
 .mon .lbl{color:var(--muted);font-weight:600;margin-right:2px}
 .chip{display:inline-flex;gap:6px;align-items:baseline;border:1px solid var(--border);background:var(--soft);color:var(--text);border-radius:9px;padding:4px 9px;font:inherit;font-size:12px;cursor:pointer;font-variant-numeric:tabular-nums}
 .chip:hover{border-color:var(--accent)}.chip.on{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 14%,var(--panel))}
@@ -419,11 +447,20 @@ details.today>summary h2::after{content:' ▾';font-size:11px}details.today:not(
   </details>
   <div class="board">
     <div class="deskgrid" id="deskGrid">
-    <div class="dside dleft">
-    <section class="dcol" id="posSec" aria-labelledby="posTitle">
+    <section class="dcol" id="posSec" aria-labelledby="posTitle" style="--npos:1">
       <div class="sechead"><h2 id="posTitle">Open positions</h2><span class="count" id="posCount">0</span><span class="viewnote">Click a contract name for its chart with entry, target and stop.</span></div>
       <div class="posgrid" id="positions"></div>
     </section>
+    <div class="dside dright">
+    <section class="dcol" id="waitSec" aria-labelledby="waitTitle">
+      <div class="sechead"><h2 id="waitTitle">Awaiting entry signal</h2><span class="count" id="waitCount">0</span></div>
+      <div class="waitgrid" id="waiting"></div>
+    </section>
+    <section class="dcol" id="idleSec" aria-labelledby="idleTitle" hidden>
+      <div class="sechead"><h2 id="idleTitle">Paused</h2><span class="count" id="idleCount">0</span><span class="viewnote">Not taking entries. Start one to deploy it.</span></div>
+      <div class="idlelist" id="idle"></div>
+    </section>
+    </div>
     <section class="dcol" id="chartPane" aria-labelledby="chartTitle">
       <div class="charthead">
         <h2 id="chartTitle">Charts</h2>
@@ -443,17 +480,6 @@ details.today>summary h2::after{content:' ▾';font-size:11px}details.today:not(
         <article class="card chartcard" data-pane="PUT"><div class="bar"></div><div class="cch"><h3 data-f="title">PE</h3><span class="ltp" data-f="ltp"></span><span class="cdown" data-f="cd" title="Time left in the current candle"></span><span class="stbadge" data-f="st"></span></div><div class="cchips" data-f="chips"></div><div class="chart" data-f="chart"><div class="msg" data-f="msg">Pick a strategy to chart</div></div></article>
       </div>
     </section>
-    </div>
-    <div class="dside dright">
-    <section class="dcol" id="waitSec" aria-labelledby="waitTitle">
-      <div class="sechead"><h2 id="waitTitle">Awaiting entry signal</h2><span class="count" id="waitCount">0</span></div>
-      <div class="waitgrid" id="waiting"></div>
-    </section>
-    <section class="dcol" id="idleSec" aria-labelledby="idleTitle" hidden>
-      <div class="sechead"><h2 id="idleTitle">Paused</h2><span class="count" id="idleCount">0</span><span class="viewnote">Not taking entries. Start one to deploy it.</span></div>
-      <div class="idlelist" id="idle"></div>
-    </section>
-    </div>
     </div>
     <section id="todaySec" aria-labelledby="todayTitle">
       <details class="today" id="todayBox" open>
@@ -641,8 +667,7 @@ function cardHtml(){
   '<div class="posbox" data-f="pos"></div>'+
   '<div class="mon" data-f="mon"></div>'+
   '<details class="conds" data-f="conds"><summary data-f="csum"></summary><div data-f="cbody"></div></details>'+
-  '<div data-f="posedit"></div>'+
-  '<div data-f="plan"></div>'+
+  '<div class="xedit"><div data-f="posedit"></div><div data-f="plan"></div></div>'+
   '<div class="acts" data-f="acts"></div>'+
   '<details class="trades"><summary data-f="tsum">Today\'s trades</summary><div class="tw"><table><thead><tr><th>Time</th><th>Side</th><th>Contract</th><th class="r">Qty</th><th class="r">In</th><th class="r">Out</th><th class="r" title="Option points: exit − entry">Opt pts</th><th class="r" title="Index points in the trade\'s favour">Idx pts</th><th class="r" title="Delta at entry → exit">Δ in→out</th><th class="r">P&amp;L</th><th>Exit reason</th><th>Mode</th></tr></thead><tbody data-f="rows"></tbody></table></div></details>';
 }
@@ -697,11 +722,13 @@ function cardStatsHtml(m,inpos){
   var path=dayPath(m),total=m.wins+m.losses,pct=total?Math.round(m.wins/total*100):0;
   // In a trade: just the day total. The booked box and the day's peak / low are left out; the
   // range bar under the position already shows this trade's high and low.
-  var boxes=inpos?box('Day',m.net,'booked '+sgn(m.booked)+' + this trade')
-                 :box('Booked',m.booked,m.closedCount+' closed')+box('Open',m.floating,m.pos?'1 leg':'flat');
-  var grid='<div class="boxes'+(inpos?' one':'')+'">'+boxes+'</div>';
+  if(inpos){var bit=function(k,v){return '<span>'+k+' <b class="'+cls(v)+'">'+esc(sgn(v))+'</b></span>'};
+    return '<div class="dayline">'+bit('Day',m.net)+bit('booked',m.booked)+
+      (total?'<span><b>'+m.wins+'W / '+m.losses+'L</b></span>'+bit('best',path.best)+bit('worst',path.worst)+bit('per trade',m.booked/path.count):'')+'</div>'}
+  var boxes=box('Booked',m.booked,m.closedCount+' closed')+box('Open',m.floating,m.pos?'1 leg':'flat');
+  var grid='<div class="boxes">'+boxes+'</div>';
   var foot=function(k,v){return '<div><span>'+k+'</span><b class="'+cls(v)+'">'+esc(sgn(v))+'</b></div>'};
-  var pk=inpos?'':'<div class="pkrow"><span>▲ peak <b class="'+cls(path.peak)+'">'+esc(sgn(path.peak))+'</b></span><span>▼ low <b class="'+cls(path.low)+'">'+esc(sgn(path.low))+'</b></span>'+
+  var pk='<div class="pkrow"><span>▲ peak <b class="'+cls(path.peak)+'">'+esc(sgn(path.peak))+'</b></span><span>▼ low <b class="'+cls(path.low)+'">'+esc(sgn(path.low))+'</b></span>'+
     (total?'':'<span>no closed trades yet</span>')+'</div>';
   if(!total)return grid+pk;       // nothing closed: no empty bar or footer
   return grid+pk+
@@ -763,6 +790,7 @@ function staleNote(m){var st=m.s.stale_strikes;if(!st)return '';
 
 function renderMonitor(c,m){
   var host=f(c,'mon'),items=monitored(m);
+  if(m.pos){var xh=exitWatchHtml(m);host.onclick=null;if(c.monSig!=='X'+xh){c.monSig='X'+xh;host.innerHTML=xh}return}
   var active=chartedSecs(m),note=[premiumNote(m),staleNote(m)].filter(Boolean).join(' · ');
   if(!items.length){var e='<span class="lbl">Monitoring</span><span class="dim">strikes appear once the strategy prepares</span>';if(c.monSig!==e){c.monSig=e;host.innerHTML=e}return}
   // Rebuild only when the set of chips changes; prices and deltas are updated in place.
@@ -775,6 +803,65 @@ function renderMonitor(c,m){
   var bySec={};items.forEach(function(it){bySec[it.sec]=it});
   host.querySelectorAll('button[data-sec]').forEach(function(b){var it=bySec[b.getAttribute('data-sec')];if(!it)return;
     setText(b.querySelector('[data-v="ltp"]'),chipLtp(it));setText(b.querySelector('[data-v="d"]'),deltaTxt(greek(it.sec)))});
+}
+
+/* ---------- exit watch: what can close the open position, nearest first ---------- */
+function fmtIdx(v){return Number(v).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2})}
+function exitWatchRows(m){
+  var p=m.pos,plan=p.exit_plan||{},s=m.s,side=String(p.side||'').toUpperCase(),call=side==='CALL';
+  var ltp=num(p.last_price),dl=greek(p.security_id),ad=dl!==null?Math.abs(dl):null,idx=indexNow(m),name=m.def.indexName;
+  var ix=s.index_signals||{},rows=[],rule=plan.exit_rule||'',adaptive=rule===ADAPTIVE_RULE;
+  if(adaptive)rule=plan.adaptive_rule||'INDEX_ST_3M';
+  var away=function(v){return v===null?'—':v<=0?'at / through':v.toFixed(2)+' pts'};
+  var strike=function(sec,sym){return sec?'<button type="button" class="symbtn" data-strike="'+esc(sec)+'" data-skey="'+esc(m.def.key)+'" title="Open this contract\u2019s chart">'+esc(shortSym(sym))+'</button>':esc(shortSym(sym))};
+  var mt=/^(INDEX|HELD|OPPOSITE)_ST_(\d+)M$/.exec(rule);
+  if(mt&&mt[1]==='INDEX'){
+    var tf=Number(mt[2]),v=(ix.values||{})[name+'_'+tf+'M']||null,lvl=v?num(v.value):null,left=candleLeft(tf);
+    var di=lvl!==null&&idx!==null?(call?idx-lvl:lvl-idx):null;
+    rows.push({k:'loss',what:'<b>'+esc(name)+' '+tf+'m ST</b> <span class="dim">'+(call?'close below ':'close above ')+(lvl!==null?fmtIdx(lvl):'Supertrend (21,1)')+'</span>',
+      dist:di!==null&&ad?di*ad:di,dtxt:di===null?'—':di<=0?'crossed':di.toFixed(1)+' idx pts',
+      note:(idx!==null?esc(name)+' now '+fmtIdx(idx):'')+(di!==null&&ad&&di>0?' · ≈ '+(di*ad).toFixed(1)+' premium pts at Δ'+ad.toFixed(2):'')+
+        (left!==null?' · '+tf+'m candle closes in '+span(left):'')+(adaptive?' · adaptive'+(plan.adaptive_15m_trend?', 15m '+String(plan.adaptive_15m_trend).toLowerCase():''):'')});
+  }else if(mt){
+    var held=mt[1]==='HELD',tfo=Number(mt[2]),oside=held?side:(call?'PUT':'CALL'),os=(ix.option_signals||{})[oside]||{};
+    var ct=(s.contracts||{})[oside]||{},sec=held?String(p.security_id):(ct.security_id?String(ct.security_id):''),sym=held?p.symbol:(os.symbol||ct.symbol||'opposite strike');
+    var bad=held?os.trend==='DOWN':os.trend==='UP';
+    rows.push({k:'loss',what:'<b>'+(held?'Held':'Opposite')+' strike '+tfo+'m ST</b> <span class="dim">'+(held?'turns red':'turns green')+'</span>',dist:null,
+      dtxt:tfo===1&&os.trend?(bad?'against now':(held?'green':'red')+' · holding'):'on '+tfo+'m close',note:strike(sec,sym)+(candleLeft(tfo)!==null?' · '+tfo+'m candle closes in '+span(candleLeft(tfo)):'')});
+  }else if(rule==='NIFTY_TWO_OF_THREE_1M'){
+    rows.push({k:'loss',what:'<b>2 of 3 reverse</b> <span class="dim">Nifty, held and opposite 1m ST</span>',dist:null,dtxt:'on 1m close',note:''});
+  }else if(isQuickScalp(m.def)){
+    var mode=plan.trailing_mode||(m.tc||{}).trailing_mode||'',leg=(s.legs||{})[side]||{};
+    if(mode==='VWAP_1M'){var vw=num(leg.vwap!=null?leg.vwap:leg.projected_vwap);
+      rows.push({k:'loss',what:'<b>Option VWAP trail</b> <span class="dim">1m close below '+(vw!==null?px(vw):'VWAP')+'</span>',dist:vw!==null&&ltp!==null?ltp-vw:null,
+        dtxt:vw!==null&&ltp!==null?away(ltp-vw):'—',note:strike(String(p.security_id),p.symbol)})}
+    else if(mode&&mode!=='OFF')rows.push({k:'loss',what:'<b>'+esc(String(mode).replace(/_/g,' ').toLowerCase())+'</b> <span class="dim">trail on the held option</span>',dist:null,dtxt:'on close',note:strike(String(p.security_id),p.symbol)});
+  }
+  var sl=num(p.hard_stop_price),ex=posExtremes(m,p);
+  if(sl>0&&ltp!==null)rows.push({k:'loss',what:'<b>Stop</b> <span class="dim">'+px(sl)+'</span>',dist:ltp-sl,dtxt:away(ltp-sl),note:''});
+  if(ex.retraceExit!==null&&ltp!==null)rows.push({k:'loss',what:'<b>Retrace</b> <span class="dim">'+px(ex.retraceExit)+' from high '+px(ex.high)+'</span>',dist:ltp-ex.retraceExit,dtxt:away(ltp-ex.retraceExit),note:''});
+  var tg=activeTarget(p);
+  if(tg&&ltp!==null)rows.push({k:'win',what:'<b>Target</b> <span class="dim">'+px(tg)+'</span>',dist:tg-ltp,dtxt:away(tg-ltp),note:'books the rest'});
+  ((plan.ladder||[]).filter(function(l){return !l.done&&num(l.price)>0})).forEach(function(l){
+    var q=l.qty==='percent'?l.amount+'% of open':l.amount+' lot'+(Number(l.amount)===1?'':'s');
+    rows.push({k:'win',what:'<b>'+esc(l.name||'T')+'</b> <span class="dim">'+px(l.price)+'</span>',dist:ltp!==null?num(l.price)-ltp:null,dtxt:ltp!==null?away(num(l.price)-ltp):'—',note:'books '+esc(q)})});
+  if(num(plan.partial_exit_price)>0&&num(plan.partial_exit_lots)&&!plan.partial_done&&ltp!==null)
+    rows.push({k:'win',what:'<b>Partial</b> <span class="dim">'+px(plan.partial_exit_price)+'</span>',dist:num(plan.partial_exit_price)-ltp,dtxt:away(num(plan.partial_exit_price)-ltp),note:'books '+esc(plan.partial_exit_lots)+' lot(s)'});
+  return rows;
+}
+function nearest(rows,k){
+  var list=rows.filter(function(r){return r.k===k});if(!list.length)return null;
+  var known=list.filter(function(r){return r.dist!==null}).sort(function(a,b){return a.dist-b.dist});
+  return known[0]||list[0];
+}
+function exitWatchHtml(m){
+  var rows=exitWatchRows(m),lossN=nearest(rows,'loss'),winN=nearest(rows,'win');
+  var box=function(r,label){return '<div class="xwr '+r.k+'"><span class="xk">'+label+'</span><span class="xw1">'+r.what+'</span><b class="xd">'+r.dtxt+'</b>'+(r.note?'<small>'+r.note+'</small>':'')+'</div>'};
+  var rest=rows.filter(function(r){return r!==lossN&&r!==winN});
+  return '<div class="xw"><div class="xwh"><span class="lbl">Exit watch</span><span class="dim">only what can close this trade</span></div>'+
+    (lossN?box(lossN,'Nearest exit'):'<div class="xwo">No exit rule is set on this position — only manual exit closes it.</div>')+
+    (winN?box(winN,'Next profit booking'):'')+
+    (rest.length?'<div class="xwo"><span>Also:</span>'+rest.map(function(r){return '<span>'+r.what.replace(/<[^>]+>/g,'')+(r.dtxt!=='—'?' <b>'+r.dtxt+'</b>':'')+'</span>'}).join('')+'</div>':'')+'</div>';
 }
 
 /* ---------- entry conditions ---------- */
@@ -845,8 +932,10 @@ function renderPosition(c,m){
   var q=function(n){return box.querySelector('[data-x="'+n+'"]')};
   var entry=num(p.entry_price),ltp=num(p.last_price),sl=num(p.hard_stop_price)||null,tg=activeTarget(p),qty=num(p.remaining_quantity!=null?p.remaining_quantity:p.quantity);
   var move=(ltp!==null&&entry)?(ltp-entry)/entry*100:null;
-  var fl=q('float');setCls(fl,'float '+cls(m.floating));
-  setHtml(fl,esc(sgn(m.floating))+(move!==null?' <small style="font-size:13px;font-weight:600">('+(move>0?'+':'')+move.toFixed(1)+'%)</small>':''));
+  var fl=q('float');
+  var ptsNow=ltp!==null&&entry?ltp-entry:null;
+  setCls(fl,'float '+cls(ptsNow));
+  setHtml(fl,(ptsNow!==null?(ptsNow>0?'+':'')+ptsNow.toFixed(2)+' pts':'—')+(move!==null?' <small>('+(move>0?'+':'')+move.toFixed(1)+'%)</small>':''));
   setText(q('entry'),px(entry));setText(q('ltp'),px(ltp));setText(q('stop'),sl?px(sl):'—');var nl=nextLadder(p);setText(q('target'),tg?px(tg):nl?(nl.name||'T')+' '+px(nl.price):'—');
   var tcell=q('target').parentNode.querySelector('span');setText(tcell,tg||!nl?'Target':'Next ladder');
   var since=p.entry_time||openTradeTime(m);
@@ -929,13 +1018,6 @@ function ladderChips(p){
 }
 function trailNote(p){
   var plan=p.exit_plan||{},bits=[];
-  if(plan.exit_rule===ADAPTIVE_RULE){var now=plan.adaptive_rule==='INDEX_ST_5M'?'5m':plan.adaptive_rule==='INDEX_ST_3M'?'3m':'';
-    bits.push('Trail: adaptive'+(now?' · now index '+now+' ST':'')+(plan.adaptive_15m_trend?' (15m '+String(plan.adaptive_15m_trend).toLowerCase()+')':''))}
-  else if(plan.exit_rule)bits.push('Trail: '+String(plan.exit_rule).replace(/_/g,' '));
-  else if(plan.trailing_mode&&plan.trailing_mode!=='OFF'){var tl=num(plan.trail_remaining!=null?plan.trail_remaining:plan.trailing_lots);
-    bits.push('Trail: '+String(plan.trailing_mode).replace(/_/g,' ')+(tl?' · '+tl+' lot'+(tl===1?'':'s'):''))}
-  var rp=num(plan.retrace_percent)||0,rpts=num(plan.retrace_points)||0;
-  if(rp)bits.push('Retrace '+rp+'% from high');else if(rpts)bits.push('Retrace '+rpts+' pts');
   if(num(plan.partial_exit_lots)&&!plan.partial_done)bits.push('Partial '+plan.partial_exit_lots+' lot(s)'+(num(plan.partial_exit_price)?' @ '+px(plan.partial_exit_price):'')+
     (plan.partial_exit_rule&&plan.partial_exit_rule!=='OFF'?' / '+String(plan.partial_exit_rule).replace(/_/g,' ').toLowerCase():''));
   if(plan.combined_order_id&&plan.combined_members)bits.push('Combined order · '+plan.combined_members.length+' deployments');
@@ -989,7 +1071,7 @@ function partialFormHtml(m){
 }
 function posEditHtml(m){
   var p=m.pos,tg=activeTarget(p)||0,sl=num(p.hard_stop_price)||0;
-  return '<details class="exitplan posedit"><summary>Manage exit · target, stop, trail, retrace'+(isN2(m)?', partial':'')+'</summary><form class="lform pe-sec" data-form="tgt"><b>Target &amp; stop</b>'+
+  return '<details class="exitplan posedit"><summary title="Target, stop, trail, retrace'+(isN2(m)?' and partial exit':'')+' for this position">Manage exit</summary><form class="lform pe-sec" data-form="tgt"><b>Target &amp; stop</b>'+
     '<label class="pe-unit">Enter as <select data-unit aria-label="Value type"><option value="price">premium price (₹)</option><option value="points">points from entry</option></select></label>'+
     '<div class="pe-grid">'+
       '<label>Target <input data-k="target" type="number" min="0" step="0.05" inputmode="decimal" value="'+(tg>0?tg.toFixed(2):'')+'" placeholder="none"><small data-hint="target"></small></label>'+
@@ -1114,7 +1196,7 @@ function planHtml(m){
       '<input data-k="value" type="number" min="0" step="any" inputmode="decimal" placeholder="target" aria-label="Target" value="'+esc(l.value!=null?l.value:'')+'">'+
       '<select data-k="qty" class="q" aria-label="Quantity type"><option value="lots"'+(l.qty!=='percent'?' selected':'')+'>lots</option><option value="percent"'+(l.qty==='percent'?' selected':'')+'>% of open</option></select>'+
       '<input data-k="amount" type="number" min="0" step="any" inputmode="decimal" placeholder="exit" aria-label="Quantity" value="'+esc(l.amount!=null?l.amount:'')+'"></div>';}
-  return '<details class="exitplan" data-open-key="'+esc(m.def.key)+'"><summary>Exit plan · profit-booking ladder</summary><form class="lform">'+
+  return '<details class="exitplan" data-open-key="'+esc(m.def.key)+'"><summary title="Profit-booking ladder">Exit plan · ladder</summary><form class="lform">'+
     '<div class="viewnote">Each level books profit when the option reaches entry + target. Leave a row blank to skip it. The remaining lots keep the trail rule'+(m.def.key.indexOf('INDEX_CONSENSUS')>=0||m.def.type==='N2'?' (Nifty Supertrend reversal)':'')+'.</div>'+rows+
     '<div class="foot"><label>Final target % <input data-final type="number" min="0" step="any" value="'+esc(plan.target_percent||'')+'" placeholder="off"></label>'+
     '<button class="btn primary" type="submit">Save exit plan</button></div><div class="lmsg" data-msg></div></form></details>';
@@ -1181,7 +1263,6 @@ function renderActions(c,m){
   var sig=[paused,!!m.pos,armed[id],m.mode,!!busy[id]].join('|');
   if(sig===c.actSig)return;c.actSig=sig;
   host.innerHTML=(m.pos?'<button class="btn danger'+(armed[id]?' armed':'')+'" data-a="exit" type="button">'+(armed[id]?'Confirm exit':'Exit position')+'</button>':'')+
-    (m.pos&&m.def.posUrl?'<button class="btn" data-a="editpos" type="button" title="Target, stop, trail, retrace and partial exit for this position">Manage exit</button>':'')+
     (paused?'<button class="btn primary" data-a="start" type="button">Start</button>':'<button class="btn" data-a="pause" type="button" title="Stop new entries; an open position keeps its exits">Pause</button>')+
     '<button class="btn" data-a="chart" type="button">Chart</button>'+
     '<a class="btn" href="/record?strategy='+encodeURIComponent(id)+'&amp;mode='+encodeURIComponent(m.mode)+'" title="Results across days: equity, drawdown, day by day, exits, premium bands">Record</a>'+
@@ -1974,7 +2055,7 @@ function render(status){
   Object.keys(cards).forEach(function(k){if(!keep[k]){cards[k].el.remove();delete cards[k]}});
   [[pos,$('positions')],[wait,$('waiting')]].forEach(function(pair){pair[0].forEach(function(m,i){updateCard(m);
     placeAt(pair[1],cards[m.def.key].el,i)})});
-  $('posCount').textContent=pos.length;$('waitCount').textContent=wait.length;
+  $('posCount').textContent=pos.length;$('posSec').style.setProperty('--npos',String(Math.max(1,pos.length)));$('waitCount').textContent=wait.length;
   noneLine($('positions'),pos.length?'':'No open '+view+' positions.');
   noneLine($('waiting'),wait.length?'':(idleModels.length?'Nothing is waiting for a signal — every '+view+' strategy is paused.':'No '+view+' strategies are running. <a href="/strategy">Deploy a strategy</a>.'));
   renderIdle();

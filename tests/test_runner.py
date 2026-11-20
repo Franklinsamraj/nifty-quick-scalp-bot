@@ -931,3 +931,57 @@ def test_day_high_and_low_of_total_pnl_are_tracked_with_times(tmp_path, monkeypa
     values = {'live': {'realized_pnl': 0.0, 'open_count': 0, 'total_pnl': 100.0}}
     again._track_floating_peaks(day, values)
     assert (values['live']['total_pnl_high'], values['live']['total_pnl_low']) == (1500.0, -400.0)
+
+
+def test_previous_session_pnl_is_not_today_before_the_first_fill(tmp_path, monkeypatch):
+    # 20 Nov: before the first fill Dhan still listed 19 Nov's closed positions
+    # (+9,085.75), which became the day's after-charges peak and the halt's input.
+    clock = [1000.0]
+    monkeypatch.setattr('quick_scalp_live.runner.time_module.monotonic', lambda: clock[0])
+    bot = object.__new__(TradingBot)
+    bot.store = StateStore(tmp_path / "stale.sqlite3")
+    bot._account_snapshot_at = 0.0
+    bot._account_snapshot = {}
+    bot._estimated_charges = None
+    bot._charges_trading_date = datetime.now(IST).date().isoformat()
+    bot._charges_captured_at = None
+    bot._charges_source = "NOT_CHECKED"
+    bot._charges_checked_at = 0.0
+    today = datetime.now(IST).date().isoformat()
+    orders = []
+    bot.rest = SimpleNamespace(
+        fund_limits=lambda: {"availableBalance": 50000, "utilizedAmount": 0},
+        positions=lambda: [{"netQty": 0, "realizedProfit": 9085.75}],
+        trade_history=lambda *args: [],
+        orders=lambda: list(orders),
+        trade_book=lambda: [])
+    before = bot._dhan_account_snapshot()
+    assert before["overall_pnl"] == 0.0 and before["approx_pnl_after_charges"] == 0.0
+    # the first fill of the day: Dhan's own figure is used from then on
+    orders.append({"orderStatus": "TRADED", "exchangeTime": today + " 09:16:47"})
+    clock[0] += 16
+    after = bot._dhan_account_snapshot(force_refresh=True)
+    assert after["overall_pnl"] == pytest.approx(9085.75)
+    # an unreadable order book keeps Dhan's figure, as before
+    fresh = object.__new__(TradingBot)
+    fresh.__dict__.update({k: v for k, v in bot.__dict__.items() if not k.startswith('_traded_today')})
+    fresh._account_snapshot_at = 0.0
+    fresh.rest = SimpleNamespace(**{**bot.rest.__dict__, 'orders': lambda: (_ for _ in ()).throw(RuntimeError('down'))})
+    assert fresh._dhan_account_snapshot(force_refresh=True)["overall_pnl"] == pytest.approx(9085.75)
+
+
+def test_stale_saved_after_charges_peak_is_reseeded_from_the_day_high(tmp_path, monkeypatch):
+    store = StateStore(tmp_path / 'peaks.sqlite3')
+    day = date(2026, 11, 20)
+    store.save_runtime_settings('global', {
+        'day': day.isoformat(), 'peaks': {'live': 5806.5}, 'booked': {'live': 1483.25},
+        'total': {'live': {'high': 3749.5, 'high_at': '2026-11-20T10:01:14+05:30', 'low': -4483.5, 'low_at': None}},
+        'after_charges': 9085.75}, strategy_id='GLOBAL_FLOATING_PEAK')
+    bot = object.__new__(TradingBot)
+    bot.store = store
+    account = {'approx_pnl_after_charges': -1935.0, 'estimated_charges': 521.23, 'error': None}
+    bot._track_after_charges_peak(day, account)
+    assert account['approx_pnl_after_charges_peak'] == pytest.approx(3749.5 - 521.23)
+    values = {'live': {'realized_pnl': -1136.0, 'open_count': 1, 'open_pnl': -296.0, 'total_pnl': -1432.0}}
+    bot._track_floating_peaks(day, values)
+    assert values['live']['open_pnl_peak'] == 5806.5 and values['live']['realized_pnl_peak'] == 1483.25
