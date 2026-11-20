@@ -1155,7 +1155,7 @@ class TradingBot:
             try:
                 token = future.result()
             except Exception as exc:
-                self._token_renewal_failed(str(exc))
+                self._token_renewal_failed(str(exc), now)
                 return
             self._persist_access_token(token)
             self._renewed_token_pending = token
@@ -1181,7 +1181,7 @@ class TradingBot:
                     + '. Saved and applied; the feeds reconnect by themselves. No action needed.')
             else:
                 self._token_renewal_failed('renewed token could not be applied yet: '
-                                           + str(result.get('error')))
+                                           + str(result.get('error')), now)
             return
         if not getattr(self, 'credentials_ready', False):
             return
@@ -1198,7 +1198,7 @@ class TradingBot:
             self.settings.access_token, self.settings.api_base_url,
             float(getattr(self.settings, 'request_timeout', 10) or 10))
 
-    def _token_renewal_failed(self, error: str) -> None:
+    def _token_renewal_failed(self, error: str, now: datetime | None = None) -> None:
         self._token_renewal_state['last_error'] = error
         self._token_renewal_state.pop('requested_by', None)
         expiry = self._token_expiry_iso()
@@ -1211,7 +1211,7 @@ class TradingBot:
         left = None
         if expiry:
             try:
-                left = datetime.fromisoformat(expiry) - datetime.now(IST)
+                left = datetime.fromisoformat(expiry) - (now or datetime.now(IST))
             except ValueError:
                 left = None
         if last is None or mono - last >= 3600 or (left is not None and left <= timedelta(hours=1)):
