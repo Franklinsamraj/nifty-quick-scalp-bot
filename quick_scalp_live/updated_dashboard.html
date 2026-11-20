@@ -95,8 +95,14 @@ main{padding-bottom:32px}
 .chip.sensex{color:var(--sensex);border-color:color-mix(in srgb,var(--sensex) 45%,var(--border));background:color-mix(in srgb,var(--sensex) 10%,var(--panel))}
 .chip.kind{color:var(--text)}.chip.on{color:var(--up);border-color:color-mix(in srgb,var(--up) 45%,var(--border))}
 .chip.warn{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 45%,var(--border))}
-.tagrow{display:flex;flex-wrap:wrap;gap:4px;margin-top:3px}
-.tagrow .chip{font-weight:600;text-transform:none;letter-spacing:.2px;color:var(--text)}
+.tagrow{display:flex;flex-wrap:wrap;gap:3px;flex:1 1 auto;min-width:0}
+.ch .chips:has(.tagrow){flex-wrap:nowrap;align-items:flex-start}.ch .chips:has(.tagrow)>:not(.tagrow){flex:none}.ch .chips:has(.tagrow)>.grow{display:none}
+.tagrow:empty{display:none}
+.ch .tagrow .chip{font-size:10px;font-weight:600;text-transform:none;letter-spacing:.1px;color:var(--muted);padding:1px 6px;border-radius:6px;gap:3px;cursor:default}
+.ch .tagrow .chip:hover{border-color:var(--border)}
+/* in a trade the day's figures sit on the headline's line, smaller */
+.card.inpos .pnl{flex-direction:row;flex-wrap:wrap;align-items:baseline;gap:2px 14px}
+.card.inpos .pnl .meta{flex:1 1 auto;min-width:0}
 .boxes{display:grid;grid-template-columns:1fr 1fr;gap:6px;width:100%}.boxes.one{grid-template-columns:1fr}
 .box{background:var(--soft);border:1px solid var(--border);border-radius:9px;padding:5px 9px;min-width:0}
 .box .bk{display:block;color:var(--muted);font-size:9.5px;font-weight:700;letter-spacing:.7px;text-transform:uppercase}
@@ -661,8 +667,8 @@ function renderSummary(models,status){
 /* ---------- cards (open positions and strategies awaiting a signal) ---------- */
 function cardHtml(){
   return '<div class="bar"></div>'+
-  '<div class="ch"><div class="chips"><span class="chip" data-f="idx"></span><span class="chip kind" data-f="kind"></span><span class="pill" data-f="mode"></span><span class="grow"></span><span class="pill" data-f="state"><i></i><span></span></span></div>'+
-  '<h3 data-f="title"></h3><div class="sub" data-f="sub"></div><div class="tagrow" data-f="tagrow"></div></div>'+
+  '<div class="ch"><div class="chips"><span class="chip" data-f="idx"></span><span class="chip kind" data-f="kind"></span><span class="pill" data-f="mode"></span><span class="tagrow" data-f="tagrow"></span><span class="grow"></span><span class="pill" data-f="state"><i></i><span></span></span></div>'+
+  '<h3 data-f="title"></h3><div class="sub" data-f="sub"></div></div>'+
   '<div class="pnl"><div class="main" data-f="net"></div><div class="meta" data-f="meta"></div></div>'+
   '<div class="posbox" data-f="pos"></div>'+
   '<div class="mon" data-f="mon"></div>'+
