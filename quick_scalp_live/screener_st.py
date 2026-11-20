@@ -381,6 +381,7 @@ class StockSt:
         self.step_size = min(steps) if steps else None
         self.atm: dict | None = None
         self.position: Position | None = None
+        self._last_skip: tuple[str, int] | None = None
 
     @staticmethod
     def exit_tf(r15: Reading | None, side: str) -> int:
@@ -585,8 +586,10 @@ class StockSt:
                     gate = f"no {direction} price"
                 elif not room:
                     gate = f"signal skipped: {open_elsewhere} positions open (max {self.cfg.max_open})"
-                    events.append({"type": "skipped", "symbol": self.symbol, "side": direction, "at": hhmm(at),
-                                   "strike": rung["strike"], "entry": px, "open": open_elsewhere})
+                    if self._last_skip != (direction, at - 1):    # a signal that persists counts once
+                        events.append({"type": "skipped", "symbol": self.symbol, "side": direction, "at": hhmm(at),
+                                       "strike": rung["strike"], "entry": px, "open": open_elsewhere})
+                    self._last_skip = (direction, at)
                 else:
                     signal = True
                     self.position = self._open(direction, rung, at, px)

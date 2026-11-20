@@ -81,6 +81,8 @@ def test_open_position_cap_skips_later_signals():
     trades, skipped = one_day({"max_open": 1}, RISE, symbols=("A", "B"))
     assert len({t["symbol"] for t in trades}) == 1
     assert skipped and skipped[0]["at"] == "09:30" and skipped[0]["open"] == 1
+    assert len({(x["symbol"], x["at"]) for x in skipped}) == len(skipped)
+    assert not any(b["at"] == "09:31" for b in skipped)            # the same signal next minute is not counted again
     trades, skipped = one_day({"max_open": 2}, RISE, symbols=("A", "B"))
     assert {t["symbol"] for t in trades} == {"A", "B"} and not skipped
     assert T.summary(trades, skipped)["skipped"] == 0
