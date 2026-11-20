@@ -399,7 +399,8 @@ for _k in range(6):
               "entry_at": (_ts - timedelta(minutes=20)).replace(second=0, microsecond=0).isoformat(), "entry": 18.0,
               "signal": "15m·5m·3m green, CE 1m green, PE 1m red"}
         _ev.append(dict(_e, type="exit", exit_at=_ts.replace(second=0, microsecond=0).isoformat(), exit=21.5,
-                        reason="RELIANCE 3m close 1012.40 below Supertrend 1013.10 (21,1)", pts=3.5, charges=48.2, pnl=1701.8))
+                        reason="RELIANCE 3m close 1012.40 below Supertrend 1013.10 (21,1)", pts=3.5, charges=48.2, pnl=1701.8,
+                        high=24.6, high_at=(_ts - timedelta(minutes=8)).replace(second=0, microsecond=0).isoformat(), lots=1))
     _ss.save_st(NOW.date(), _ts.replace(second=3, microsecond=0).isoformat(), _st_rows(_k, _ts), _ev)
 _prev = NOW - timedelta(days=1 if NOW.weekday() else 3)
 _ss.replace_st_day(_prev.date(), [((_prev.replace(hour=9, minute=16 + _i, second=3, microsecond=0)).isoformat(),

@@ -37,13 +37,63 @@ All Supertrends are (21,1) on completed candles, aligned to 09:15.
 4. **Skips.** Stocks with a corporate event today are skipped (live only; the history
    rebuild does not have the event calendar).
 5. **Sizing and fills.**
-   - One lot per trade.
+   - One lot per trade by default (the exit settings below can change it).
    - **Live:** fills at the option's last traded price at +3 s after the minute.
    - **History rebuild:** fills at the open of the next 1m bar.
    - Neither fill includes the bid/ask spread. Charges are an NSE option round trip
      (`record.estimate_costs`).
+   - **Capital** is the entry premium × lot size × lots, all an option buyer pays.
+6. **At most 2 positions open at once** (`max_open`, 1–10, set from the simulator). Each
+   minute, stocks already in a trade are checked first (their exits free a slot), then
+   picked stocks in order of their pick time. A signal that finds every slot taken is
+   reported as *skipped* ("signal skipped: 2 positions open"), counted in the status and in
+   the simulator.
+7. **The high after entry** (and the low) of the option is logged on every paper trade,
+   with its time and the points and rupees it would have made: the "High after entry"
+   column.
 
-Not included from N2: SL, target, retrace, partials and the index 1m entry check.
+Not included from N2: the index 1m entry check and retrace.
+
+## Exit settings (`ExitConfig`)
+
+Defaults are the plain rules above: 1 lot, no target, no stop, the 15m-adaptive trail,
+re-entry only on a new signal, at most 2 open.
+
+- **Target / stop-loss / breakeven** in option points, rupees per lot (÷ lot size) or % of
+  the capital deployed (entry premium × %). They are checked on each completed 1-minute
+  option bar. When both are touched in one bar, the stop is assumed first. A gap through a
+  level fills at the bar's open. Breakeven moves the stop to the entry price from the bar
+  after the gain is reached.
+- **Book at the target:** all lots, or a share of them (½, ⅓, ¼, rounded up to at least
+  1). The rest stays on the trail, or runs to 15:20 with the trail off.
+- **After a target:** wait for a new signal (default), or **re-enter at once at the current
+  ATM strike** while the stock still passes every pick gate in the same direction at the
+  latest scan. This applies after a trade in which a target was booked.
+- **Trail:** the 15m-adaptive Supertrend exit can be turned off.
+
+The live paper strategy reads these settings from `runtime/screener_st_config.json` every
+minute. New entries use them; a position already open keeps the levels it was opened with.
+
+## Exit simulator (`/screener`, `screener_sim.py`)
+
+The simulator re-runs a saved day of the picked stocks through the same engine with any
+exit settings. The page compares the result with the plain rules: trades, wins, net
+after charges, charges, the total at the highs after entry, skipped signals and the peak
+capital. Two more tools:
+
+- **Compare targets × stops** runs a 6 × 6 grid in the chosen units. Clicking a cell loads
+  those settings.
+- **Use for the paper strategy** saves the settings for the live paper strategy.
+
+Inputs are stored in `st_bars` and `st_meta`, kept 20 days. They are saved live from the
+pick onwards: 1-minute bars with warm-up history for each picked stock and its whole
+strike ladder, plus the ladder itself. A rebuild saves them too. The dashboard runs
+`python -m quick_scalp_live.screener_sim` as a separate process at nice 15, one run at a
+time (timeout 90 s), so a simulation never holds the trading process's interpreter.
+
+Re-entries and skipped signals follow from the settings, because the whole engine re-runs;
+this is not a replay of fixed entries. Fills use the next 1-minute bar's open, so the
+bid/ask spread is not included.
 
 ## Data
 

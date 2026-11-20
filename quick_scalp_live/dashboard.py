@@ -36,6 +36,8 @@ class DashboardServer:
         self.control = control
         self.conditions_provider = conditions_provider
         self.store = store
+        import threading
+        self._screener_sim_lock = threading.Lock()      # one screener exit simulation at a time
         from .simulation import SimulationService
         self.simulation = SimulationService(simulation_settings_provider)
         self.app = FastAPI(
@@ -287,6 +289,82 @@ class DashboardServer:
                 return JSONResponse({"ok": False, "error": str(exc)}, status_code=422)
             except Exception as exc:  # a half-written or locked file must not break the page
                 return JSONResponse({"ok": False, "error": f"Screener data unavailable: {exc}"}, status_code=503)
+
+        @self.app.post('/api/screener/simulate', dependencies=[auth])
+        def screener_simulate(request: Request, body: dict[str, Any] = Body(...)) -> JSONResponse:
+            """Screener exit simulator: re-run a saved day's picks with exit settings (paper, read-only).
+
+            Runs ``quick_scalp_live.screener_sim`` as a separate low-priority process, one at a
+            time, so a simulation never holds this (trading) process's interpreter.
+            """
+            self._require_control_header(request)
+            import json
+            import os
+            import subprocess
+            import sys
+            from datetime import date as _date
+            from pathlib import Path
+            from .screener_st import ExitConfig
+            from .screener_sim import MAX_CONFIGS
+            if self.store is None:
+                return JSONResponse({"ok": False, "error": "Store unavailable"}, status_code=503)
+            try:
+                day = _date.fromisoformat(str(body.get("day") or ""))
+                configs = body.get("configs") or [{}]
+                if not isinstance(configs, list) or not 1 <= len(configs) <= MAX_CONFIGS:
+                    raise ValueError(f"send 1 to {MAX_CONFIGS} settings")
+                configs = [ExitConfig.from_dict(c).to_dict() for c in configs]
+            except (ValueError, TypeError) as exc:
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=422)
+            if not self._screener_sim_lock.acquire(blocking=False):
+                return JSONResponse({"ok": False, "error": "A simulation is already running; try again in a moment"},
+                                    status_code=429)
+            try:
+                request_json = json.dumps({"db": str(Path(self.store.path).parent / 'screener.sqlite3'),
+                                           "day": day.isoformat(), "configs": configs})
+                done = subprocess.run([sys.executable, "-m", "quick_scalp_live.screener_sim"], input=request_json,
+                                      capture_output=True, text=True, timeout=90,
+                                      preexec_fn=(lambda: os.nice(15)) if hasattr(os, "nice") else None)
+                if done.returncode != 0:
+                    return JSONResponse({"ok": False, "error": "Simulation failed: " + (done.stderr or "")[-300:]},
+                                        status_code=500)
+                out = json.loads(done.stdout or "{}")
+                return JSONResponse(out, status_code=200 if out.get("ok") else 422)
+            except subprocess.TimeoutExpired:
+                return JSONResponse({"ok": False, "error": "Simulation took too long"}, status_code=504)
+            finally:
+                self._screener_sim_lock.release()
+
+        @self.app.get('/api/screener/st-config', dependencies=[auth])
+        def screener_st_config() -> JSONResponse:
+            """The screener paper strategy's exit settings (the simulator can apply new ones)."""
+            from pathlib import Path
+            from .screener import ST_CONFIG_FILE, load_st_config
+            if self.store is None:
+                return JSONResponse({"ok": False, "error": "Store unavailable"}, status_code=503)
+            return JSONResponse({"ok": True, "config": load_st_config(
+                Path(self.store.path).parent / ST_CONFIG_FILE).to_dict()})
+
+        @self.app.put('/api/screener/st-config', dependencies=[auth])
+        def screener_st_config_save(request: Request, body: dict[str, Any] = Body(...)) -> JSONResponse:
+            """Apply exit settings to the screener paper strategy (new entries from its next minute; paper only)."""
+            self._require_control_header(request)
+            import json
+            from pathlib import Path
+            from .screener import ST_CONFIG_FILE
+            from .screener_st import ExitConfig
+            if self.store is None:
+                return JSONResponse({"ok": False, "error": "Store unavailable"}, status_code=503)
+            try:
+                cfg = ExitConfig.from_dict(body.get("config"))
+            except (ValueError, TypeError) as exc:
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=422)
+            path = Path(self.store.path).parent / ST_CONFIG_FILE
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(cfg.to_dict()), encoding="utf-8")
+            tmp.replace(path)
+            return JSONResponse({"ok": True, "config": cfg.to_dict(),
+                                 "message": "Saved: the screener paper strategy uses these settings for new entries"})
 
         @self.app.get('/setups', response_class=HTMLResponse, dependencies=[auth])
         def setups_page():

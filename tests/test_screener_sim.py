@@ -1,0 +1,125 @@
+"""Screener exit settings (target / stop / breakeven / partial / re-entry / open cap) and the simulator."""
+import pytest
+from fastapi.testclient import TestClient
+
+from quick_scalp_live import screener as S
+from quick_scalp_live import screener_st as T
+from quick_scalp_live.dashboard import DashboardServer
+from quick_scalp_live.screener_sim import run
+from quick_scalp_live.store import StateStore
+from test_screener_st import DAY, at, m, make_screener, pick, trending_book
+
+LADDER = [{"strike": float(k), "CE": {"security_id": f"C{k}", "lot": 500, "display": f"X {k} CE"},
+           "PE": {"security_id": f"P{k}", "lot": 500, "display": f"X {k} PE"}} for k in range(990, 1070, 10)]
+SIDS = [r[s]["security_id"] for r in LADDER for s in ("CE", "PE")]
+
+
+def book_with_path(path):
+    """Two sessions of a rising stock (every timeframe green all day); the 1020 CE follows ``path``
+    from 09:30: a list of (high, low) per minute, each bar opening at the previous bar's close."""
+    book = trending_book(SIDS)
+    start, rows, prev = m(DAY, 9, 30), [], 50.0
+    for i, (hi, lo) in enumerate(path):
+        close = (hi + lo) / 2
+        rows.append((start + i, prev, hi, lo, close))
+        prev = close
+    flat = [(start + len(path) + i, prev, prev + 0.05, prev - 0.05, prev) for i in range(360)]
+    book.of("FNO:C1020").merge(rows + flat)
+    book.of("FNO:C1020").merge([(start, 50.0, path[0][0], path[0][1], (path[0][0] + path[0][1]) / 2)])
+    return book
+
+
+def one_day(cfg, path, picked=lambda s, a: {"CE"}, symbols=("X",)):
+    book = book_with_path(path)
+    trackers = [T.StockSt(sym, "EQ:1", LADDER, 500, T.ExitConfig.from_dict(cfg)) for sym in symbols]
+    picks = {sym: {"CE": m(DAY, 9, 20)} for sym in symbols}
+    _, trades, skipped = T.replay_day(DAY, trackers, book, picks=picks, picked_now=picked, keep_frames=False)
+    return sorted(trades, key=lambda t: t["entry_at"]), skipped
+
+
+RISE = [(51, 49.5), (52, 50.5), (53, 51.5), (54, 52.5), (55.5, 53.5), (56, 54)]
+
+
+def test_target_as_percent_of_capital_books_every_lot():
+    trades, _ = one_day({"target_kind": "pct", "target": 10}, RISE)
+    t = trades[0]
+    assert t["entry"] == 50.0 and t["target_px"] == 55.0 and t["capital"] == 50.0 * 500
+    assert t["fills"] == [{"at": "09:35", "px": 55.0, "lots": 1, "reason": "target 55.00"}]
+    assert t["exit"] == 55.0 and t["reason"] == "target 55.00" and t["exit_at"].startswith("2026-11-20T09:35")
+    assert t["high"] == 55.5 and t["max_pts"] == 5.5             # the high after entry is logged
+
+
+def test_partial_booking_then_the_rest_trails_to_the_close():
+    trades, _ = one_day({"lots": 2, "target_kind": "pts", "target": 5, "partial_pct": 50}, RISE)
+    t = trades[0]
+    assert [f["lots"] for f in t["fills"]] == [1, 1] and t["fills"][0]["px"] == 55.0
+    assert t["fills"][1]["reason"] == "15:20 square-off" and t["lots"] == 2 and t["capital"] == 50.0 * 500 * 2
+    assert t["exit"] == round((55.0 + t["fills"][1]["px"]) / 2, 2)
+
+
+def test_stop_in_rupees_per_lot_and_breakeven():
+    dip = [(50.5, 49.0), (49.5, 47.5), (48.5, 47.0)]
+    trades, _ = one_day({"stop_kind": "rs", "stop": 1000}, dip)            # 1,000 / 500 units = 2 pts
+    assert trades[0]["stop_px"] == 48.0 and trades[0]["fills"][0]["px"] == 48.0
+    assert trades[0]["reason"] == "stop 48.00" and trades[0]["pnl"] < -1000
+    up_then_down = [(51, 49.5), (53.2, 50.5), (52, 50.2), (50.5, 48.8)]
+    trades, _ = one_day({"be_kind": "pts", "be": 3}, up_then_down)
+    assert trades[0]["reason"] == "breakeven stop" and trades[0]["fills"][0]["px"] == 50.0
+
+
+def test_re_entry_after_a_target_while_still_a_pick():
+    trades, _ = one_day({"target_kind": "pct", "target": 10, "reenter": "picked"}, RISE)
+    assert len(trades) >= 2
+    assert "re-entry after the target: still a CE pick" in trades[1]["signal"]
+    assert trades[1]["entry_at"] == trades[0]["exit_at"]                  # straight away, at the current ATM
+    # no longer in the pick list: no immediate re-entry
+    trades, _ = one_day({"target_kind": "pct", "target": 10, "reenter": "picked"}, RISE, picked=lambda s, a: set())
+    assert not any("re-entry after the target" in (t.get("signal") or "") for t in trades)
+
+
+def test_open_position_cap_skips_later_signals():
+    trades, skipped = one_day({"max_open": 1}, RISE, symbols=("A", "B"))
+    assert len({t["symbol"] for t in trades}) == 1
+    assert skipped and skipped[0]["at"] == "09:30" and skipped[0]["open"] == 1
+    trades, skipped = one_day({"max_open": 2}, RISE, symbols=("A", "B"))
+    assert {t["symbol"] for t in trades} == {"A", "B"} and not skipped
+    assert T.summary(trades, skipped)["skipped"] == 0
+
+
+def test_exit_settings_are_validated():
+    for bad in ({"lots": 0}, {"target_kind": "pct", "target": 0}, {"stop_kind": "pct", "stop": 100},
+                {"reenter": "always"}, {"partial_pct": 0}, {"max_open": 0}, {"tp": 5}, {"target_kind": "x", "target": 1}):
+        with pytest.raises(ValueError):
+            T.ExitConfig.from_dict(bad)
+    assert T.ExitConfig.from_dict({}).to_dict()["max_open"] == 2
+    assert T.ExitConfig.from_dict({"target_kind": "rs", "target": 1000}).points("target", 40.0, 500) == 2.0
+
+
+def test_simulator_reruns_a_rebuilt_day_and_the_api(tmp_path):
+    scr, clock, mono, feed = make_screener(tmp_path, at(DAY, 16, 0))
+    scr.store.save_universe(DAY, [{"symbol": "AAA", "rank": 1}, {"symbol": "BBB", "rank": 2}])
+    pick(scr.store, "AAA", "CE", at(DAY, 10, 5, 35))
+    rebuilt = scr.rebuild(DAY)
+    metas, bars = scr.store.sim_data(DAY)
+    assert set(metas) == {"AAA"} and "EQ:1" in bars and "EQ:2" not in bars       # picked stocks only
+    db = tmp_path / "screener.sqlite3"
+    out = run(db, DAY, [{}, {"target_kind": "pct", "target": 1}])
+    plain, tight = out["results"]
+    assert plain["summary"]["trades"] == rebuilt["trades"] == 1
+    assert tight["trades"][0]["reason"] == f"target {tight['trades'][0]['target_px']:.2f}"
+    server = DashboardServer("127.0.0.1", 0, "op", "pw", lambda: {}, lambda a, p: {"ok": True},
+                             store=StateStore(tmp_path / "quick_scalp_live.sqlite3"))
+    client = TestClient(server.app)
+    hdr = {"X-Requested-With": "quick-scalp-dashboard"}
+    body = {"day": "2026-11-20", "configs": [{}, {"stop_kind": "pts", "stop": 0.5}]}
+    assert client.post("/api/screener/simulate", json=body, auth=("op", "pw")).status_code == 403
+    res = client.post("/api/screener/simulate", json=body, auth=("op", "pw"), headers=hdr)
+    assert res.status_code == 200 and len(res.json()["results"]) == 2, res.text
+    bad = client.post("/api/screener/simulate", json={"day": "2026-11-20", "configs": [{"lots": 0}]},
+                      auth=("op", "pw"), headers=hdr)
+    assert bad.status_code == 422
+    saved = client.put("/api/screener/st-config", json={"config": {"target_kind": "pct", "target": 10, "max_open": 3}},
+                       auth=("op", "pw"), headers=hdr)
+    assert saved.status_code == 200
+    assert S.load_st_config(tmp_path / S.ST_CONFIG_FILE).max_open == 3
+    assert client.get("/api/screener/st-config", auth=("op", "pw")).json()["config"]["target"] == 10.0

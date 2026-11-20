@@ -67,6 +67,7 @@ class Book:
 
     def __init__(self):
         self.r = {}
+        self.bars = {}
 
     def set(self, key, tf, trend, at_m, close=1000.0, value=995.0, start=None):
         start = start if start is not None else at_m - tf
@@ -210,7 +211,7 @@ def test_replay_day_enters_after_the_first_15m_bar_and_squares_off():
     tracker = T.StockSt("X", "EQ:1", ladder, 500)
     used = T.atm_strikes_used(tracker, book, DAY)
     assert [r["strike"] for r in used] == [1020.0, 1030.0, 1040.0]
-    frames, trades = T.replay_day(DAY, [tracker], book)
+    frames, trades, _ = T.replay_day(DAY, [tracker], book)
     assert len(frames) == 375 and T.hhmm(frames[0][0]) == "09:16"
     first = next(states[0] for at_m, states in frames if states[0]["signal"])
     assert first["at"] == "09:30" and first["dir"] == "CE" and first["atm"] == 1020.0

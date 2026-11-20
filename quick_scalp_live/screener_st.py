@@ -30,7 +30,8 @@ from __future__ import annotations
 
 from array import array
 from bisect import bisect_right
-from dataclasses import dataclass
+import math
+from dataclasses import dataclass, field, fields
 from datetime import date, datetime, time, timedelta
 from typing import Any, Callable, Iterable
 from zoneinfo import ZoneInfo
@@ -75,11 +76,12 @@ def hhmm(minute: int | None) -> str | None:
 # ---------------------------------------------------------------- bars and Supertrend
 class Bars:
     """One instrument's 1-minute bars, sorted by minute, in compact arrays."""
-    __slots__ = ("t", "o", "h", "l", "c", "version")
+    __slots__ = ("t", "o", "h", "l", "c", "version", "merged")
 
     def __init__(self) -> None:
         self.t, self.o, self.h, self.l, self.c = array("q"), array("d"), array("d"), array("d"), array("d")
         self.version = 0
+        self.merged = False           # set by merge(): older bars may have arrived
 
     def __len__(self) -> int:
         return len(self.t)
@@ -101,6 +103,7 @@ class Bars:
             o, h, l, c = merged[m]
             self.t.append(m); self.o.append(o); self.h.append(h); self.l.append(l); self.c.append(c)
         self.version += 1
+        self.merged = True
 
     def trim_before(self, minute: int, keep: int) -> None:
         """Keep at most ``keep`` bars before ``minute`` (option warm-up), and every bar after it."""
@@ -114,6 +117,13 @@ class Bars:
     def last_index_before(self, minute: int) -> int:
         """Index of the last bar that started before ``minute`` (-1 if none)."""
         return bisect_right(self.t, minute - 1) - 1
+
+    def bar(self, minute: int) -> tuple[float, float, float, float] | None:
+        """(o, h, l, c) of the bar that started at ``minute``, if there is one."""
+        i = bisect_right(self.t, minute) - 1
+        if i >= 0 and self.t[i] == minute:
+            return self.o[i], self.h[i], self.l[i], self.c[i]
+        return None
 
 
 def aggregate(bars: Bars, tf: int) -> tuple[list[int], list[float], list[float], list[float]]:
@@ -226,6 +236,18 @@ class TrendBook:
         return bars.c[i - 1] if i > 0 else None
 
 
+def bar_rows(bars: Bars | None, after: int, until: int) -> list[tuple[int, float, float, float, float]]:
+    """(minute, o, h, l, c) for the bars starting after minute ``after`` and before ``until``."""
+    if not bars:
+        return []
+    i = bisect_right(bars.t, after)
+    out = []
+    while i < len(bars.t) and bars.t[i] < until:
+        out.append((bars.t[i], bars.o[i], bars.h[i], bars.l[i], bars.c[i]))
+        i += 1
+    return out
+
+
 def history_rows(raw: Any) -> list[tuple[int, float, float, float, float]]:
     """Dhan /charts/intraday OHLC arrays to (minute, o, h, l, c) rows."""
     data = raw.get("data", raw) if isinstance(raw, dict) else {}
@@ -236,6 +258,71 @@ def history_rows(raw: Any) -> list[tuple[int, float, float, float, float]]:
         return []
 
 
+# ---------------------------------------------------------------- exit settings
+LEVEL_KINDS = ("off", "pts", "rs", "pct")      # option points, rupees per lot, % of the capital deployed
+REENTRY_MODES = ("signal", "picked")
+
+
+@dataclass
+class ExitConfig:
+    """Exit settings of the paper strategy and the simulator. The defaults are the plain rules:
+    one lot, no target or stop, the 15m-adaptive trail, re-entry only on a new signal."""
+    lots: int = 1
+    target_kind: str = "off"
+    target: float = 0.0
+    stop_kind: str = "off"
+    stop: float = 0.0
+    be_kind: str = "off"          # breakeven: once up this much, the stop moves to the entry price
+    be: float = 0.0
+    partial_pct: int = 100        # % of the open lots booked at the target; the rest keeps trailing
+    trail: bool = True            # the 15m-adaptive Supertrend exit
+    reenter: str = "signal"       # "picked": after a target, re-enter at once at the ATM while still a pick
+    max_open: int = 2             # paper positions open at once across all stocks; later signals are skipped
+
+    @classmethod
+    def from_dict(cls, raw: dict | None) -> "ExitConfig":
+        raw = dict(raw or {})
+        unknown = set(raw) - {f.name for f in fields(cls)}
+        if unknown:
+            raise ValueError("unknown exit settings: " + ", ".join(sorted(unknown)))
+        cfg = cls(**raw)
+        cfg.lots, cfg.partial_pct = int(cfg.lots), int(cfg.partial_pct)
+        cfg.trail = bool(cfg.trail)
+        cfg.max_open = int(cfg.max_open)
+        if not 1 <= cfg.max_open <= 10:
+            raise ValueError("open positions at once must be 1 to 10")
+        if not 1 <= cfg.lots <= 50:
+            raise ValueError("lots must be 1 to 50")
+        if not 1 <= cfg.partial_pct <= 100:
+            raise ValueError("partial booking must be 1 to 100% of the lots")
+        if cfg.reenter not in REENTRY_MODES:
+            raise ValueError("re-entry must be signal or picked")
+        for name in ("target", "stop", "be"):
+            kind, value = getattr(cfg, name + "_kind"), float(getattr(cfg, name) or 0)
+            if kind not in LEVEL_KINDS:
+                raise ValueError(f"{name}: unit must be one of {', '.join(LEVEL_KINDS)}")
+            if kind != "off" and value <= 0:
+                raise ValueError(f"{name}: enter a positive value or turn it off")
+            if kind == "pct" and value >= 100 and name == "stop":
+                raise ValueError("a stop of 100% or more of the capital is no stop")
+            setattr(cfg, name, value)
+        return cfg
+
+    def to_dict(self) -> dict:
+        return {f.name: getattr(self, f.name) for f in fields(self)}
+
+    def points(self, name: str, entry: float, lot: int) -> float | None:
+        """A level in option points from the entry: points, rupees per lot, or % of the capital."""
+        kind, value = getattr(self, name + "_kind"), getattr(self, name)
+        if kind == "pts":
+            return value
+        if kind == "rs":
+            return value / lot if lot else None
+        if kind == "pct":
+            return entry * value / 100
+        return None
+
+
 # ---------------------------------------------------------------- the per-stock tracker
 @dataclass
 class Position:
@@ -243,29 +330,52 @@ class Position:
     strike: float
     security_id: str
     display: str
-    lot: int
+    lot: int                      # lot size (units per lot)
     entry_at: int
     entry: float
     mark: float | None = None
     exit_tf: int = EXIT_WITH_15M
+    lots: int = 1
+    open_lots: int = 1
+    target_px: float | None = None
+    stop_px: float | None = None
+    be_px: float | None = None
+    be_on: bool = False
+    target_done: bool = False
+    fills: list = field(default_factory=list)      # [{at, px, lots, reason}]
+    high: float | None = None     # the option's high after entry, and when
+    high_at: int | None = None
+    low: float | None = None
+
+    def seen(self, at: int, high: float, low: float) -> None:
+        if self.high is None or high > self.high:
+            self.high, self.high_at = high, at
+        if self.low is None or low < self.low:
+            self.low = low
 
 
 def _trend_word(trend: str | None) -> str:
     return {"UP": "green", "DOWN": "red"}.get(trend or "", "warming up")
 
 
-def trade_result(position: Position, exit_price: float) -> dict[str, float]:
-    pts = round(exit_price - position.entry, 2)
-    charges = round(estimate_costs({"entry": position.entry, "exit": exit_price, "quantity": position.lot,
-                                    "index": "NIFTY"}), 2)
-    return {"pts": pts, "charges": charges, "pnl": round(pts * position.lot - charges, 2)}
+def trade_result(position: Position, exit_price: float | None = None) -> dict[str, float]:
+    """P&L of a closed trade over all its fills (partials included); charges on the round trip."""
+    fills = position.fills or [{"px": exit_price, "lots": position.lots}]
+    lots = sum(f["lots"] for f in fills)
+    avg = sum(f["px"] * f["lots"] for f in fills) / lots
+    qty = lots * position.lot
+    charges = round(estimate_costs({"entry": position.entry, "exit": avg, "quantity": qty, "index": "NIFTY"}), 2)
+    gross = sum((f["px"] - position.entry) * f["lots"] for f in fills) * position.lot
+    return {"pts": round(avg - position.entry, 2), "exit": round(avg, 2), "charges": charges,
+            "pnl": round(gross - charges, 2)}
 
 
 class StockSt:
     """N2-style Supertrend entries and exits for one stock (paper)."""
 
-    def __init__(self, symbol: str, eq_key: str, ladder: list[dict], lot: int) -> None:
+    def __init__(self, symbol: str, eq_key: str, ladder: list[dict], lot: int, cfg: ExitConfig | None = None) -> None:
         self.symbol, self.eq_key, self.lot = symbol, eq_key, lot
+        self.cfg = cfg or ExitConfig()
         self.ladder = sorted((r for r in ladder if r.get("CE") and r.get("PE")), key=lambda r: r["strike"])
         steps = [b["strike"] - a["strike"] for a, b in zip(self.ladder, self.ladder[1:]) if b["strike"] > a["strike"]]
         self.step_size = min(steps) if steps else None
@@ -294,50 +404,110 @@ class StockSt:
 
     def restore(self, trade: dict) -> None:
         """An open paper trade written before a restart."""
+        lots = int(trade.get("lots") or 1)
         self.position = Position(trade["side"], float(trade["strike"]), str(trade["security_id"]), trade.get("display") or "",
-                                 int(trade["lot"]), mkey(datetime.fromisoformat(trade["entry_at"])), float(trade["entry"]))
+                                 int(trade["lot"]), mkey(datetime.fromisoformat(trade["entry_at"])), float(trade["entry"]),
+                                 lots=lots, open_lots=int(trade.get("open_lots") or lots),
+                                 target_px=trade.get("target_px"), stop_px=trade.get("stop_px"), be_px=trade.get("be_px"),
+                                 be_on=bool(trade.get("be_on")), target_done=bool(trade.get("target_done")),
+                                 fills=list(trade.get("fills") or []), high=trade.get("high"), low=trade.get("low"),
+                                 high_at=mkey(datetime.fromisoformat(trade["high_at"])) if trade.get("high_at") else None)
+
+    def _open(self, side: str, rung: dict, at: int, px: float) -> Position:
+        row, cfg, lot = rung[side], self.cfg, int(rung[side].get("lot") or self.lot)
+        tgt, stp, be = (cfg.points(n, px, lot) for n in ("target", "stop", "be"))
+        return Position(side, float(rung["strike"]), str(row["security_id"]), row.get("display") or "", lot, at, px, px,
+                        lots=cfg.lots, open_lots=cfg.lots,
+                        target_px=round(px + tgt, 2) if tgt else None,
+                        stop_px=round(px - stp, 2) if stp and stp < px else None,
+                        be_px=round(px + be, 2) if be else None, high=px, high_at=at, low=px)
 
     def _trade(self, position: Position) -> dict:
         return {"symbol": self.symbol, "side": position.side, "strike": position.strike,
                 "security_id": position.security_id, "display": position.display, "lot": position.lot,
+                "lots": position.lots, "open_lots": position.open_lots,
                 "entry_at": mtime(position.entry_at).isoformat(), "entry": position.entry,
-                "capital": round(position.entry * position.lot, 2)}     # premium x lot: all a buyer pays
+                "target_px": position.target_px, "stop_px": position.stop_px, "be_px": position.be_px,
+                "be_on": position.be_on, "target_done": position.target_done, "fills": list(position.fills),
+                "high": position.high, "low": position.low,
+                "high_at": mtime(position.high_at).isoformat() if position.high_at is not None else None,
+                "max_pts": round(position.high - position.entry, 2) if position.high is not None else None,
+                "max_pnl": round((position.high - position.entry) * position.lot * position.lots, 2)
+                if position.high is not None else None,
+                # premium x lot size x lots: all an option buyer pays
+                "capital": round(position.entry * position.lot * position.lots, 2)}
+
+    def _fill(self, pos: Position, at: int, px: float, lots: int, reason: str) -> None:
+        pos.fills.append({"at": hhmm(at), "px": round(px, 2), "lots": lots, "reason": reason})
+        pos.open_lots -= lots
 
     def step(self, at: int, book: TrendBook, price: Callable[[str], float | None],
-             event: str | None = None, picks: dict[str, int] | None = None) -> tuple[dict, list[dict]]:
+             event: str | None = None, picks: dict[str, int] | None = None,
+             picked_now: set[str] | None = None, open_elsewhere: int = 0) -> tuple[dict, list[dict]]:
         """Run the checks for the minute that has just closed (bars before ``at``).
 
         ``picks`` maps a direction (CE / PE) to the minute the screener picked the stock that
         way; entries are allowed only in a picked direction from the next minute. ``None``
-        means no pick gate (tests of the Supertrend rules alone).
+        means no pick gate (tests of the Supertrend rules alone). ``picked_now`` is the set of
+        directions the stock passes the pick gates in at the latest scan (for re-entry after a target).
+        ``open_elsewhere`` counts the paper positions open in other stocks: no new entry once
+        that reaches ``cfg.max_open`` (the signal is reported as skipped).
         """
+        room = open_elsewhere < self.cfg.max_open
         allowed = None if picks is None else {side for side, minute in picks.items() if minute < at}
         open_m = day_open(at)
         now_t = mtime(at).time()
         reads = {tf: book.reading(self.eq_key, tf, at) for tf in (15, 5, 3, 1)}
         spot = reads[1].close if reads[1] else None
         events: list[dict] = []
-        # -- exits first
+        # -- exits first: stop, target (all or part of the lots), breakeven, then the trail
         pos = self.position
+        reenter_side = None
         if pos is not None:
+            cfg = self.cfg
             okey = f"FNO:{pos.security_id}"
-            tf = self.exit_tf(reads[15], pos.side)
-            pos.exit_tf = tf
-            r = reads[tf]
-            reason = None
-            if now_t >= SQUARE_OFF:
-                reason = "15:20 square-off"
-            elif r and r.end > pos.entry_at and r.trend == ("DOWN" if pos.side == "CE" else "UP"):
-                reason = (f"{self.symbol} {tf}m close {r.close:.2f} {'below' if pos.side == 'CE' else 'above'} "
-                          f"Supertrend {r.value:.2f} (21,1) · 15m {'with' if tf == EXIT_WITH_15M else 'against'} the trade")
             px = price(okey)
             if px is not None:
                 pos.mark = px
-            if reason and px is not None:
-                trade = dict(self._trade(pos), exit_at=mtime(at).isoformat(), exit=px, reason=reason,
-                             **trade_result(pos, px))
+            # the option's bar for the minute just closed, from the entry minute on
+            bar = book.bars[okey].bar(at - 1) if okey in book.bars and at - 1 >= pos.entry_at else None
+            if bar is not None:
+                pos.seen(at - 1, bar[1], bar[2])
+            elif px is not None:
+                pos.seen(at, px, px)
+            booked = False
+            if now_t >= SQUARE_OFF:
+                if px is not None:
+                    self._fill(pos, at, px, pos.open_lots, "15:20 square-off")
+            elif bar is not None:
+                o, h, l, _c = bar
+                if pos.stop_px is not None and l <= pos.stop_px:
+                    self._fill(pos, at, min(pos.stop_px, o), pos.open_lots,
+                               "breakeven stop" if pos.be_on and pos.stop_px >= pos.entry else f"stop {pos.stop_px:.2f}")
+                elif pos.target_px is not None and not pos.target_done and h >= pos.target_px:
+                    lots = min(pos.open_lots, max(1, math.ceil(pos.open_lots * cfg.partial_pct / 100)))
+                    self._fill(pos, at, max(pos.target_px, o), lots, f"target {pos.target_px:.2f}")
+                    pos.target_done = booked = True
+                if pos.open_lots and pos.be_px is not None and not pos.be_on and h >= pos.be_px:
+                    pos.be_on = True                         # from the next bar the stop sits at the entry
+                    pos.stop_px = max(pos.stop_px or 0.0, pos.entry)
+            if pos.open_lots and cfg.trail and now_t < SQUARE_OFF:
+                tf = self.exit_tf(reads[15], pos.side)
+                pos.exit_tf = tf
+                r = reads[tf]
+                if r and r.end > pos.entry_at and r.trend == ("DOWN" if pos.side == "CE" else "UP") and px is not None:
+                    self._fill(pos, at, px, pos.open_lots,
+                               f"{self.symbol} {tf}m close {r.close:.2f} {'below' if pos.side == 'CE' else 'above'} "
+                               f"Supertrend {r.value:.2f} (21,1) · 15m {'with' if tf == EXIT_WITH_15M else 'against'} the trade")
+            if pos.open_lots <= 0:
+                trade = dict(self._trade(pos), exit_at=mtime(at).isoformat(), reason=pos.fills[-1]["reason"],
+                             **trade_result(pos))
                 events.append(dict(trade, type="exit"))
+                if pos.target_done and cfg.reenter == "picked":
+                    reenter_side = pos.side
                 self.position = pos = None
+            elif booked:
+                events.append(dict(self._trade(pos), type="partial"))
         # -- entry checks
         tf_state: dict[str, Any] = {}
         stale: list[str] = []
@@ -369,6 +539,14 @@ class StockSt:
                               "fresh": bool(r and r.end >= at - OPTION_FRESH + 1), "ltp": price(okey)}
         gate = None
         signal = False
+        if (reenter_side and room and self.position is None and now_t < ENTRY_UNTIL and picked_now is not None
+                and reenter_side in picked_now and rung is not None and rung.get(reenter_side)):
+            px = price(self.option_key(rung[reenter_side]))
+            if px is not None and px > 0:
+                signal = True
+                self.position = self._open(reenter_side, rung, at, px)
+                events.append(dict(self._trade(self.position), type="entry",
+                                   signal=f"re-entry after the target: still a {reenter_side} pick, ATM {rung['strike']:g}"))
         if self.position is not None:
             gate = None
         elif now_t >= ENTRY_UNTIL:
@@ -405,10 +583,13 @@ class StockSt:
                 px = price(self.option_key(row))
                 if px is None or px <= 0:
                     gate = f"no {direction} price"
+                elif not room:
+                    gate = f"signal skipped: {open_elsewhere} positions open (max {self.cfg.max_open})"
+                    events.append({"type": "skipped", "symbol": self.symbol, "side": direction, "at": hhmm(at),
+                                   "strike": rung["strike"], "entry": px, "open": open_elsewhere})
                 else:
                     signal = True
-                    self.position = Position(direction, float(rung["strike"]), str(row["security_id"]),
-                                             row.get("display") or "", int(row.get("lot") or self.lot), at, px, px)
+                    self.position = self._open(direction, rung, at, px)
                     events.append(dict(self._trade(self.position), type="entry",
                                        signal=(f"{direction} pick {hhmm(picks[direction])}, " if picks else "") +
                                               f"15m·5m·3m {'green' if direction == 'CE' else 'red'}, "
@@ -418,7 +599,7 @@ class StockSt:
         lean_leg = legs.get(lean) if lean else None
         lean_px = pos.entry if pos else (lean_leg and (lean_leg["ltp"] or lean_leg["close"]))
         state = {"symbol": self.symbol, "at": hhmm(at), "price": spot, "lot": self.lot,
-                 "capital": round(lean_px * (pos.lot if pos else self.lot)) if lean_px else None,
+                 "capital": round(lean_px * (pos.lot * pos.lots if pos else self.lot * self.cfg.lots)) if lean_px else None,
                  "t": {**tf_state, "1": reads[1].trend if reads[1] else None},
                  "v": {str(tf): (round(reads[tf].value, 2) if reads[tf] and reads[tf].value is not None else None)
                        for tf in (15, 5, 3, 1)},
@@ -428,7 +609,9 @@ class StockSt:
                                                       if minute < at},
                  "pos": None if pos is None else {"side": pos.side, "strike": pos.strike, "display": pos.display,
                                                   "entry": pos.entry, "entry_at": hhmm(pos.entry_at), "mark": pos.mark,
-                                                  "lot": pos.lot, "exit_tf": pos.exit_tf,
+                                                  "lot": pos.lot, "exit_tf": pos.exit_tf, "lots": pos.lots,
+                                                  "open_lots": pos.open_lots, "target_px": pos.target_px,
+                                                  "stop_px": pos.stop_px, "be_on": pos.be_on,
                                                   "pts": round(pos.mark - pos.entry, 2) if pos.mark is not None else None}}
         return state, events
 
@@ -454,26 +637,43 @@ def atm_strikes_used(tracker: StockSt, book: TrendBook, day: date) -> list[dict]
 
 def replay_day(day: date, trackers: list[StockSt], book: TrendBook,
                events_by_symbol: dict[str, str] | None = None,
-               picks: dict[str, dict[str, int]] | None = None) -> tuple[list[tuple[int, list[dict]]], list[dict]]:
-    """Run every tracker through a whole session on history bars: (frames, trades).
+               picks: dict[str, dict[str, int]] | None = None,
+               picked_now: Callable[[str, int], set[str]] | None = None,
+               keep_frames: bool = True) -> tuple[list[tuple[int, list[dict]]], list[dict], list[dict]]:
+    """Run every tracker through a whole session on history bars: (frames, trades, skipped signals).
 
     ``picks`` is {symbol: {direction: pick minute}}; ``None`` runs without the pick gate.
     """
     frames: list[tuple[int, list[dict]]] = []
     trades: dict[tuple[str, str], dict] = {}
     events_by_symbol = events_by_symbol or {}
+    skipped: list[dict] = []
     for at in session_minutes(day):
         states = []
-        for tracker in trackers:
+        for tracker in step_order(trackers, picks):
+            open_elsewhere = sum(1 for t in trackers if t is not tracker and t.position is not None)
             state, events = tracker.step(at, book, lambda key, at=at: book.fill_price(key, at),
                                          events_by_symbol.get(tracker.symbol),
-                                         None if picks is None else picks.get(tracker.symbol, {}))
+                                         None if picks is None else picks.get(tracker.symbol, {}),
+                                         picked_now(tracker.symbol, at) if picked_now else None, open_elsewhere)
             states.append(state)
             for ev in events:          # an exit carries the entry fields too; the entry adds the signal
+                if ev["type"] == "skipped":
+                    skipped.append(ev)
+                    continue
                 trades.setdefault((ev["symbol"], ev["entry_at"]), {}).update(
                     {k: v for k, v in ev.items() if k != "type"})
-        frames.append((at, states))
-    return frames, list(trades.values())
+        if keep_frames:
+            frames.append((at, sorted(states, key=lambda s: s["symbol"])))
+    return frames, list(trades.values()), skipped
+
+
+def step_order(trackers: list[StockSt], picks: dict[str, dict[str, int]] | None) -> list[StockSt]:
+    """Open positions first (their exits free slots), then the earliest picks."""
+    def key(t: StockSt):
+        first = min((picks or {}).get(t.symbol, {}).values(), default=10 ** 12)
+        return (t.position is None, first, t.symbol)
+    return sorted(trackers, key=key)
 
 
 def capital_of(trade: dict) -> float:
@@ -495,7 +695,7 @@ def peak_capital(trades: list[dict]) -> float:
     return round(peak)
 
 
-def summary(trades: list[dict]) -> dict[str, Any]:
+def summary(trades: list[dict], skipped: list[dict] | None = None) -> dict[str, Any]:
     closed = [t for t in trades if t.get("exit_at")]
     wins = [t for t in closed if (t.get("pnl") or 0) > 0]
     caps = [capital_of(t) for t in trades]
@@ -505,7 +705,9 @@ def summary(trades: list[dict]) -> dict[str, Any]:
             "charges": round(sum(t.get("charges") or 0 for t in closed), 2),
             "capital_avg": round(sum(caps) / len(caps)) if caps else None,
             "capital_max": round(max(caps)) if caps else None,
-            "capital_peak": peak_capital(trades) if trades else None}
+            "capital_peak": peak_capital(trades) if trades else None,
+            "max_pnl": round(sum(t.get("max_pnl") or 0 for t in closed), 2),   # had every trade exited at its high
+            "skipped": len(skipped or [])}
 
 
 RULES = {"period": PERIOD, "multiplier": MULTIPLIER, "align": list(ALIGN_TFS), "needs_pick": True,
