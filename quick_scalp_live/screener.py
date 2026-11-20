@@ -18,6 +18,15 @@ Daily schedule (IST, Monday to Friday):
 Each scan scores every stock from −100 (bearish) to +100 (bullish), momentum style,
 and logs the scores; a stock that also passes the agreement, liquidity, event and
 expiry gates is logged once a day as a pick. Phase 2 will paper-track those picks.
+
+**Supertrend strategy (paper).** The screener also runs N2's staged Supertrend (21,1)
+entry on every stock (``screener_st``): stock 15m, 5m and 3m aligned, then the ATM CE/PE
+pair on 1m. Its 1-minute candles come from the screener's **own** Dhan market-data
+WebSocket (ticker mode, the 40 stocks and their strike ladders), never the bot's. Warm-up
+history (1m) is fetched one call at a time, at least ``WARM_GAP`` seconds apart and,
+during the session, only at seconds 10-29 and 40-57, away from the bot's +3/+6 s checks
+and the scan. Every minute's state and every paper trade are saved, so a day can be
+replayed; ``rebuild`` recreates a past day from Dhan history.
 """
 from __future__ import annotations
 
@@ -27,6 +36,8 @@ import json
 import logging
 import math
 import sqlite3
+import struct
+import threading
 import time as time_module
 from collections import deque
 from dataclasses import dataclass, field
@@ -36,7 +47,12 @@ from typing import Any, Callable, Iterable
 
 import requests
 
+from .marketdata import MinuteCandleBuilder
+from .models import Tick
+
 from .record import estimate_costs
+from .screener_st import (OPTION_WARMUP_BARS, RULES as ST_RULES, StockSt, TrendBook, atm_strikes_used, history_rows,
+                          mkey, replay_day, summary as st_summary)
 
 from zoneinfo import ZoneInfo
 
@@ -57,6 +73,10 @@ MAX_SPREAD_PCT, MIN_OPTION_LOTS = 1.0, 10
 EVENT_WORDS = ("result", "buyback", "bonus", "split", "merger", "demerger", "fund raising",
                "dividend", "rights")
 QUOTE_LIMIT = 1000
+ST_SECOND = 3                   # the Supertrend check runs at +3 s, like N2
+ST_FROM, ST_UNTIL = time(9, 16), time(15, 31)
+WARM_GAP = 1.5                  # seconds between warm-up history calls
+EQ_WARM_DAYS, OPTION_WARM_DAYS = 7, 4
 NSE_EVENTS_URL = "https://www.nseindia.com/api/event-calendar"
 BROWSER_HEADERS = {
     "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36",
@@ -263,6 +283,7 @@ class StockState:
     history: deque = field(default_factory=lambda: deque(maxlen=20))   # (when, fut price, fut oi)
     or_high: float | None = None
     or_low: float | None = None
+    reference: float | None = None
 
 
 def evaluate(st: StockState, quotes: dict[str, dict[str, dict]], nifty: dict | None, now: datetime,
@@ -392,6 +413,10 @@ CREATE TABLE IF NOT EXISTS picks (trading_date TEXT, symbol TEXT, direction TEXT
   data TEXT, PRIMARY KEY (trading_date, symbol, direction));
 CREATE TABLE IF NOT EXISTS oi_log (trading_date TEXT, security_id TEXT, first_oi REAL, last_oi REAL,
   PRIMARY KEY (trading_date, security_id));
+CREATE TABLE IF NOT EXISTS st_states (trading_date TEXT, ts TEXT, symbol TEXT, data TEXT,
+  PRIMARY KEY (trading_date, ts, symbol));
+CREATE TABLE IF NOT EXISTS st_trades (trading_date TEXT, symbol TEXT, entry_at TEXT, side TEXT, exit_at TEXT,
+  pnl REAL, source TEXT, data TEXT, PRIMARY KEY (trading_date, symbol, entry_at));
 """
 
 
@@ -453,36 +478,134 @@ class ScreenerStore:
                     "SELECT security_id, last_oi FROM oi_log WHERE trading_date=?", (prev,))})
             return refs
 
-    def prune(self, keep_days: int = 45) -> None:
-        cut = (datetime.now(IST).date() - timedelta(days=keep_days)).isoformat()
+    def save_st(self, day: date, ts: str, states: list[dict], events: list[dict], source: str = "live") -> None:
+        """One minute of Supertrend states, and the paper entries/exits it made."""
         with self._db() as db:
-            for table in ("scores", "universe", "picks", "oi_log"):
+            db.executemany("INSERT OR REPLACE INTO st_states VALUES (?,?,?,?)",
+                           [(day.isoformat(), ts, s["symbol"], json.dumps(s, default=str)) for s in states])
+            for ev in events:
+                self._put_trade(db, day, {k: v for k, v in ev.items() if k != "type"}, source)
+
+    @staticmethod
+    def _put_trade(db: sqlite3.Connection, day: date, trade: dict, source: str) -> None:
+        row = db.execute("SELECT data FROM st_trades WHERE trading_date=? AND symbol=? AND entry_at=?",
+                         (day.isoformat(), trade["symbol"], trade["entry_at"])).fetchone()
+        merged = dict(json.loads(row[0]) if row else {}, **trade)
+        db.execute("INSERT OR REPLACE INTO st_trades VALUES (?,?,?,?,?,?,?,?)",
+                   (day.isoformat(), merged["symbol"], merged["entry_at"], merged["side"], merged.get("exit_at"),
+                    merged.get("pnl"), source, json.dumps(merged, default=str)))
+
+    def replace_st_day(self, day: date, frames: list[tuple[str, list[dict]]], trades: list[dict], source: str) -> None:
+        """A rebuilt day replaces whatever Supertrend rows that day had."""
+        with self._db() as db:
+            db.execute("DELETE FROM st_states WHERE trading_date=?", (day.isoformat(),))
+            db.execute("DELETE FROM st_trades WHERE trading_date=?", (day.isoformat(),))
+            db.executemany("INSERT INTO st_states VALUES (?,?,?,?)",
+                           [(day.isoformat(), ts, s["symbol"], json.dumps(dict(s, source=source), default=str))
+                            for ts, states in frames for s in states])
+            for trade in trades:
+                self._put_trade(db, day, trade, source)
+
+    def open_st_trades(self, day: date) -> list[dict]:
+        with self._db() as db:
+            return [json.loads(d) for (d,) in db.execute(
+                "SELECT data FROM st_trades WHERE trading_date=? AND exit_at IS NULL", (day.isoformat(),))]
+
+    def universe_rows(self, day: date | None = None) -> tuple[str | None, list[dict]]:
+        """The universe saved for ``day``, else the latest one saved: (its date, rows by rank)."""
+        with self._db() as db:
+            found = day and db.execute("SELECT 1 FROM universe WHERE trading_date=? LIMIT 1",
+                                       (day.isoformat(),)).fetchone()
+            which = day.isoformat() if found else db.execute("SELECT max(trading_date) FROM universe").fetchone()[0]
+            return which, [json.loads(d) for (d,) in db.execute(
+                "SELECT data FROM universe WHERE trading_date=? ORDER BY rank", (which,))] if which else []
+
+    def prune(self, keep_days: int = 45, keep_st_days: int = 20) -> None:
+        today = datetime.now(IST).date()
+        cut = (today - timedelta(days=keep_days)).isoformat()
+        with self._db() as db:
+            for table in ("scores", "universe", "picks", "oi_log", "st_trades"):
                 db.execute(f"DELETE FROM {table} WHERE trading_date<?", (cut,))
+            db.execute("DELETE FROM st_states WHERE trading_date<?", ((today - timedelta(days=keep_st_days)).isoformat(),))
 
 
-def read_screener(path: Path, symbol: str | None = None) -> dict[str, Any]:
-    """Dashboard side: the latest scan, today's picks and status (read-only)."""
+def _next_minute(at: str) -> str:
+    hh, mm = (int(x) for x in at.split(":"))
+    total = hh * 60 + mm + 1
+    return f"{total // 60:02d}:{total % 60:02d}"
+
+
+def read_screener(path: Path, symbol: str | None = None, day: str | None = None,
+                  at: str | None = None) -> dict[str, Any]:
+    """Dashboard side (read-only): one day's scan, picks and Supertrend state as of a minute.
+
+    ``day`` defaults to the latest day saved and ``at`` (HH:MM) to its latest minute, so the
+    defaults are the live view; any earlier minute replays what the screener showed then.
+    """
     path = Path(path)
+    empty = {"ok": True, "available": False, "rows": [], "picks": [], "status": {}, "days": [], "timeline": [],
+             "st": {"rows": [], "trades": [], "summary": st_summary([]), "rules": ST_RULES}}
+    if day is not None:
+        date.fromisoformat(day)                 # ValueError for a bad date
+    if at is not None and not (len(at) == 5 and at[2] == ":" and at.replace(":", "").isdigit()
+                               and int(at[:2]) < 24 and int(at[3:]) < 60):
+        raise ValueError("at must be HH:MM")
     if not path.exists():
-        return {"ok": True, "available": False, "rows": [], "picks": [], "status": {}}
+        return empty
     db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
     try:
         status = {}
         for key, value, updated in db.execute("SELECT key, value, updated_at FROM status"):
             parsed = json.loads(value)
             status[key] = dict(parsed, updated_at=updated) if isinstance(parsed, dict) else parsed
-        last = db.execute("SELECT trading_date, max(ts) FROM scores WHERE trading_date=(SELECT max(trading_date) FROM scores)").fetchone()
-        day, ts = (last or (None, None))
+        has_st = db.execute("SELECT name FROM sqlite_master WHERE name='st_states'").fetchone() is not None
+        days = [d for (d,) in db.execute(
+            "SELECT trading_date FROM scores GROUP BY trading_date" +
+            (" UNION SELECT trading_date FROM st_states GROUP BY trading_date" if has_st else "") +
+            " ORDER BY 1 DESC LIMIT 10")]
+        if not days:
+            return dict(empty, available=True, status=status)
+        day = day or days[0]
+        minutes = {m for (m,) in db.execute("SELECT DISTINCT substr(ts, 12, 5) FROM scores WHERE trading_date=?", (day,))}
+        if has_st:
+            minutes |= {m for (m,) in db.execute(
+                "SELECT DISTINCT substr(ts, 12, 5) FROM st_states WHERE trading_date=?", (day,))}
+        timeline = sorted(minutes)
+        live = at is None
+        at = at or (timeline[-1] if timeline else "15:30")
+        bound = f"{day}T{_next_minute(at)}"
+        ts = db.execute("SELECT max(ts) FROM scores WHERE trading_date=? AND ts<?", (day, bound)).fetchone()[0]
         rows = [json.loads(d) for (d,) in db.execute(
             "SELECT data FROM scores WHERE trading_date=? AND ts=? ORDER BY abs(score) DESC", (day, ts))] if ts else []
         picks = [dict(json.loads(d), first_at=f) for f, d in db.execute(
-            "SELECT first_at, data FROM picks WHERE trading_date=? ORDER BY first_at", (day,))] if day else []
+            "SELECT first_at, data FROM picks WHERE trading_date=? AND first_at<? ORDER BY first_at", (day, bound))]
         history = []
-        if symbol and day:
+        if symbol:
             history = [dict(json.loads(d), ts=t) for t, d in db.execute(
-                "SELECT ts, data FROM scores WHERE trading_date=? AND symbol=? ORDER BY ts", (day, symbol))]
+                "SELECT ts, data FROM scores WHERE trading_date=? AND symbol=? AND ts<? ORDER BY ts", (day, symbol, bound))]
+        st = {"rows": [], "trades": [], "at": None, "source": None}
+        if has_st:
+            st_ts = db.execute("SELECT max(ts) FROM st_states WHERE trading_date=? AND ts<?", (day, bound)).fetchone()[0]
+            st["at"] = st_ts
+            st["rows"] = [json.loads(d) for (d,) in db.execute(
+                "SELECT data FROM st_states WHERE trading_date=? AND ts=? ORDER BY symbol", (day, st_ts))] if st_ts else []
+            marks = {r["symbol"]: (r.get("pos") or {}).get("mark") for r in st["rows"]}
+            for source, d in db.execute("SELECT source, data FROM st_trades WHERE trading_date=? AND entry_at<? "
+                                        "ORDER BY entry_at", (day, bound)):
+                trade = json.loads(d)
+                st["source"] = source
+                if trade.get("exit_at") and trade["exit_at"] >= bound:        # still open at this minute
+                    trade = {k: v for k, v in trade.items() if k not in ("exit_at", "exit", "reason", "pts", "charges", "pnl")}
+                if not trade.get("exit_at"):
+                    trade["mark"] = marks.get(trade["symbol"])
+                st["trades"].append(trade)
+            if st["source"] is None and st["rows"]:
+                st["source"] = st["rows"][0].get("source", "live")
+        st["summary"] = st_summary(st["trades"])
+        st["rules"] = ST_RULES
         return {"ok": True, "available": True, "trading_date": day, "scan_at": ts, "rows": rows,
-                "picks": picks, "status": status, "history": history,
+                "picks": picks, "status": status, "history": history, "days": days, "timeline": timeline,
+                "at": at, "live": live and day == days[0], "st": st,
                 "rules": {"weights": WEIGHTS, "pick_score": PICK_SCORE, "agree_min": AGREE_MIN,
                           "max_spread_pct": MAX_SPREAD_PCT, "min_option_lots": MIN_OPTION_LOTS,
                           "universe": UNIVERSE_SIZE, "scan_second": SCAN_SECOND}}
@@ -490,12 +613,154 @@ def read_screener(path: Path, symbol: str | None = None) -> dict[str, Any]:
         db.close()
 
 
+# ---------------------------------------------------------------- the screener's own market feed
+SEGMENT_KEYS = {0: "IDX", 1: "EQ", 2: "FNO", 8: "BFNO"}
+
+
+def parse_ticker_packets(data: bytes) -> list[tuple[str, datetime, float]]:
+    """Dhan ticker packets (code 2) as (segment-qualified key, last trade time, price)."""
+    from .marketdata import _parse_dhan_epoch
+    out = []
+    offset = 0
+    while offset + 8 <= len(data):
+        code, length = data[offset], struct.unpack_from("<H", data, offset + 1)[0]
+        if length < 8 or offset + length > len(data):
+            break
+        if code == 2 and length >= 16:
+            segment = SEGMENT_KEYS.get(data[offset + 3])
+            sid = struct.unpack_from("<I", data, offset + 4)[0]
+            price = float(struct.unpack_from("<f", data, offset + 8)[0])
+            epoch = struct.unpack_from("<I", data, offset + 12)[0]
+            if segment and math.isfinite(price) and price > 0:
+                out.append((f"{segment}:{sid}", _parse_dhan_epoch(epoch), price))
+        offset += length
+    return out
+
+
+class NullFeed:
+    """No market data (tests, one-off rebuilds)."""
+    connected, connected_at, error = False, None, None
+
+    def replace(self, instruments) -> None:
+        self.instruments = list(instruments)
+
+    def start(self) -> None:
+        pass
+
+    def reconnect(self) -> None:
+        pass
+
+
+class ScreenerFeed:
+    """The screener's own reconnecting Dhan market-data WebSocket, in ticker mode.
+
+    Its thread only appends (key, time, price) to the screener's deque; it shares nothing
+    with the trading process. Subscriptions go 100 instruments per message (Dhan's limit).
+    """
+
+    def __init__(self, url: Callable[[], str], on_tick: Callable[[tuple], None]):
+        self.url, self.on_tick = url, on_tick
+        self.instruments: list[tuple[str, str]] = []
+        self.connected, self.connected_at, self.last_tick_at, self.error = False, None, None, None
+        self._socket = None
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def replace(self, instruments: list[tuple[str, str]]) -> None:
+        self.instruments = list(instruments)
+        self.reconnect()
+
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, name="screener-feed", daemon=True)
+        self._thread.start()
+
+    def reconnect(self) -> None:
+        socket = self._socket
+        if socket is not None:
+            try:
+                socket.close()
+            except Exception:
+                pass
+
+    def stop(self) -> None:
+        self._stop.set()
+        self.reconnect()
+
+    def _run(self) -> None:
+        import websocket
+        delay = 2.0
+        while not self._stop.is_set():
+            if not self.instruments:
+                if self._stop.wait(5):
+                    break
+                continue
+
+            def opened(ws):
+                self.connected, self.connected_at, self.error = True, datetime.now(IST), None
+                items = list(self.instruments)
+                for i in range(0, len(items), 100):
+                    chunk = items[i:i + 100]
+                    ws.send(json.dumps({"RequestCode": 15, "InstrumentCount": len(chunk),
+                                        "InstrumentList": [{"ExchangeSegment": seg, "SecurityId": sid}
+                                                           for seg, sid in chunk]}))
+
+            def message(_ws, data):
+                nonlocal delay
+                if isinstance(data, (bytes, bytearray)):
+                    ticks = parse_ticker_packets(bytes(data))
+                    if ticks:
+                        delay, self.last_tick_at = 2.0, time_module.time()
+                    for tick in ticks:
+                        self.on_tick(tick)
+
+            def failed(_ws, error):
+                nonlocal delay
+                self.error = str(error)
+                if "429" in self.error:
+                    delay = max(delay, 60.0)
+
+            def closed(_ws, *_args):
+                self.connected = False
+
+            app = websocket.WebSocketApp(self.url(), on_open=opened, on_message=message, on_error=failed,
+                                         on_close=closed)
+            self._socket = app
+            try:
+                app.run_forever(ping_interval=20, ping_timeout=10)
+            except Exception as exc:  # pragma: no cover - network boundary
+                self.error = str(exc)
+            self.connected = False
+            if self._stop.wait(delay):
+                break
+            delay = min(300.0, delay * 2)
+
+
 # ---------------------------------------------------------------- service
 class Screener:
     def __init__(self, settings, store: ScreenerStore, *, http: Any = requests, sleep: Callable = time_module.sleep,
-                 clock: Callable[[], datetime] | None = None):
+                 clock: Callable[[], datetime] | None = None, feed_factory: Callable | None = None,
+                 monotonic: Callable[[], float] = time_module.monotonic):
         self.settings, self.store, self.http, self.sleep = settings, store, http, sleep
         self.clock = clock or (lambda: datetime.now(IST))
+        self.monotonic = monotonic
+        # Supertrend strategy (paper): 1m bars from the screener's own feed plus warm-up history
+        self.book = TrendBook()
+        self.trackers: dict[str, StockSt] = {}
+        self.ticks: deque = deque()
+        self.builder = MinuteCandleBuilder()
+        self.ltp: dict[str, float] = {}
+        self.warm_queue: list[tuple[str, str]] = []
+        self.warmed: set[str] = set()
+        self._warm_failures: dict[str, int] = {}
+        self._last_warm = -1e9
+        self.last_st_minute: datetime | None = None
+        self._feed_token: str | None = None
+        # Only the service passes a real feed (main); tests and rebuilds get an inert one.
+        self.feed_factory = feed_factory or (lambda on_tick: NullFeed())
+        self.feed = None
         self.token_path = Path(settings.state_database).parent / "dhan_access_token"
         self._token, self._token_mtime = getattr(settings, "access_token", "") or "", None
         self.stocks: dict[str, StockState] = {}
@@ -536,6 +801,30 @@ class Screener:
         body = self._dhan("POST", "/marketfeed/quote", payload)
         data = body.get("data", {}) if isinstance(body, dict) else {}
         return {seg: {str(k): v for k, v in (rows or {}).items()} for seg, rows in data.items()}
+
+    def _feed_url(self) -> str:
+        from urllib.parse import quote as q
+        token = self._token_now()
+        self._feed_token = token
+        base = getattr(self.settings, "market_feed_url", None) or "wss://api-feed.dhan.co"
+        return f"{base}?version=2&token={q(token)}&clientId={q(self.settings.client_id)}&authType=2"
+
+    def history(self, segment: str, security_id: str, start: datetime, end: datetime) -> list[tuple]:
+        """1-minute bars from Dhan (fromDate is exclusive, so ask from a minute earlier)."""
+        body = self._dhan("POST", "/charts/intraday", {
+            "securityId": str(security_id), "exchangeSegment": segment,
+            "instrument": "EQUITY" if segment == "NSE_EQ" else "OPTSTK", "interval": "1", "oi": False,
+            "fromDate": (start - timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M:%S"),
+            "toDate": end.strftime("%Y-%m-%d %H:%M:%S")})
+        return history_rows(body)
+
+    @staticmethod
+    def history_slot(now: datetime) -> bool:
+        """In the session, history calls only at seconds 10-29 and 40-57: never near the bot's
+        +3/+6 s checks, the Supertrend check or the scan."""
+        if not (QUIET_FROM <= now.time() < SCAN_UNTIL):
+            return True
+        return 10 <= now.second < 30 or 40 <= now.second < 58
 
     # -- daily preparation
     def fetch_events(self, today: date) -> tuple[dict[str, str], str]:
@@ -584,7 +873,7 @@ class Screener:
             expiry = pick_expiry((o["expiry"] for o in options.get(under, [])), today)
             ladder = build_ladder(options.get(under, []), expiry, reference) if expiry else []
             st = StockState(symbol=under, rank=u["rank"], fut=u, eq_id=u["underlying_id"], expiry=expiry or u["expiry"],
-                            ladder=ladder, oi_ref=refs.get(u["security_id"]))
+                            ladder=ladder, oi_ref=refs.get(u["security_id"]), reference=reference or None)
             st.opt_oi_ref = {r[s]["security_id"]: refs[r[s]["security_id"]] for r in ladder for s in ("CE", "PE")
                              if r[s]["security_id"] in refs}
             stocks[under] = st
@@ -599,6 +888,7 @@ class Screener:
         self.stocks, self.prepared_for = stocks, today
         self.store.save_universe(today, rows_out)
         self.store.prune()
+        self._st_prepare(now)
         self.store.set_status("prepare", {"ok": True, "at": now.isoformat(), "universe": len(stocks),
                                           "with_volume_baseline": sum(1 for s in stocks.values() if s.curve),
                                           "events": self.events, "events_source": source,
@@ -618,6 +908,178 @@ class Screener:
         raw = body.get("data", body) if isinstance(body, dict) else {}
         stamps, volumes = raw.get("timestamp") or [], raw.get("volume") or []
         return volume_curve([(datetime.fromtimestamp(float(t), IST), float(v)) for t, v in zip(stamps, volumes)])
+
+    # -- Supertrend strategy (paper)
+    def _st_prepare(self, now: datetime) -> None:
+        today = now.date()
+        self.book, self.builder, self.ltp = TrendBook(), MinuteCandleBuilder(), {}
+        self.ticks.clear()
+        self.warmed, self._warm_failures, self.last_st_minute = set(), {}, None
+        self.trackers = {sym: StockSt(sym, f"EQ:{st.eq_id}", st.ladder, st.fut["lot"]) for sym, st in self.stocks.items()}
+        for trade in self.store.open_st_trades(today):
+            if trade.get("symbol") in self.trackers:
+                self.trackers[trade["symbol"]].restore(trade)
+        queue = [("EQ", st.eq_id) for st in self.stocks.values()]
+        for st in self.stocks.values():          # the opening ATM pair and one strike either side
+            if st.ladder and st.reference:
+                mid = min(range(len(st.ladder)), key=lambda i: abs(st.ladder[i]["strike"] - st.reference))
+                queue += [("FNO", r[s]["security_id"]) for r in st.ladder[max(0, mid - 1): mid + 2] for s in ("CE", "PE")]
+        for tracker in self.trackers.values():   # restored positions first
+            if tracker.position:
+                queue.insert(0, ("FNO", tracker.position.security_id))
+        self.warm_queue = queue
+        instruments = []
+        for st in self.stocks.values():
+            instruments.append(("NSE_EQ", st.eq_id))
+            instruments += [("NSE_FNO", r[s]["security_id"]) for r in st.ladder for s in ("CE", "PE")]
+        if self.feed is None:
+            self.feed = self.feed_factory(self.ticks.append)
+        self.feed.replace(instruments)
+        self.feed.start()
+
+    def _drain_ticks(self) -> None:
+        while self.ticks:
+            key, stamp, price = self.ticks.popleft()
+            self.ltp[key] = price
+            for candle in self.builder.ingest(Tick(key, stamp, price)):
+                self._add_live(candle)
+
+    def _add_live(self, candle) -> None:
+        minute = mkey(candle.timestamp)
+        joined = getattr(self.feed, "connected_at", None)
+        if joined is not None and minute <= mkey(joined):
+            return                                 # the minute the feed (re)joined is partial
+        self.book.of(candle.security_id).append(minute, candle.open, candle.high, candle.low, candle.close)
+
+    def _warm_one(self, now: datetime) -> None:
+        if not self.warm_queue or not self.history_slot(now) or self.monotonic() - self._last_warm < WARM_GAP:
+            return
+        segment, sid = self.warm_queue.pop(0)
+        key = f"{segment}:{sid}"
+        if key in self.warmed:
+            return
+        self._last_warm = self.monotonic()
+        open_today = now.replace(hour=9, minute=15, second=0, microsecond=0)
+        days = EQ_WARM_DAYS if segment == "EQ" else OPTION_WARM_DAYS
+        try:
+            rows = self.history("NSE_EQ" if segment == "EQ" else "NSE_FNO", sid, open_today - timedelta(days=days), now)
+        except Exception as exc:
+            failures = self._warm_failures[key] = self._warm_failures.get(key, 0) + 1
+            LOG.warning("screener warm-up %s failed (%d): %s", key, failures, exc)
+            if failures < 3:
+                self.warm_queue.append((segment, sid))
+            return
+        current = mkey(now)
+        bars = self.book.of(key)
+        bars.merge(r for r in rows if r[0] < current)
+        if segment == "FNO":
+            bars.trim_before(mkey(open_today), OPTION_WARMUP_BARS)
+        self.warmed.add(key)
+
+    def _st_tick(self, now: datetime) -> None:
+        self._drain_ticks()
+        self._warm_one(now)
+        if not self.trackers or now.second < ST_SECOND or not (ST_FROM <= now.time() < ST_UNTIL):
+            return
+        minute = now.replace(second=0, microsecond=0)
+        if self.last_st_minute == minute:
+            return
+        self.last_st_minute = minute
+        if self.feed is not None and self._feed_token is not None and self._token_now() != self._feed_token:
+            self.feed.reconnect()                 # the token was renewed
+        try:
+            self.st_step(now, minute)
+        except Exception as exc:
+            LOG.exception("screener Supertrend step failed")
+            self.store.set_status("st", {"ok": False, "at": now.isoformat(), "error": str(exc)})
+
+    def st_step(self, now: datetime, minute: datetime) -> list[dict]:
+        for candle in self.builder.flush(minute):
+            self._add_live(candle)
+        at = mkey(minute)
+        feed = {"connected": bool(getattr(self.feed, "connected", False)), "error": getattr(self.feed, "error", None)}
+        live = sum(1 for tr in self.trackers.values()     # stocks with a bar for the minute just closed
+                   if (b := self.book.bars.get(tr.eq_key)) and (i := b.last_index_before(at)) >= 0 and b.t[i] == at - 1)
+        if not live:
+            self.store.set_status("st", {"ok": True, "at": now.isoformat(), "market": "waiting", "feed": feed,
+                                         "warm_left": len(self.warm_queue),
+                                         "detail": "no stock traded in the last minute (feed starting, or market closed)"})
+            return []
+        states, events = [], []
+        for sym, tracker in self.trackers.items():
+            state, evs = tracker.step(at, self.book, self.ltp.get, self.events.get(sym))
+            states.append(state)
+            events += evs
+            for leg in (state.get("ce"), state.get("pe")):   # warm a newly chosen ATM pair first
+                if leg and f"FNO:{leg['security_id']}" not in self.warmed and ("FNO", leg["security_id"]) not in self.warm_queue:
+                    self.warm_queue.insert(0, ("FNO", leg["security_id"]))
+        self.store.save_st(now.date(), now.isoformat(), states, events)
+        for ev in events:
+            LOG.info("screener ST %s %s %s %s at %.2f%s", ev["type"], ev["symbol"], ev["side"], ev["strike"],
+                     ev["exit"] if ev["type"] == "exit" else ev["entry"],
+                     f" ({ev['reason']})" if ev["type"] == "exit" else "")
+        self.store.set_status("st", {"ok": True, "at": now.isoformat(), "market": "open", "feed": feed,
+                                     "stocks_live": live, "warm_left": len(self.warm_queue),
+                                     "open": sum(1 for t in self.trackers.values() if t.position),
+                                     "signals": sum(1 for s in states if s["signal"])})
+        return states
+
+    def rebuild(self, day: date) -> dict:
+        """Recreate a day's Supertrend states and paper trades from Dhan 1-minute history.
+
+        Uses the universe saved for that day, else the latest saved; replaces the day's rows.
+        """
+        which, universe = self.store.universe_rows(day)
+        if not universe:
+            raise RuntimeError("no saved universe to rebuild from; the screener must have prepared once")
+        text = self._dhan("GET", "/instrument/NSE_FNO", timeout=60)
+        text = text if isinstance(text, str) else ""
+        futures, _ = parse_fno(text)
+        symbols = [u["symbol"] for u in universe if u["symbol"] in futures]
+        _, options = parse_fno(text, set(symbols))
+        del text
+        open_dt = datetime.combine(day, time(9, 15), IST)
+        end = datetime.combine(day, time(15, 30), IST)
+        book, trackers, skipped = TrendBook(), [], []
+
+        def fetch(segment: str, sid: str, start: datetime) -> list[tuple]:
+            while not self.history_slot(self.clock()):
+                self.sleep(1.0)
+            try:
+                return self.history(segment, sid, start, end)
+            finally:
+                self.sleep(WARM_GAP)
+
+        for sym in symbols:
+            rows = futures[sym]
+            eq_id = rows[0]["underlying_id"]
+            fut_expiry = pick_expiry((r["expiry"] for r in rows), day)
+            lot = next((r["lot"] for r in rows if r["expiry"] == fut_expiry), rows[0]["lot"])
+            eq_key = f"EQ:{eq_id}"
+            book.of(eq_key).merge(fetch("NSE_EQ", eq_id, open_dt - timedelta(days=EQ_WARM_DAYS)))
+            bars = book.of(eq_key)
+            first = bars.last_index_before(mkey(open_dt)) + 1
+            expiry = pick_expiry((o["expiry"] for o in options.get(sym, [])), day)
+            if first >= len(bars) or expiry is None:
+                skipped.append(sym)
+                continue
+            ladder = build_ladder(options[sym], expiry, bars.o[first], width=12)
+            tracker = StockSt(sym, eq_key, ladder, lot)
+            for rung in atm_strikes_used(tracker, book, day):
+                for side in ("CE", "PE"):
+                    sid = rung[side]["security_id"]
+                    okey = f"FNO:{sid}"
+                    book.of(okey).merge(fetch("NSE_FNO", sid, open_dt - timedelta(days=OPTION_WARM_DAYS)))
+                    book.of(okey).trim_before(mkey(open_dt), OPTION_WARMUP_BARS)
+            trackers.append(tracker)
+        frames, trades = replay_day(day, trackers, book)
+
+        def stamp(at: int) -> str:
+            return (datetime.fromtimestamp(at * 60, IST) + timedelta(seconds=ST_SECOND)).isoformat()
+        self.store.replace_st_day(day, [(stamp(at), states) for at, states in frames], trades, source="history")
+        result = dict(st_summary(trades), day=day.isoformat(), universe_from=which, stocks=len(trackers), skipped=skipped)
+        LOG.info("screener rebuilt %s: %s", day, result)
+        return result
 
     # -- scanning
     def scan(self, now: datetime) -> list[dict]:
@@ -659,6 +1121,7 @@ class Screener:
                 self.prepared_for = None
                 self.sleep(60)
             return
+        self._st_tick(now)
         if not self.stocks or not (SCAN_FROM <= t < SCAN_UNTIL) or now.second < SCAN_SECOND:
             return
         minute = now.replace(second=0, microsecond=0)
@@ -687,4 +1150,20 @@ def main(config: str) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     settings = load_settings(config, mode="paper")
     store = ScreenerStore(Path(settings.state_database).parent / "screener.sqlite3")
-    Screener(settings, store).run_forever()
+    screener = Screener(settings, store)
+    screener.feed_factory = lambda on_tick: ScreenerFeed(screener._feed_url, on_tick)
+    screener.run_forever()
+
+
+def rebuild_main(config: str, day_text: str) -> dict:
+    """``python -m quick_scalp_live screener-rebuild --day YYYY-MM-DD``: a past day's Supertrend
+    replay from Dhan history (1.5 s per call, paced away from the bot's busy seconds)."""
+    from .config import load_settings
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    now = datetime.now(IST)
+    day = now.date() if day_text in ("", "today") else date.fromisoformat(day_text)
+    if day > now.date() or (day == now.date() and now.time() < ST_UNTIL):
+        raise SystemExit("rebuild a past day, or today only after 15:31 (the live run is still writing it)")
+    settings = load_settings(config, mode="paper")
+    store = ScreenerStore(Path(settings.state_database).parent / "screener.sqlite3")
+    return Screener(settings, store).rebuild(day)

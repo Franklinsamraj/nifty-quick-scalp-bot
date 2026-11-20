@@ -222,6 +222,22 @@ sudo systemctl stop nifty-quick-scalp-screener      # stop it; the bot is unaffe
 sudo systemctl disable --now nifty-quick-scalp-screener   # keep it off across reboots
 ```
 
+**Supertrend strategy and replay (paper).**
+- The screener also runs N2's staged Supertrend entry on each stock.
+- It takes candles from its **own** Dhan WebSocket. This is a second market-data
+  connection; Dhan allows five.
+- Warm-up history is paced at least 1.5 s apart and, during the session, only at seconds
+  10–29 and 40–57.
+- Every minute is saved for the page's replay bar.
+- To rebuild a past day's Supertrend part from Dhan history (about 5–10 minutes; never
+  places orders):
+
+```bash
+cd /opt/nifty-quick-scalp && sudo -u ubuntu .venv/bin/python -m quick_scalp_live screener-rebuild --day 2026-11-19
+```
+
+Rules and data details are in [screener-st-strategy.md](screener-st-strategy.md).
+
 The next phase (paper-tracking the logged picks) is a separate step and needs the user's go-ahead.
 
 ## Safety notes

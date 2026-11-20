@@ -22,13 +22,14 @@ def parser() -> argparse.ArgumentParser:
         prog="nifty-quick-scalp",
         description="Dhan NIFTY ITM+1 09:15-high/VWAP trading service")
     root.add_argument("command", nargs="?", default="run",
-                      choices=("run", "preflight", "status", "screener"))
+                      choices=("run", "preflight", "status", "screener", "screener-rebuild"))
     root.add_argument("--config", default="config.yaml",
                       help="YAML config path (default: config.yaml)")
     root.add_argument("--mode", choices=("paper", "live"),
                       help="paper is default; live also requires LIVE_TRADING_CONFIRM")
     root.add_argument("--lots", type=int, help="number of exchange lots")
     root.add_argument("--verbose", action="store_true")
+    root.add_argument("--day", default="", help="screener-rebuild: YYYY-MM-DD (a past day) or 'today' after 15:31")
     return root
 
 
@@ -38,6 +39,11 @@ def main(argv: list[str] | None = None) -> None:
         # Its own process and log stream (journald); it never places orders.
         from .screener import main as screener_main
         screener_main(args.config)
+        return
+    if args.command == "screener-rebuild":
+        # A past day's screener Supertrend replay from Dhan history; never places orders.
+        from .screener import rebuild_main
+        print(json.dumps(rebuild_main(args.config, args.day), indent=2, default=str))
         return
     try:
         # Preflight itself does not place orders, so it can inspect static-IP setup

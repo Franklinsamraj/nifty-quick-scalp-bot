@@ -933,6 +933,64 @@ const until = async (page, fn, arg, timeout = 10000) => {
         6,
         "six component bars",
       );
+      // Supertrend strategy panel and the replay player
+      assert.equal(
+        await page.locator("#stOut tr.strow").count(),
+        8,
+        "eight stocks in the Supertrend table",
+      );
+      assert(
+        /IN CE 1050/.test(await page.textContent("#stOut")),
+        "the open paper trade in the Supertrend table",
+      );
+      assert.equal(
+        await page.locator("#stTrades tbody tr").count(),
+        2,
+        "one closed and one open paper trade",
+      );
+      assert(
+        /below Supertrend/.test(await page.textContent("#stTrades")),
+        "exit reason in the paper trades",
+      );
+      assert.equal(await page.locator("#stOpen .stpos").count(), 1, "open position card");
+      assert(
+        (await page.locator("#days button").count()) >= 2,
+        "today and the rebuilt previous day",
+      );
+      assert(/Live/.test(await page.textContent("#pNote")), "live by default");
+      const liveTime = await page.textContent("#pTime");
+      await page.click("#pPrev");
+      await page.waitForFunction(
+        (t) => document.getElementById("pTime").textContent !== t,
+        liveTime,
+      );
+      assert(
+        await page.evaluate(() => document.body.classList.contains("replaying")),
+        "step back replays",
+      );
+      assert(/^Scan at/.test(await page.textContent("#scanTitle")), "scan title in replay");
+      await page.click("#pPlay");
+      assert(/Pause/.test(await page.textContent("#pPlay")), "playing");
+      await page.click("#pPlay");
+      assert(/Play/.test(await page.textContent("#pPlay")), "paused");
+      await page.locator("#days button").nth(1).click();
+      await page.waitForFunction(() =>
+        /rebuilt from Dhan 1-minute history/.test(document.getElementById("pNote").textContent),
+      );
+      assert(
+        /No paper trades by this minute/.test(await page.textContent("#stTrades")),
+        "the 09:31 trade is not shown at 09:16",
+      );
+      assert(/cannot be rebuilt/.test(await page.textContent("#out")), "no scans that day");
+      assert.equal(await page.textContent("#pTime"), "09:16", "a past day opens at the start");
+      await page.keyboard.press("ArrowRight");
+      await page.waitForFunction(() => document.getElementById("pTime").textContent === "09:17");
+      await page.click("#pLive");
+      await page.waitForSelector("tbody tr.row");
+      assert(
+        !(await page.evaluate(() => document.body.classList.contains("replaying"))),
+        "back to live",
+      );
       assert.equal(
         await page.evaluate(
           () => document.documentElement.scrollWidth > innerWidth,

@@ -361,6 +361,53 @@ for _k in range(6):
                                    "charges_pts": 0.19},
                       "gate": _gate, "pick": _gate is None, "event": "Financial Results" if _sym == "TCS" else None})
     _ss.save_scan(NOW.date(), _ts, _rows)
+# Screener Supertrend strategy mock: a state per mock scan minute, one closed and one open paper trade,
+# and the previous day rebuilt from history (scores cannot be rebuilt).
+_ss.set_status("st", {"ok": True, "at": NOW.isoformat(), "market": "open", "feed": {"connected": True},
+                      "stocks_live": 8, "warm_left": 0, "open": 1, "signals": 0})
+def _st_rows(_k, _when):
+    out = []
+    for _n, (_sym, _rank, *_rest) in enumerate(_names):
+        _up = _n % 3 != 1
+        _al = _n in (0, 4) or (_n == 1 and _k >= 2)
+        _t = {"15": "UP" if _up else "DOWN", "5": ("UP" if _up else "DOWN") if _al else ("DOWN" if _up else "UP"),
+              "3": "UP" if _up else "DOWN", "1": "UP"}
+        _dir = (("CE" if _up else "PE") if _al else None)
+        _pos = ({"side": "CE", "strike": 1050.0, "display": "SBIN 1050 CE", "entry": 22.4, "entry_at": "10:05",
+                 "mark": round(22.4 + 0.6 * _k, 2), "lot": 750, "pts": round(0.6 * _k, 2)} if _sym == "SBIN" and _k >= 2 else None)
+        out.append({"symbol": _sym, "at": _when.strftime("%H:%M"), "price": 1000 + _rank * 10 + _k, "t": _t,
+                    "v": {"15": 990.0 + _rank, "5": 995.0 + _rank, "3": 998.0 + _rank, "1": 1001.0},
+                    "stale": [], "dir": _dir, "atm": 1000 + _rank * 10,
+                    "ce": {"security_id": f"C{_rank}", "display": f"{_sym} CE", "trend": "UP" if _up else "DOWN", "value": 20.1,
+                           "close": 21.0, "bar": _when.strftime("%H:%M"), "fresh": _sym != "INFY", "ltp": 21.2},
+                    "pe": {"security_id": f"P{_rank}", "display": f"{_sym} PE", "trend": "DOWN" if _up else "UP", "value": 18.4,
+                           "close": 18.0, "bar": _when.strftime("%H:%M"), "fresh": True, "ltp": 17.9},
+                    "signal": _sym == "SBIN" and _k == 2, "pos": _pos,
+                    "gate": None if _pos or _dir else "not aligned: 15m green · 5m red · 3m green",
+                    "event": "Financial Results" if _sym == "TCS" else None})
+    return out
+for _k in range(6):
+    _ts = NOW - timedelta(minutes=5 * (5 - _k))
+    _ev = []
+    if _k == 2:
+        _ev.append({"type": "entry", "symbol": "SBIN", "side": "CE", "strike": 1050.0, "security_id": "C5", "display": "SBIN 1050 CE",
+                    "lot": 750, "entry_at": _ts.replace(second=0, microsecond=0).isoformat(), "entry": 22.4,
+                    "signal": "15m·5m·3m green, CE 1m green, PE 1m red"})
+    if _k == 1:
+        _e = {"symbol": "RELIANCE", "side": "CE", "strike": 1010.0, "security_id": "C1", "display": "RELIANCE 1010 CE", "lot": 500,
+              "entry_at": (_ts - timedelta(minutes=20)).replace(second=0, microsecond=0).isoformat(), "entry": 18.0,
+              "signal": "15m·5m·3m green, CE 1m green, PE 1m red"}
+        _ev.append(dict(_e, type="exit", exit_at=_ts.replace(second=0, microsecond=0).isoformat(), exit=21.5,
+                        reason="RELIANCE 3m close 1012.40 below Supertrend 1013.10 (21,1)", pts=3.5, charges=48.2, pnl=1701.8))
+    _ss.save_st(NOW.date(), _ts.replace(second=3, microsecond=0).isoformat(), _st_rows(_k, _ts), _ev)
+_prev = NOW - timedelta(days=1 if NOW.weekday() else 3)
+_ss.replace_st_day(_prev.date(), [((_prev.replace(hour=9, minute=16 + _i, second=3, microsecond=0)).isoformat(),
+                                    _st_rows(_i % 6, _prev.replace(hour=9, minute=16 + _i))) for _i in range(30)],
+                   [{"symbol": "HDFCBANK", "side": "PE", "strike": 1020.0, "security_id": "P2", "display": "HDFCBANK 1020 PE",
+                     "lot": 550, "entry_at": _prev.replace(hour=9, minute=31, second=0, microsecond=0).isoformat(), "entry": 15.0,
+                     "exit_at": _prev.replace(hour=9, minute=40, second=0, microsecond=0).isoformat(), "exit": 13.2,
+                     "reason": "HDFCBANK 3m close 1021.00 above Supertrend 1019.80 (21,1)", "pts": -1.8, "charges": 44.0,
+                     "pnl": -1034.0, "signal": "15m·5m·3m red, PE 1m green, CE 1m red"}], "history")
 STORE.event("INFO", "POSITION_EXIT_EDITED", strategy_id="NIFTY_INDEX_CONSENSUS", trade_id="LOG0",
             action="index_consensus_control:modify-position", changes={"target_price": [140.0, 150.0]})
 def autopsy(trade_id):

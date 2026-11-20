@@ -269,9 +269,10 @@ class DashboardServer:
             return page('screener.html')
 
         @self.app.get('/api/screener', dependencies=[auth])
-        def screener(symbol: str | None = None) -> JSONResponse:
-            """Stock-options screener: the latest scan, today's picks and status (display only).
+        def screener(symbol: str | None = None, day: str | None = None, at: str | None = None) -> JSONResponse:
+            """Stock-options screener: a day's scan, picks and Supertrend paper state (display only).
 
+            No ``day``/``at`` is the live view; ``day=YYYY-MM-DD&at=HH:MM`` replays that minute.
             The screener runs as its own service and writes runtime/screener.sqlite3; this
             only reads it, on the web thread, never the trading thread.
             """
@@ -281,7 +282,9 @@ class DashboardServer:
                 return JSONResponse({"ok": False, "error": "Store unavailable"}, status_code=503)
             try:
                 return JSONResponse(read_screener(Path(self.store.path).parent / 'screener.sqlite3',
-                                                  symbol=(symbol or '').upper() or None))
+                                                  symbol=(symbol or '').upper() or None, day=day or None, at=at or None))
+            except ValueError as exc:
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=422)
             except Exception as exc:  # a half-written or locked file must not break the page
                 return JSONResponse({"ok": False, "error": f"Screener data unavailable: {exc}"}, status_code=503)
 
