@@ -80,7 +80,7 @@ def test_re_entry_after_a_target_while_still_a_pick():
 def test_open_position_cap_skips_later_signals():
     trades, skipped = one_day({"max_open": 1}, RISE, symbols=("A", "B"))
     assert len({t["symbol"] for t in trades}) == 1
-    assert skipped and skipped[0]["at"] == "09:30" and skipped[0]["open"] == 1
+    assert skipped and skipped[0]["at"] == "09:30" and skipped[0]["why"] == "1 position open (max 1)"
     assert len({(x["symbol"], x["at"]) for x in skipped}) == len(skipped)
     assert not any(b["at"] == "09:31" for b in skipped)            # the same signal next minute is not counted again
     trades, skipped = one_day({"max_open": 2}, RISE, symbols=("A", "B"))
@@ -103,7 +103,7 @@ def test_simulator_reruns_a_rebuilt_day_and_the_api(tmp_path):
     pick(scr.store, "AAA", "CE", at(DAY, 10, 5, 35))
     rebuilt = scr.rebuild(DAY)
     metas, bars = scr.store.sim_data(DAY)
-    assert set(metas) == {"AAA"} and "EQ:1" in bars and "EQ:2" not in bars       # picked stocks only
+    assert set(metas) == {"AAA", "BBB"} and {"EQ:1", "EQ:2"} <= set(bars)   # every stock: criteria can re-pick
     db = tmp_path / "screener.sqlite3"
     out = run(db, DAY, [{}, {"target_kind": "pct", "target": 1}])
     plain, tight = out["results"]
@@ -125,3 +125,48 @@ def test_simulator_reruns_a_rebuilt_day_and_the_api(tmp_path):
     assert saved.status_code == 200
     assert S.load_st_config(tmp_path / S.ST_CONFIG_FILE).max_open == 3
     assert client.get("/api/screener/st-config", auth=("op", "pw")).json()["config"]["target"] == 10.0
+
+
+def test_capital_pool_decides_how_many_trades_run():
+    # each entry deploys 50 x 500 = 25,000: a 40,000 pool holds one, 60,000 holds two
+    trades, skipped = one_day({"max_open": 0, "capital": 40000}, RISE, symbols=("A", "B"))
+    assert len({t["symbol"] for t in trades}) == 1
+    assert skipped[0]["why"] == "needs ₹25,000, ₹15,000 free"
+    trades, skipped = one_day({"max_open": 0, "capital": 60000}, RISE, symbols=("A", "B"))
+    assert {t["symbol"] for t in trades} == {"A", "B"} and not skipped
+    s = T.summary(trades, skipped, 60000)
+    assert s["pool"] == 60000 and s["pool_end"] == round(60000 + s["pnl"]) and s["pool_lowest_free"] == 10000
+    with pytest.raises(ValueError):
+        T.ExitConfig.from_dict({"max_open": 0, "capital": 0})        # no limit at all
+
+
+def test_aligned_re_entry_needs_the_stock_still_in_the_pick_list():
+    cfg = {"target_kind": "pct", "target": 10, "reenter": "aligned"}
+    trades, _ = one_day(cfg, RISE, picked=lambda s, a: set())          # dropped out of the pick list
+    assert len(trades) == 1 and trades[0]["reason"] == "target 55.00"
+    trades, _ = one_day(cfg, RISE, picked=lambda s, a: {"CE"})          # still a pick: the entry rules decide
+    assert len(trades) >= 2 and "re-entry after the target" not in (trades[1].get("signal") or "")
+
+
+def test_pick_criteria_re_derive_the_picks_from_saved_scans(tmp_path):
+    store = S.ScreenerStore(tmp_path / "s.sqlite3")
+    def row(sym, comps, spread=0.5, lots=50, side="CE", event=None):
+        return {"symbol": sym, "components": comps, "event": event,
+                "contract": {"side": side, "spread_pct": spread, "lots_traded": lots}}
+    strong = {"oi": 0.9, "rvol": 0.8, "flow": 0.7, "structure": 0.9, "rs": 0.2, "book": 0.1}     # score 74
+    mild = {"oi": 0.5, "rvol": 0.5, "flow": 0.5, "structure": 0.5, "rs": 0.4, "book": 0.2}       # score 46
+    store.save_scan(DAY, at(DAY, 10, 0, 35), [row("AAA", strong), row("BBB", mild), row("CCC", strong, spread=2.5)])
+    store.save_scan(DAY, at(DAY, 10, 1, 35), [row("AAA", mild), row("BBB", mild), row("CCC", strong, spread=2.5)])
+    first, now = store.pick_timeline(DAY, S.PickCriteria())
+    assert first == {"AAA": {"CE": m(DAY, 10, 0)}}                       # 74 passes, 46 does not, CCC too wide
+    assert now("AAA", m(DAY, 10, 1)) == {"CE"} and now("AAA", m(DAY, 10, 2)) == set()   # dropped out at 10:01
+    loose = S.PickCriteria.from_dict({"pick_score": 40, "max_spread_pct": 3})
+    first, _ = store.pick_timeline(DAY, loose)
+    assert set(first) == {"AAA", "BBB", "CCC"}
+    heavy_oi = S.PickCriteria.from_dict({"pick_score": 40, "weights": {"oi": 1, "rvol": 0, "flow": 0, "structure": 0,
+                                                                       "rs": 0, "book": 0}, "agree_min": 1})
+    assert set(store.pick_timeline(DAY, heavy_oi)[0]) == {"AAA", "BBB"}  # 90 and 50 on futures OI alone
+    for bad in ({"pick_score": 0}, {"agree_min": 7}, {"weights": {"x": 1}}, {"max_spread_pct": 0}, {"bogus": 1}):
+        with pytest.raises(ValueError):
+            S.PickCriteria.from_dict(bad)
+    assert S.PickCriteria.from_dict({}).to_dict()["pick_score"] == S.PICK_SCORE

@@ -118,6 +118,9 @@ table.grid td.cell{cursor:pointer;font-weight:700}
 table.grid td.cell:hover{outline:2px solid var(--accent)}
 table.grid td.best{outline:2px solid var(--gold)}
 .fills{display:block;color:var(--muted);font-size:11px}
+details.crit{border:1px solid var(--border);border-radius:10px;padding:8px 12px;margin:0 0 10px}
+details.crit summary{cursor:pointer;font-size:13px}
+details.crit .simform{margin-top:10px}
 .nextcfg{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;border:1px dashed var(--border);border-radius:10px;padding:8px 12px;margin:0 0 10px;font-size:12.5px}
 .nextcfg b{color:var(--text)}
 .plan{white-space:nowrap;font-size:12px}.plan small{display:block}
@@ -160,15 +163,33 @@ h3.sub{margin:14px 0 6px;font:800 11px var(--mono);letter-spacing:1.2px;text-tra
   <section class="panel" aria-label="Exit simulator" id="simPanel">
     <h2>Exit simulator <span class="dim">· re-runs the day's picked stocks with these exit settings · paper</span></h2>
     <form class="simform" id="simForm" autocomplete="off">
+      <label title="Capital dedicated to stock options. A trade is taken only when its premium x lot size x lots fits in what is free: the capital plus booked P&L, less what open trades tie up. 0 = no capital limit.">Capital for stock options ₹<input type="number" name="capital" min="0" step="10000" value="200000"></label>
       <label>Lots per trade<input type="number" name="lots" min="1" max="50" step="1" value="1"></label>
-      <label>Open at once (max)<select name="max_open"><option value="1">1</option><option value="2" selected>2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select></label>
+      <label>Open at once (max)<select name="max_open"><option value="0" selected>No limit (capital decides)</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select></label>
       <label>Target<span class="pair"><select name="target_kind"><option value="off">Off</option><option value="pct" selected>% of capital</option><option value="pts">Points</option><option value="rs">₹ per lot</option></select><input type="number" name="target" min="0" step="any" value="10"></span></label>
       <label title="% of capital: exit the trade once it is down this share of the capital it deployed (premium x lot size), e.g. 20 or 30">Stop-loss<span class="pair"><select name="stop_kind"><option value="off">Off</option><option value="pct" selected>% of capital</option><option value="pts">Points</option><option value="rs">₹ per lot</option></select><input type="number" name="stop" min="0" step="any" value="20"></span></label>
       <label>Breakeven after<span class="pair"><select name="be_kind"><option value="off">Off</option><option value="pct">% of capital</option><option value="pts">Points</option><option value="rs">₹ per lot</option></select><input type="number" name="be" min="0" step="any" value="5"></span></label>
       <label>Book at the target<select name="partial_pct"><option value="100">All lots</option><option value="50">Half the lots</option><option value="34">A third</option><option value="25">A quarter</option></select></label>
-      <label>After a target<select name="reenter"><option value="signal">Wait for a new signal</option><option value="picked">Re-enter at once (ATM) while still a pick</option></select></label>
+      <label>Re-entry<select name="reenter"><option value="signal">When the entry rules align (the first pick is enough)</option><option value="aligned" selected>When still a pick and the entry rules align</option><option value="picked">At once after a target (ATM) while still a pick</option></select></label>
       <label class="chk"><input type="checkbox" name="trail" checked> Trail the rest on the 15m-adaptive Supertrend</label>
     </form>
+    <details class="crit" id="critBox"><summary><b>Pick criteria</b> <span class="dim" id="critSum">the live screener's</span></summary>
+      <form class="simform" id="critForm" autocomplete="off">
+        <label title="A stock is picked when its weighted score reaches this (CE) or its negative (PE)">Pick score ≥ ±<input type="number" name="pick_score" min="1" max="100" step="1"></label>
+        <label title="How many of the 6 components must point the same way as the score">Components agreeing ≥<input type="number" name="agree_min" min="0" max="6" step="1"></label>
+        <label title="A component counts as agreeing from this strength (0 to 1)">Component counts from<input type="number" name="component_min" min="0" max="1" step="0.05"></label>
+        <label title="The ATM option&#39;s bid/ask spread, as % of its price">Max option spread %<input type="number" name="max_spread_pct" min="0.1" step="0.1"></label>
+        <label title="Lots of the ATM option traded today">Min option lots traded<input type="number" name="min_option_lots" min="0" step="1"></label>
+        <label class="chk"><input type="checkbox" name="skip_events" checked> Skip stocks with a corporate event</label>
+        <label>Weight: futures OI<input type="number" name="w_oi" min="0" max="1" step="0.05"></label>
+        <label>Weight: relative volume<input type="number" name="w_rvol" min="0" max="1" step="0.05"></label>
+        <label>Weight: options flow<input type="number" name="w_flow" min="0" max="1" step="0.05"></label>
+        <label>Weight: VWAP / range<input type="number" name="w_structure" min="0" max="1" step="0.05"></label>
+        <label>Weight: vs Nifty<input type="number" name="w_rs" min="0" max="1" step="0.05"></label>
+        <label>Weight: order book<input type="number" name="w_book" min="0" max="1" step="0.05"></label>
+      </form>
+      <div class="simacts"><button type="button" class="pbtn" id="critReset">Reset to the live screener's</button><span class="simmsg">Picks are re-derived from each minute's saved scan; at the live values the actual picks are used.</span></div>
+    </details>
     <div class="nextcfg" id="nextCfg"></div>
     <div class="simacts">
       <button type="button" class="pbtn play" id="simRun">Run</button>
@@ -272,7 +293,8 @@ document.addEventListener('keydown',function(e){
   else if(e.key==='ArrowLeft'){e.preventDefault();$('pPrev').click()}
   else if(e.key==='ArrowRight'){e.preventDefault();$('pNext').click()}
 });
-function drawPlayer(){
+function drawPlayerHook(){initCrit()}
+function drawPlayer(){drawPlayerHook();
   var d=data||{},tl=d.timeline||[],days=d.days||[],live=isLive();
   $('days').innerHTML=days.slice(0,5).map(function(day,i){return '<button type="button" data-v="'+esc(day)+'" class="'+(day===d.trading_date?'on':'')+'">'+(i===0?'Latest · ':'')+esc(dayName(day))+'</button>'}).join('')||'<button type="button" disabled>No days yet</button>';
   var i=tl.indexOf(d.at);
@@ -478,11 +500,28 @@ function draw(){
 $('out').addEventListener('click',function(e){var tr=e.target.closest('tr.row');if(!tr)return;var sym=tr.getAttribute('data-sym');state.open=state.open===sym?null:sym;draw();if(state.open)loadHistory(sym)});
 $('out').addEventListener('keydown',function(e){if(e.key!=='Enter'&&e.key!==' ')return;var tr=e.target.closest('tr.row');if(!tr)return;e.preventDefault();tr.click()});
 // -- exit simulator
-var SIM_KEY='screener-sim';
+var SIM_KEY='screener-sim',CRIT_KEY='screener-crit',WKEYS=['oi','rvol','flow','structure','rs','book'];
+function critDefaults(){var r=(data&&data.rules)||{},w=r.weights||{};
+  return {pick_score:r.pick_score||60,agree_min:r.agree_min!=null?r.agree_min:4,component_min:0.15,max_spread_pct:r.max_spread_pct||1,
+    min_option_lots:r.min_option_lots!=null?r.min_option_lots:10,skip_events:true,weights:{oi:w.oi,rvol:w.rvol,flow:w.flow,structure:w.structure,rs:w.rs,book:w.book}}}
+function critForm(){var f=$('critForm'),c={weights:{}};
+  ['pick_score','agree_min','component_min','max_spread_pct','min_option_lots'].forEach(function(k){c[k]=Number(f.elements[k].value)});
+  c.skip_events=f.elements.skip_events.checked;WKEYS.forEach(function(k){c.weights[k]=Number(f.elements['w_'+k].value)||0});return c}
+function setCrit(c){var f=$('critForm');['pick_score','agree_min','component_min','max_spread_pct','min_option_lots'].forEach(function(k){if(c[k]!=null)f.elements[k].value=c[k]});
+  f.elements.skip_events.checked=c.skip_events!==false;WKEYS.forEach(function(k){if(c.weights&&c.weights[k]!=null)f.elements['w_'+k].value=c.weights[k]});drawCritSum()}
+function critChanged(){var a=critForm(),d=critDefaults();
+  return ['pick_score','agree_min','component_min','max_spread_pct','min_option_lots'].some(function(k){return Math.abs(Number(a[k])-Number(d[k]))>1e-9})||
+    a.skip_events!==d.skip_events||WKEYS.some(function(k){return Math.abs((a.weights[k]||0)-(Number(d.weights[k])||0))>1e-9})}
+function drawCritSum(){var c=critForm();$('critSum').textContent=critChanged()?'custom: score ±'+c.pick_score+', '+c.agree_min+' of 6 agreeing, spread ≤'+c.max_spread_pct+'%, '+c.min_option_lots+'+ lots':'the live screener\'s (score ±'+c.pick_score+', '+c.agree_min+' of 6, spread ≤'+c.max_spread_pct+'%, '+c.min_option_lots+'+ lots)'}
+var critReady=false;
+function initCrit(){if(critReady||!data||!data.rules)return;critReady=true;var saved=null;try{saved=JSON.parse(store(CRIT_KEY)||'null')}catch(e){}setCrit(saved||critDefaults())}
+$('critForm').addEventListener('input',function(){store(CRIT_KEY,JSON.stringify(critForm()));drawCritSum()});
+$('critReset').addEventListener('click',function(){setCrit(critDefaults());store(CRIT_KEY,JSON.stringify(critForm()))});
+function critPayload(){return critReady&&critChanged()?critForm():null}
 var GRID={pct:[5,10,15,20,30],pts:[1,2,3,5,8],rs:[500,1000,2000,3000,5000]};
 var UNIT={pct:'% of capital',pts:'pts',rs:'₹ per lot',off:''};
 function simForm(){var f=$('simForm'),v={};Array.prototype.forEach.call(f.elements,function(el){if(!el.name)return;v[el.name]=el.type==='checkbox'?el.checked:el.value});
-  return {lots:Number(v.lots)||1,max_open:Number(v.max_open)||2,target_kind:v.target_kind,target:v.target_kind==='off'?0:Number(v.target)||0,
+  return {capital:Number(v.capital)||0,lots:Number(v.lots)||1,max_open:Number(v.max_open)||0,target_kind:v.target_kind,target:v.target_kind==='off'?0:Number(v.target)||0,
     stop_kind:v.stop_kind,stop:v.stop_kind==='off'?0:Number(v.stop)||0,be_kind:v.be_kind,be:v.be_kind==='off'?0:Number(v.be)||0,
     partial_pct:Number(v.partial_pct)||100,trail:!!v.trail,reenter:v.reenter}}
 function setForm(c){var f=$('simForm');Object.keys(c||{}).forEach(function(k){var el=f.elements[k];if(!el)return;if(el.type==='checkbox')el.checked=!!c[k];else if(c[k]!==0||!/_kind$/.test(k))el.value=String(c[k])})}
@@ -491,27 +530,31 @@ $('simForm').addEventListener('change',function(){store(SIM_KEY,JSON.stringify(s
 function simSay(cls2,msg){var m=$('simMsg');m.className='simmsg '+(cls2||'');m.textContent=msg||''}
 function simPost(configs){
   var day=data&&data.trading_date;if(!day)return Promise.reject(new Error('No day loaded'));
-  return fetch('/api/screener/simulate',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json','X-Requested-With':'quick-scalp-dashboard'},body:JSON.stringify({day:day,configs:configs})})
+  return fetch('/api/screener/simulate',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json','X-Requested-With':'quick-scalp-dashboard'},body:JSON.stringify({day:day,configs:configs,criteria:critPayload()})})
     .then(function(r){return r.json().then(function(j){if(!r.ok||j.ok===false)throw new Error(j.error||j.detail||('Simulation failed ('+r.status+')'));return j})});
 }
-function cfgText(c){var bits=[c.lots+' lot'+(c.lots>1?'s':''),'max '+c.max_open+' open'];
+function cfgText(c){var bits=[];if(num(c.capital))bits.push(inr(c.capital)+' capital');bits.push(c.lots+' lot'+(c.lots>1?'s':''));if(num(c.max_open))bits.push('max '+c.max_open+' open');
   bits.push(c.target_kind==='off'?'no target':'target '+c.target+' '+UNIT[c.target_kind]+(c.partial_pct<100?' (book '+c.partial_pct+'%)':''));
   bits.push(c.stop_kind==='off'?'no stop':'stop '+c.stop+' '+UNIT[c.stop_kind]);
   if(c.be_kind!=='off')bits.push('breakeven after '+c.be+' '+UNIT[c.be_kind]);
-  bits.push(c.trail?'trail on':'no trail');if(c.reenter==='picked')bits.push('re-enter after target');return bits.join(' · ')}
+  bits.push(c.trail?'trail on':'no trail');bits.push(c.reenter==='picked'?'re-enter at once after a target':c.reenter==='aligned'?'re-enter while still a pick':'re-enter on the entry rules');return bits.join(' · ')}
 function sumRow(label,s){var wr=s.trades?Math.round(s.wins/s.trades*100):0;
   return '<tr><td><b>'+esc(label)+'</b></td><td class="n">'+esc(s.trades)+'</td><td class="n">'+esc(s.wins)+' ('+wr+'%)</td><td class="n '+cls(s.pnl)+'"><b>'+(s.pnl>0?'+':'')+inr(s.pnl)+'</b></td>'+
-    '<td class="n">'+inr(s.charges)+'</td><td class="n" title="Had every trade exited at its high after entry (before charges)">'+inr(s.max_pnl)+'</td><td class="n">'+esc(s.skipped||0)+'</td><td class="n">'+inr(s.capital_peak)+'</td></tr>'}
+    '<td class="n">'+inr(s.charges)+'</td><td class="n" title="Had every trade exited at its high after entry (before charges)">'+inr(s.max_pnl)+'</td><td class="n">'+esc(s.skipped||0)+'</td><td class="n">'+inr(s.capital_peak)+'</td>'+
+    '<td class="n">'+(num(s.pool)?inr(s.pool_end)+' <small class="'+cls(s.pool_return_pct)+'">'+(s.pool_return_pct>0?'+':'')+Number(s.pool_return_pct).toFixed(2)+'%</small>':'—')+'</td><td class="n">'+(num(s.pool)?inr(s.pool_lowest_free):'—')+'</td></tr>'}
 function simRun(){
   var cfg=simForm();simSay('','Running…');$('simRun').disabled=true;
-  simPost([{max_open:cfg.max_open,lots:cfg.lots},cfg]).then(function(out){
+  simPost([{max_open:cfg.max_open,lots:cfg.lots,capital:cfg.capital},cfg]).then(function(out){
     $('simRun').disabled=false;
     if(!out.available){simSay('bad',out.detail||'No saved bars for this day.');$('simOut').innerHTML='';return}
-    var plain=out.results[0],mine=out.results[1];simSay('good',dayName(out.day)+' · '+out.stocks.length+' picked stock'+(out.stocks.length===1?'':'s')+': '+out.stocks.join(', '));
-    $('simOut').innerHTML='<div class="scroll"><table class="cmp"><thead><tr><th></th><th class="n">Trades</th><th class="n">Won</th><th class="n">Net after charges</th><th class="n">Charges</th><th class="n">At the highs</th><th class="n">Skipped (cap)</th><th class="n">Peak capital</th></tr></thead><tbody>'+
+    if(!(out.picks||[]).length){simSay('bad','No stock is picked with these criteria on '+dayName(out.day)+'.');$('simOut').innerHTML='';return}
+    var plain=out.results[0],mine=out.results[1];
+    simSay('good',dayName(out.day)+' · '+(critPayload()?'custom criteria':'the screener\'s picks')+': '+((out.picks||[]).map(function(p){return p.symbol+' '+p.side+' '+p.at}).join(', ')||'no picks')+
+      ((out.missing||[]).length?' · no saved bars for '+out.missing.join(', '):''));
+    $('simOut').innerHTML='<div class="scroll"><table class="cmp"><thead><tr><th></th><th class="n">Trades</th><th class="n">Won</th><th class="n">Net after charges</th><th class="n">Charges</th><th class="n">At the highs</th><th class="n" title="Signals not taken: no capital free, or the open-position limit">Skipped</th><th class="n">Peak capital</th><th class="n">Capital at the end</th><th class="n" title="The least capital that was free during the day">Lowest free</th></tr></thead><tbody>'+
       sumRow('Plain rules (trail only)',plain.summary)+sumRow('These settings',mine.summary)+'</tbody></table></div>'+
       '<p class="note">'+esc(cfgText(mine.config))+'</p>'+(mine.trades.length?tradeTable(mine.trades.slice().reverse()):'<div class="dim">No trades with these settings.</div>')+
-      (mine.skipped.length?'<p class="note">Skipped while '+mine.config.max_open+' were open: '+esc(mine.skipped.map(function(x){return x.at+' '+x.symbol+' '+x.side+' '+x.strike}).join(', '))+'</p>':'');
+      (mine.skipped.length?'<p class="note">Signals skipped: '+esc(mine.skipped.map(function(x){return x.at+' '+x.symbol+' '+x.side+' '+x.strike+' ('+(x.why||'')+')'}).join(', '))+'</p>':'');
   }).catch(function(e){$('simRun').disabled=false;simSay('bad',e.message)});
 }
 function simGrid(){

@@ -52,7 +52,7 @@ from .models import Tick
 
 from .record import estimate_costs
 from .screener_st import (OPTION_WARMUP_BARS, RULES as ST_RULES, ExitConfig, StockSt, TrendBook, atm_strikes_used,
-                          bar_rows, history_rows, step_order,
+                          bar_rows, capital_free, history_rows, step_order,
                           mkey, replay_day, summary as st_summary)
 
 from zoneinfo import ZoneInfo
@@ -253,6 +253,70 @@ def combine(components: dict[str, float]) -> tuple[int, str | None, int]:
     agree = sum(1 for k in WEIGHTS if abs(components.get(k, 0.0)) >= COMPONENT_MIN
                 and sign(components[k]) == sign(score)) if score else 0
     return score, direction, agree
+
+
+@dataclass
+class PickCriteria:
+    """The smart-money pick gates, adjustable in the simulator (defaults are the live screener's)."""
+    pick_score: float = PICK_SCORE
+    agree_min: int = AGREE_MIN
+    component_min: float = COMPONENT_MIN
+    max_spread_pct: float = MAX_SPREAD_PCT
+    min_option_lots: int = MIN_OPTION_LOTS
+    skip_events: bool = True
+    weights: dict = field(default_factory=lambda: dict(WEIGHTS))
+
+    @classmethod
+    def from_dict(cls, raw: dict | None) -> "PickCriteria":
+        raw = dict(raw or {})
+        unknown = set(raw) - set(cls.__dataclass_fields__)
+        if unknown:
+            raise ValueError("unknown pick criteria: " + ", ".join(sorted(unknown)))
+        weights = dict(WEIGHTS)
+        for key, value in dict(raw.pop("weights", None) or {}).items():
+            if key not in WEIGHTS:
+                raise ValueError(f"unknown weight {key}")
+            weights[key] = float(value)
+            if not 0 <= weights[key] <= 1:
+                raise ValueError("each weight must be 0 to 1")
+        crit = cls(**raw, weights=weights)
+        crit.pick_score, crit.agree_min = float(crit.pick_score), int(crit.agree_min)
+        crit.component_min, crit.max_spread_pct = float(crit.component_min), float(crit.max_spread_pct)
+        crit.min_option_lots, crit.skip_events = int(crit.min_option_lots), bool(crit.skip_events)
+        if not 1 <= crit.pick_score <= 100:
+            raise ValueError("pick score must be 1 to 100")
+        if not 0 <= crit.agree_min <= 6:
+            raise ValueError("agreeing components must be 0 to 6")
+        if not 0 <= crit.component_min <= 1:
+            raise ValueError("component strength must be 0 to 1")
+        if crit.max_spread_pct <= 0 or crit.min_option_lots < 0:
+            raise ValueError("spread must be above 0 and lots traded 0 or more")
+        if sum(weights.values()) <= 0:
+            raise ValueError("at least one weight must be above 0")
+        return crit
+
+    def to_dict(self) -> dict:
+        return {k: getattr(self, k) for k in self.__dataclass_fields__}
+
+
+def repick(row: dict, crit: PickCriteria) -> str | None:
+    """The direction a saved scan row is a pick in under ``crit`` (None if it is not one)."""
+    comps = row.get("components")
+    if not isinstance(comps, dict):
+        return None
+    score = round(100 * sum(crit.weights.get(k, 0.0) * float(comps.get(k) or 0.0) for k in WEIGHTS))
+    direction = "CE" if score >= crit.pick_score else "PE" if score <= -crit.pick_score else None
+    if direction is None or (crit.skip_events and row.get("event")):
+        return None
+    agree = sum(1 for k in WEIGHTS if abs(float(comps.get(k) or 0.0)) >= crit.component_min
+                and sign(float(comps.get(k) or 0.0)) == sign(score))
+    contract = row.get("contract") or {}
+    if agree < crit.agree_min or contract.get("side") != direction:   # no saved quote for the other side
+        return None
+    spread, lots = contract.get("spread_pct"), contract.get("lots_traded") or 0
+    if spread is None or spread > crit.max_spread_pct or lots < crit.min_option_lots:
+        return None
+    return direction
 
 
 def _fresh(stamp: Any, now: datetime, seconds: float = 300) -> bool:
@@ -562,6 +626,33 @@ class ScreenerStore:
             i = bisect_right(minutes, at - 1) - 1
             return sides[i] if i >= 0 else set()
         return lookup
+
+    def pick_timeline(self, day: date, crit: PickCriteria | None = None):
+        """({symbol: {direction: first pick minute}}, (symbol, minute) -> directions picked now).
+
+        ``crit`` None uses the picks the screener made; criteria re-derive them from the saved scans.
+        """
+        if crit is None:
+            return self.pick_minutes(day), self.picked_now_lookup(day)
+        from bisect import bisect_right
+        first: dict[str, dict[str, int]] = {}
+        scans: dict[str, tuple[list[int], list[set]]] = {}
+        with self._db() as db:
+            for ts, symbol, data in db.execute(
+                    "SELECT ts, symbol, data FROM scores WHERE trading_date=? ORDER BY ts", (day.isoformat(),)):
+                minute = mkey(datetime.fromisoformat(ts))
+                side = repick(json.loads(data), crit)
+                minutes, sides = scans.setdefault(symbol, ([], []))
+                minutes.append(minute)
+                sides.append({side} if side else set())
+                if side:
+                    first.setdefault(symbol, {}).setdefault(side, minute)
+
+        def lookup(symbol: str, at: int) -> set[str]:
+            minutes, sides = scans.get(symbol, ([], []))
+            i = bisect_right(minutes, at - 1) - 1
+            return sides[i] if i >= 0 else set()
+        return first, lookup
 
     def pick_minutes(self, day: date) -> dict[str, dict[str, int]]:
         """{symbol: {direction: minute of the first pick}} for a day."""
@@ -991,7 +1082,7 @@ class Screener:
             if trade.get("symbol") in self.trackers:
                 self.trackers[trade["symbol"]].restore(trade)
         self.sim_keys = {}
-        for sym in self.picked:
+        for sym in self.stocks:                   # every stock: the simulator can re-pick with other criteria
             self._track_for_sim(today, sym)
         queue = [("EQ", st.eq_id) for st in self.stocks.values()]
         for st in self.stocks.values():          # the opening ATM pair and one strike either side
@@ -1012,13 +1103,13 @@ class Screener:
         self.feed.start()
 
     def _track_for_sim(self, day: date, symbol: str) -> None:
-        """Save a picked stock's ladder now and its bars from here on (the simulator re-runs them)."""
+        """Save a stock's ladder and its own bars for the simulator; option bars follow as strikes
+        become ATM (see st_step)."""
         st = self.stocks.get(symbol)
         if st is None:
             return
         self.store.save_st_meta(day, symbol, sim_meta(symbol, f"EQ:{st.eq_id}", st.fut["lot"], st.ladder))
-        for key in [f"EQ:{st.eq_id}"] + [f"FNO:{r[s]['security_id']}" for r in st.ladder for s in ("CE", "PE")]:
-            self.sim_keys.setdefault(key, -1)
+        self.sim_keys.setdefault(f"EQ:{st.eq_id}", -1)
 
     def _save_sim_bars(self, day: date, at: int) -> None:
         for key, last in list(self.sim_keys.items()):
@@ -1104,13 +1195,19 @@ class Screener:
         cfg = load_st_config(self._config_path())
         for sym, tracker in self.trackers.items():
             tracker.cfg = cfg                          # new entries use the latest saved settings
+        booked = sum(t.get("pnl") or 0 for t in self.store.st_trades(now.date()) if t.get("exit_at"))
         for tracker in step_order(list(self.trackers.values()), self.picked):
             sym = tracker.symbol
             open_elsewhere = sum(1 for t in self.trackers.values() if t is not tracker and t.position is not None)
+            free = capital_free(cfg.capital, booked, list(self.trackers.values()))
             state, evs = tracker.step(at, self.book, self.ltp.get, self.events.get(sym), self.picked.get(sym, {}),
-                                      self.pick_now.get(sym, set()), open_elsewhere)
+                                      self.pick_now.get(sym, set()), open_elsewhere, free)
+            booked += sum(ev.get("pnl") or 0 for ev in evs if ev["type"] == "exit")
             states.append(state)
             events += evs
+            for leg in (state.get("ce"), state.get("pe")):   # the simulator keeps every ATM pair's bars
+                if leg:
+                    self.sim_keys.setdefault(f"FNO:{leg['security_id']}", -1)
             for leg in (state.get("ce"), state.get("pe")):   # warm a newly chosen ATM pair first
                 if leg and f"FNO:{leg['security_id']}" not in self.warmed and ("FNO", leg["security_id"]) not in self.warm_queue:
                     self.warm_queue.insert(0, ("FNO", leg["security_id"]))
@@ -1170,7 +1267,7 @@ class Screener:
                 continue
             ladder = build_ladder(options[sym], expiry, bars.o[first], width=12)
             tracker = StockSt(sym, eq_key, ladder, lot)
-            for rung in (atm_strikes_used(tracker, book, day) if picks.get(sym) else []):
+            for rung in atm_strikes_used(tracker, book, day):     # every stock: the simulator may re-pick
                 for side in ("CE", "PE"):
                     sid = rung[side]["security_id"]
                     okey = f"FNO:{sid}"
@@ -1187,14 +1284,13 @@ class Screener:
             return (datetime.fromtimestamp(at * 60, IST) + timedelta(seconds=ST_SECOND)).isoformat()
         self.store.replace_st_day(day, [(stamp(at), states) for at, states in frames], trades, source="history")
         close = mkey(end)
-        for tracker in trackers:                  # the simulator's inputs: picked stocks only
-            if not picks.get(tracker.symbol):
-                continue
+        for tracker in trackers:                  # the simulator's inputs, for every stock
             self.store.save_st_meta(day, tracker.symbol, sim_meta(tracker.symbol, tracker.eq_key, tracker.lot, tracker.ladder))
-            keys = [tracker.eq_key] + [f"FNO:{r[s]['security_id']}" for r in tracker.ladder for s in ("CE", "PE")]
+            keys = [tracker.eq_key] + [f"FNO:{r[s]['security_id']}" for r in tracker.ladder for s in ("CE", "PE")
+                                       if f"FNO:{r[s]['security_id']}" in book.bars]
             for key in keys:
                 self.store.save_st_bars(day, key, bar_rows(book.bars.get(key), -1, close + 1))
-        result = dict(st_summary(trades, skipped), day=day.isoformat(), universe_from=which, stocks=len(trackers),
+        result = dict(st_summary(trades, skipped, cfg.capital), day=day.isoformat(), universe_from=which, stocks=len(trackers),
                       not_rebuilt=skipped_stocks)
         LOG.info("screener rebuilt %s: %s", day, result)
         return result
@@ -1221,7 +1317,6 @@ class Screener:
                          for r in results if "symbol" in r}
         for pick in new:                     # the Supertrend strategy may trade it from the next minute
             self.picked.setdefault(pick["symbol"], {}).setdefault(pick["direction"], mkey(now))
-            self._track_for_sim(now.date(), pick["symbol"])
         fno_q = quotes.get("NSE_FNO", {})
         self.store.save_oi(now.date(), {sid: _f(q.get("oi")) for sid, q in fno_q.items() if _f(q.get("oi")) is not None})
         self.store.set_status("scan", {"ok": True, "at": now.isoformat(), "market": "open",

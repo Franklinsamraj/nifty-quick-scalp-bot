@@ -314,6 +314,9 @@ class DashboardServer:
                 if not isinstance(configs, list) or not 1 <= len(configs) <= MAX_CONFIGS:
                     raise ValueError(f"send 1 to {MAX_CONFIGS} settings")
                 configs = [ExitConfig.from_dict(c).to_dict() for c in configs]
+                from .screener import PickCriteria
+                criteria = body.get("criteria")
+                criteria = PickCriteria.from_dict(criteria).to_dict() if criteria is not None else None
             except (ValueError, TypeError) as exc:
                 return JSONResponse({"ok": False, "error": str(exc)}, status_code=422)
             if not self._screener_sim_lock.acquire(blocking=False):
@@ -321,7 +324,7 @@ class DashboardServer:
                                     status_code=429)
             try:
                 request_json = json.dumps({"db": str(Path(self.store.path).parent / 'screener.sqlite3'),
-                                           "day": day.isoformat(), "configs": configs})
+                                           "day": day.isoformat(), "configs": configs, "criteria": criteria})
                 done = subprocess.run([sys.executable, "-m", "quick_scalp_live.screener_sim"], input=request_json,
                                       capture_output=True, text=True, timeout=90,
                                       preexec_fn=(lambda: os.nice(15)) if hasattr(os, "nice") else None)

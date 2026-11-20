@@ -260,7 +260,7 @@ def history_rows(raw: Any) -> list[tuple[int, float, float, float, float]]:
 
 # ---------------------------------------------------------------- exit settings
 LEVEL_KINDS = ("off", "pts", "rs", "pct")      # option points, rupees per lot, % of the capital deployed
-REENTRY_MODES = ("signal", "picked")
+REENTRY_MODES = ("signal", "aligned", "picked")
 
 
 @dataclass
@@ -276,8 +276,12 @@ class ExitConfig:
     be: float = 0.0
     partial_pct: int = 100        # % of the open lots booked at the target; the rest keeps trailing
     trail: bool = True            # the 15m-adaptive Supertrend exit
-    reenter: str = "signal"       # "picked": after a target, re-enter at once at the ATM while still a pick
-    max_open: int = 2             # paper positions open at once across all stocks; later signals are skipped
+    # re-entry on a stock already traded today: "signal" = whenever the entry rules align (the day's
+    # first pick is enough); "aligned" = the entry rules align AND the stock is still in the pick list;
+    # "picked" = straight after a target, at the ATM, while the stock is still in the pick list
+    reenter: str = "signal"
+    max_open: int = 2             # paper positions open at once across all stocks (0 = no limit)
+    capital: float = 0.0          # capital dedicated to stock options (0 = no pool): a trade needs room in it
 
     @classmethod
     def from_dict(cls, raw: dict | None) -> "ExitConfig":
@@ -288,9 +292,13 @@ class ExitConfig:
         cfg = cls(**raw)
         cfg.lots, cfg.partial_pct = int(cfg.lots), int(cfg.partial_pct)
         cfg.trail = bool(cfg.trail)
-        cfg.max_open = int(cfg.max_open)
-        if not 1 <= cfg.max_open <= 10:
-            raise ValueError("open positions at once must be 1 to 10")
+        cfg.max_open, cfg.capital = int(cfg.max_open), float(cfg.capital or 0)
+        if not 0 <= cfg.max_open <= 10:
+            raise ValueError("open positions at once must be 0 (no limit) to 10")
+        if cfg.capital < 0:
+            raise ValueError("capital cannot be negative")
+        if cfg.max_open == 0 and cfg.capital == 0:
+            raise ValueError("set a capital for stock options, or a limit on open positions")
         if not 1 <= cfg.lots <= 50:
             raise ValueError("lots must be 1 to 50")
         if not 1 <= cfg.partial_pct <= 100:
@@ -382,6 +390,7 @@ class StockSt:
         self.atm: dict | None = None
         self.position: Position | None = None
         self._last_skip: tuple[str, int] | None = None
+        self.entries = 0                                   # paper entries on this stock today
 
     @staticmethod
     def exit_tf(r15: Reading | None, side: str) -> int:
@@ -414,7 +423,25 @@ class StockSt:
                                  fills=list(trade.get("fills") or []), high=trade.get("high"), low=trade.get("low"),
                                  high_at=mkey(datetime.fromisoformat(trade["high_at"])) if trade.get("high_at") else None)
 
+    def _no_room(self, px: float, lot: int, open_elsewhere: int, capital_free: float | None) -> str | None:
+        """Why a new position cannot be taken now (open-position limit, or not enough capital), else None."""
+        cfg = self.cfg
+        if cfg.max_open and open_elsewhere >= cfg.max_open:
+            return f"{open_elsewhere} position{'' if open_elsewhere == 1 else 's'} open (max {cfg.max_open})"
+        need = px * lot * cfg.lots
+        if capital_free is not None and need > capital_free:
+            return f"needs ₹{need:,.0f}, ₹{max(0.0, capital_free):,.0f} free"
+        return None
+
+    def _skip(self, events: list[dict], side: str, at: int, rung: dict, px: float, why: str) -> str:
+        if self._last_skip != (side, at - 1):            # a signal that persists counts once
+            events.append({"type": "skipped", "symbol": self.symbol, "side": side, "at": hhmm(at),
+                           "strike": rung["strike"], "entry": px, "why": why})
+        self._last_skip = (side, at)
+        return f"signal skipped: {why}"
+
     def _open(self, side: str, rung: dict, at: int, px: float) -> Position:
+        self.entries += 1
         row, cfg, lot = rung[side], self.cfg, int(rung[side].get("lot") or self.lot)
         tgt, stp, be = (cfg.points(n, px, lot) for n in ("target", "stop", "be"))
         return Position(side, float(rung["strike"]), str(row["security_id"]), row.get("display") or "", lot, at, px, px,
@@ -444,7 +471,8 @@ class StockSt:
 
     def step(self, at: int, book: TrendBook, price: Callable[[str], float | None],
              event: str | None = None, picks: dict[str, int] | None = None,
-             picked_now: set[str] | None = None, open_elsewhere: int = 0) -> tuple[dict, list[dict]]:
+             picked_now: set[str] | None = None, open_elsewhere: int = 0,
+             capital_free: float | None = None) -> tuple[dict, list[dict]]:
         """Run the checks for the minute that has just closed (bars before ``at``).
 
         ``picks`` maps a direction (CE / PE) to the minute the screener picked the stock that
@@ -452,9 +480,10 @@ class StockSt:
         means no pick gate (tests of the Supertrend rules alone). ``picked_now`` is the set of
         directions the stock passes the pick gates in at the latest scan (for re-entry after a target).
         ``open_elsewhere`` counts the paper positions open in other stocks: no new entry once
-        that reaches ``cfg.max_open`` (the signal is reported as skipped).
+        that reaches ``cfg.max_open``; ``capital_free`` is what is left of the capital pool (``None``
+        = no pool): a position whose premium x lot size x lots does not fit is not taken. Either way
+        the signal is reported as skipped.
         """
-        room = open_elsewhere < self.cfg.max_open
         allowed = None if picks is None else {side for side, minute in picks.items() if minute < at}
         open_m = day_open(at)
         now_t = mtime(at).time()
@@ -540,16 +569,22 @@ class StockSt:
                               "fresh": bool(r and r.end >= at - OPTION_FRESH + 1), "ltp": price(okey)}
         gate = None
         signal = False
-        if (reenter_side and room and self.position is None and now_t < ENTRY_UNTIL and picked_now is not None
+        if (reenter_side and self.position is None and now_t < ENTRY_UNTIL and picked_now is not None
                 and reenter_side in picked_now and rung is not None and rung.get(reenter_side)):
             px = price(self.option_key(rung[reenter_side]))
             if px is not None and px > 0:
-                signal = True
-                self.position = self._open(reenter_side, rung, at, px)
-                events.append(dict(self._trade(self.position), type="entry",
-                                   signal=f"re-entry after the target: still a {reenter_side} pick, ATM {rung['strike']:g}"))
+                why = self._no_room(px, int(rung[reenter_side].get("lot") or self.lot), open_elsewhere, capital_free)
+                if why:
+                    gate = self._skip(events, reenter_side, at, rung, px, why)
+                else:
+                    signal = True
+                    self.position = self._open(reenter_side, rung, at, px)
+                    events.append(dict(self._trade(self.position), type="entry",
+                                       signal=f"re-entry after the target: still a {reenter_side} pick, ATM {rung['strike']:g}"))
         if self.position is not None:
             gate = None
+        elif gate:
+            pass                                           # the re-entry above was skipped
         elif now_t >= ENTRY_UNTIL:
             gate = "no new entries after 15:00"
         elif event:
@@ -562,6 +597,9 @@ class StockSt:
             gate = "not aligned: " + " · ".join(f"{tf}m {_trend_word(t)}" for tf, t in zip(ALIGN_TFS, trends))
         elif allowed is not None and direction not in allowed:
             gate = f"Supertrend says {direction}, the pick was {'/'.join(sorted(allowed))}"
+        elif (self.cfg.reenter == "aligned" and self.entries and picked_now is not None
+              and direction not in picked_now):
+            gate = "re-entry needs the stock still in the pick list"
         elif rung is None or set(legs) != {"CE", "PE"}:
             gate = "no ATM option pair"
         else:
@@ -584,12 +622,8 @@ class StockSt:
                 px = price(self.option_key(row))
                 if px is None or px <= 0:
                     gate = f"no {direction} price"
-                elif not room:
-                    gate = f"signal skipped: {open_elsewhere} positions open (max {self.cfg.max_open})"
-                    if self._last_skip != (direction, at - 1):    # a signal that persists counts once
-                        events.append({"type": "skipped", "symbol": self.symbol, "side": direction, "at": hhmm(at),
-                                       "strike": rung["strike"], "entry": px, "open": open_elsewhere})
-                    self._last_skip = (direction, at)
+                elif why := self._no_room(px, int(row.get("lot") or self.lot), open_elsewhere, capital_free):
+                    gate = self._skip(events, direction, at, rung, px, why)
                 else:
                     signal = True
                     self.position = self._open(direction, rung, at, px)
@@ -651,24 +685,37 @@ def replay_day(day: date, trackers: list[StockSt], book: TrendBook,
     trades: dict[tuple[str, str], dict] = {}
     events_by_symbol = events_by_symbol or {}
     skipped: list[dict] = []
+    pool = trackers[0].cfg.capital if trackers else 0.0
+    booked = 0.0
     for at in session_minutes(day):
         states = []
         for tracker in step_order(trackers, picks):
             open_elsewhere = sum(1 for t in trackers if t is not tracker and t.position is not None)
+            free = capital_free(pool, booked, trackers)
             state, events = tracker.step(at, book, lambda key, at=at: book.fill_price(key, at),
                                          events_by_symbol.get(tracker.symbol),
                                          None if picks is None else picks.get(tracker.symbol, {}),
-                                         picked_now(tracker.symbol, at) if picked_now else None, open_elsewhere)
+                                         picked_now(tracker.symbol, at) if picked_now else None, open_elsewhere, free)
             states.append(state)
             for ev in events:          # an exit carries the entry fields too; the entry adds the signal
                 if ev["type"] == "skipped":
                     skipped.append(ev)
                     continue
+                if ev["type"] == "exit":
+                    booked += ev.get("pnl") or 0.0
                 trades.setdefault((ev["symbol"], ev["entry_at"]), {}).update(
                     {k: v for k, v in ev.items() if k != "type"})
         if keep_frames:
             frames.append((at, sorted(states, key=lambda s: s["symbol"])))
     return frames, list(trades.values()), skipped
+
+
+def capital_free(pool: float, booked: float, trackers: list[StockSt]) -> float | None:
+    """What is left of the capital pool: the pool plus booked P&L, less the capital open positions tie up."""
+    if not pool:
+        return None
+    locked = sum(t.position.entry * t.position.lot * t.position.lots for t in trackers if t.position is not None)
+    return pool + booked - locked
 
 
 def step_order(trackers: list[StockSt], picks: dict[str, dict[str, int]] | None) -> list[StockSt]:
@@ -680,8 +727,8 @@ def step_order(trackers: list[StockSt], picks: dict[str, dict[str, int]] | None)
 
 
 def capital_of(trade: dict) -> float:
-    """Capital one paper trade used: entry premium x lot size (an option buyer pays only the premium)."""
-    return float(trade.get("capital") or (trade.get("entry") or 0) * (trade.get("lot") or 0))
+    """Capital one paper trade used: entry premium x lot size x lots (an option buyer pays only the premium)."""
+    return float(trade.get("capital") or (trade.get("entry") or 0) * (trade.get("lot") or 0) * (trade.get("lots") or 1))
 
 
 def peak_capital(trades: list[dict]) -> float:
@@ -698,7 +745,25 @@ def peak_capital(trades: list[dict]) -> float:
     return round(peak)
 
 
-def summary(trades: list[dict], skipped: list[dict] | None = None) -> dict[str, Any]:
+def pool_stats(trades: list[dict], pool: float) -> dict[str, Any]:
+    """The capital pool through the day: start, end, return % and the least that was free."""
+    if not pool:
+        return {}
+    moves = []
+    for t in trades:
+        moves.append((t["entry_at"], 1, -capital_of(t), 0.0))
+        if t.get("exit_at"):
+            moves.append((t["exit_at"], 0, capital_of(t), t.get("pnl") or 0.0))
+    free = lowest = pool
+    for _, _, cap, pnl in sorted(moves):
+        free += cap + pnl
+        lowest = min(lowest, free)
+    end = pool + sum(t.get("pnl") or 0 for t in trades if t.get("exit_at"))
+    return {"pool": round(pool), "pool_end": round(end), "pool_return_pct": round((end / pool - 1) * 100, 2),
+            "pool_lowest_free": round(lowest)}
+
+
+def summary(trades: list[dict], skipped: list[dict] | None = None, pool: float = 0.0) -> dict[str, Any]:
     closed = [t for t in trades if t.get("exit_at")]
     wins = [t for t in closed if (t.get("pnl") or 0) > 0]
     caps = [capital_of(t) for t in trades]
@@ -710,7 +775,7 @@ def summary(trades: list[dict], skipped: list[dict] | None = None) -> dict[str, 
             "capital_max": round(max(caps)) if caps else None,
             "capital_peak": peak_capital(trades) if trades else None,
             "max_pnl": round(sum(t.get("max_pnl") or 0 for t in closed), 2),   # had every trade exited at its high
-            "skipped": len(skipped or [])}
+            "skipped": len(skipped or []), **pool_stats(trades, pool)}
 
 
 RULES = {"period": PERIOD, "multiplier": MULTIPLIER, "align": list(ALIGN_TFS), "needs_pick": True,

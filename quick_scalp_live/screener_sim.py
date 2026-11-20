@@ -18,44 +18,52 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from .screener import ScreenerStore
-from .screener_st import ExitConfig, StockSt, TrendBook, replay_day, summary
+from .screener import PickCriteria, ScreenerStore
+from .screener_st import ExitConfig, StockSt, TrendBook, hhmm, replay_day, summary
 
 MAX_CONFIGS = 40
 
 
-def load(store: ScreenerStore, day: date):
-    """Book, trackers' metadata, picks and the per-minute pick list for a saved day."""
+def load(store: ScreenerStore, day: date, crit: PickCriteria | None = None):
+    """Book, stocks' metadata, picks and the per-minute pick list for a saved day."""
     metas, bars = store.sim_data(day)
     book = TrendBook()
     for key, rows in bars.items():
         book.of(key).merge(rows)
-    return book, metas, store.pick_minutes(day), store.picked_now_lookup(day)
+    picks, picked_now = store.pick_timeline(day, crit)
+    return book, metas, picks, picked_now
 
 
-def run(db_path: Path, day: date, configs: list[dict[str, Any]]) -> dict[str, Any]:
+def run(db_path: Path, day: date, configs: list[dict[str, Any]], criteria: dict | None = None) -> dict[str, Any]:
     if not configs or len(configs) > MAX_CONFIGS:
         raise ValueError(f"send 1 to {MAX_CONFIGS} settings")
     parsed = [ExitConfig.from_dict(c) for c in configs]
+    crit = PickCriteria.from_dict(criteria) if criteria is not None else None
     store = ScreenerStore(db_path)
-    book, metas, picks, picked_now = load(store, day)
+    book, metas, picks, picked_now = load(store, day, crit)
+    pick_list = sorted(({"symbol": sym, "side": side, "at": hhmm(minute)} for sym, sides in picks.items()
+                        for side, minute in sides.items()), key=lambda p: (p["at"], p["symbol"]))
+    missing = sorted(sym for sym in picks if sym not in metas)
     if not metas:
-        return {"ok": True, "day": day.isoformat(), "available": False, "results": [],
-                "detail": "No picked stock has saved 1-minute bars for this day."}
+        return {"ok": True, "day": day.isoformat(), "available": False, "results": [], "picks": pick_list,
+                "detail": "No saved 1-minute bars for this day."}
     results = []
     for cfg in parsed:
-        trackers = [StockSt(m["symbol"], m["eq_key"], m["ladder"], int(m["lot"]), cfg) for m in metas.values()]
+        trackers = [StockSt(m["symbol"], m["eq_key"], m["ladder"], int(m["lot"]), cfg)
+                    for m in metas.values() if m["symbol"] in picks]       # only picked stocks can trade
         _, trades, skipped = replay_day(day, trackers, book, picks=picks, picked_now=picked_now, keep_frames=False)
         trades.sort(key=lambda t: t["entry_at"])
-        results.append({"config": cfg.to_dict(), "summary": summary(trades, skipped), "trades": trades,
+        results.append({"config": cfg.to_dict(), "summary": summary(trades, skipped, cfg.capital), "trades": trades,
                         "skipped": skipped})
-    return {"ok": True, "day": day.isoformat(), "available": True, "stocks": sorted(metas), "results": results}
+    return {"ok": True, "day": day.isoformat(), "available": True, "stocks": sorted(s for s in metas if s in picks),
+            "picks": pick_list, "missing": missing, "criteria": (crit or PickCriteria()).to_dict(), "results": results}
 
 
 def main() -> None:
     request = json.loads(sys.stdin.read() or "{}")
     try:
-        out = run(Path(request["db"]), date.fromisoformat(request["day"]), request.get("configs") or [{}])
+        out = run(Path(request["db"]), date.fromisoformat(request["day"]), request.get("configs") or [{}],
+                  request.get("criteria"))
     except (KeyError, ValueError) as exc:
         out = {"ok": False, "error": str(exc)}
     sys.stdout.write(json.dumps(out, default=str))

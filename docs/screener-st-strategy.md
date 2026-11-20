@@ -43,11 +43,17 @@ All Supertrends are (21,1) on completed candles, aligned to 09:15.
    - Neither fill includes the bid/ask spread. Charges are an NSE option round trip
      (`record.estimate_costs`).
    - **Capital** is the entry premium × lot size × lots, all an option buyer pays.
-6. **At most 2 positions open at once** (`max_open`, 1–10, set from the simulator). Each
-   minute, stocks already in a trade are checked first (their exits free a slot), then
-   picked stocks in order of their pick time. A signal that finds every slot taken is
-   reported as *skipped* ("signal skipped: 2 positions open"), counted in the status and in
-   the simulator.
+6. **Room for a new position:**
+   - **Open-position limit** (`max_open`): 2 by default, 0 means no limit.
+   - **Capital pool** (`capital`, ₹; 0 means no pool): a trade is taken only if its premium
+     × lot size × lots fits in what is free. Free capital is the pool plus booked P&L, minus
+     the capital that open positions tie up. With a pool set, the open-position limit can be
+     "no limit", so the capital decides how many trades run.
+   - **Order:** each minute, stocks already in a trade are checked first (their exits free
+     room), then picked stocks in order of their pick time.
+   - **Skipped signals:** a signal that finds no room is reported as *skipped*, with the
+     reason ("2 positions open (max 2)", "needs ₹25,000, ₹15,000 free"). It is counted once
+     even if it persists for several minutes.
 7. **The high after entry** (and the low) of the option is logged on every paper trade,
    with its time and the points and rupees it would have made: the "High after entry"
    column.
@@ -57,7 +63,7 @@ Not included from N2: the index 1m entry check and retrace.
 ## Exit settings (`ExitConfig`)
 
 Defaults are the plain rules above: 1 lot, no target, no stop, the 15m-adaptive trail,
-re-entry only on a new signal, at most 2 open.
+re-entry whenever the entry rules align, at most 2 open, no capital pool.
 
 - **Target / stop-loss / breakeven** in option points, rupees per lot (÷ lot size) or % of
   the capital deployed (entry premium × %). They are checked on each completed 1-minute
@@ -66,9 +72,12 @@ re-entry only on a new signal, at most 2 open.
   after the gain is reached.
 - **Book at the target:** all lots, or a share of them (½, ⅓, ¼, rounded up to at least
   1). The rest stays on the trail, or runs to 15:20 with the trail off.
-- **After a target:** wait for a new signal (default), or **re-enter at once at the current
-  ATM strike** while the stock still passes every pick gate in the same direction at the
-  latest scan. This applies after a trade in which a target was booked.
+- **Re-entry** on a stock already traded that day:
+  - `signal` (default): whenever the entry rules align; the day's first pick is enough.
+  - `aligned`: the entry rules align **and** the stock is still in the pick list. The latest
+    scan must pass every pick gate in the same direction.
+  - `picked`: straight after a trade in which a target was booked, at the current ATM
+    strike, while the stock is still in the pick list. No other check applies.
 - **Trail:** the 15m-adaptive Supertrend exit can be turned off.
 
 The live paper strategy reads these settings from `runtime/screener_st_config.json` every
@@ -84,10 +93,19 @@ capital. Two more tools:
 - **Compare targets × stops** runs a 6 × 6 grid in the chosen units. Clicking a cell loads
   those settings.
 - **Use for the paper strategy** saves the settings for the live paper strategy.
+- **Pick criteria** re-derive the day's picks from each minute's saved scan. The criteria
+  are: the score threshold, how many of the 6 components must agree, the strength from
+  which a component counts, the maximum ATM spread, the minimum option lots traded,
+  whether corporate-event stocks are skipped, and the six component weights. At the live
+  screener's values, the actual picks are used. A stock whose lean flips under new weights
+  has no saved quote for the other side, so it is not picked. The criteria apply only to
+  the simulation; the live screener's gates are unchanged.
+- **The pool** is shown in the results as the capital at the end, the return % and the
+  lowest free capital.
 
-Inputs are stored in `st_bars` and `st_meta`, kept 20 days. They are saved live from the
-pick onwards: 1-minute bars with warm-up history for each picked stock and its whole
-strike ladder, plus the ladder itself. A rebuild saves them too. The dashboard runs
+Inputs are stored in `st_bars` and `st_meta`, kept 20 days, for **every** stock in the
+universe: its 1-minute bars with warm-up history, the bars of each option strike that was
+ATM during the day, and its strike ladder. They are saved live and by a rebuild. The dashboard runs
 `python -m quick_scalp_live.screener_sim` as a separate process at nice 15, one run at a
 time (timeout 90 s), so a simulation never holds the trading process's interpreter.
 
