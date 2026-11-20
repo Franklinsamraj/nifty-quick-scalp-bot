@@ -357,6 +357,11 @@ tr.trow{cursor:pointer}tr.trow:hover td{background:var(--soft)}
 .hero .hmood{grid-column:1/-1;color:var(--muted);font-size:12px}
 .hero .hrow{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;min-width:0}
 .hero .hbig{font-size:34px;font-weight:900;line-height:1.05;font-variant-numeric:tabular-nums;letter-spacing:-.5px}
+.hero .hfig{display:flex;flex-direction:column;gap:1px;min-width:0}
+.hero .hfig .hk{font:700 10px var(--mono);letter-spacing:.9px;text-transform:uppercase;color:var(--muted)}
+.hero .hfig.sub{padding-left:14px;border-left:1px solid var(--border)}
+.hero .hfig.sub b{font-size:24px;font-weight:800;line-height:1.1;font-variant-numeric:tabular-nums}
+.hero .hfig small{color:var(--muted);font-size:11.5px;font-variant-numeric:tabular-nums}
 .hero .badge{border:1px solid currentColor;border-radius:8px;padding:2px 9px;font:800 11px var(--mono);letter-spacing:1px}
 .hero .hline{grid-column:1/-1;color:var(--muted);font-size:12.5px;font-variant-numeric:tabular-nums;display:flex;flex-wrap:wrap;gap:2px 14px}
 .hero .hline b{color:var(--text)}
@@ -1997,7 +2002,8 @@ function renderHome(models,status){
   var trades=todayTrades(status),closed=trades.filter(function(t){return t.status==='CLOSED'}),open=trades.filter(function(t){return t.status!=='CLOSED'});
   var led=(status.pnl_by_mode||{})[view]||{};
   var sig=JSON.stringify([view,trades.map(function(t){return [t.trade_id,t.status,t.profit_loss,t.ltp]}),led.total_pnl,led.total_pnl_high,led.total_pnl_low,
-    models.map(function(m){return [m.def.key,m.net,m.pos&&m.pos.last_price]}),status.index_prices]);
+    models.map(function(m){return [m.def.key,m.net,m.pos&&m.pos.last_price]}),status.index_prices,
+    ['approx_pnl_after_charges','estimated_charges','overall_pnl','approx_pnl_after_charges_peak','error'].map(function(k){return (status.dhan_account||{})[k]})]);
   if(sig===homeSig)return;homeSig=sig;
   renderHero(led,closed,open);
   renderInsights(closed,open,led,status);
@@ -2009,14 +2015,23 @@ function renderHome(models,status){
 }
 function renderHero(led,closed,open){
   var net=num(led.total_pnl)||0,booked=num(led.realized_pnl)||0,floating=num(led.open_pnl)||0;
+  // Live: the Dhan account P&L after today's charges is the headline; before charges sits beside it.
+  var acc=(view==='live'&&lastStatus&&lastStatus.dhan_account)||{},after=view==='live'&&!acc.error?num(acc.approx_pnl_after_charges):null;
+  var charges=num(acc.estimated_charges),dhan=num(acc.overall_pnl),afterPeak=num(acc.approx_pnl_after_charges_peak),main=after!==null?after:net;
   var hi=num(led.total_pnl_high),lo=num(led.total_pnl_low);
   var kept=hi!==null&&hi>0?Math.max(0,Math.min(100,net/hi*100)):null,g=closed.length||open.length?grade(kept):null;
-  var badge=!closed.length&&!open.length?['CLEAN SLATE','']:net>0&&kept!==null&&kept>=70?['IN FORM','pos']:net>0?['IN THE GREEN','pos']:net<0?['IN THE RED','neg']:['FLAT',''];
+  var badge=!closed.length&&!open.length?['CLEAN SLATE','']:main>0&&kept!==null&&kept>=70?['IN FORM','pos']:main>0?['IN THE GREEN','pos']:main<0?['IN THE RED','neg']:['FLAT',''];
   var wins=closed.filter(function(t){return (num(t.profit_loss)||0)>0}).length;
   var mood=!closed.length&&!open.length?'Clean slate — waiting for the first signal.':
     (open.length?open.length+' open · ':'')+closed.length+' closed today'+(closed.length?' · '+wins+' won, '+(closed.length-wins)+' lost':'');
   setHtml($('hero'),'<div class="hmood">'+esc(mood)+' · '+esc(view.toUpperCase())+'</div>'+
-    '<div class="hrow"><span class="badge '+badge[1]+'">'+badge[0]+'</span><b class="hbig '+cls(net)+'">'+esc(sgn(net))+'</b></div>'+
+    '<div class="hrow"><span class="badge '+badge[1]+'">'+badge[0]+'</span>'+
+      (after!==null
+        ?'<div class="hfig" title="Dhan account P&amp;L minus the estimated charges for today"><span class="hk">P&amp;L after charges</span><b class="hbig '+cls(after)+'">'+esc(sgn(after))+'</b>'+
+           (afterPeak!==null?'<small>peak '+esc(sgn(afterPeak))+'</small>':'')+'</div>'+
+         '<div class="hfig sub" title="Booked + floating on the live bot trades, before charges"><span class="hk">Before charges</span><b class="'+cls(net)+'">'+esc(sgn(net))+'</b>'+
+           '<small>charges '+(charges===null?'pending':esc(inr(charges,2)))+(dhan!==null&&Math.abs(dhan-net)>=1?' · Dhan '+esc(sgn(dhan))+' incl. manual':'')+'</small></div>'
+        :'<b class="hbig '+cls(net)+'">'+esc(sgn(net))+'</b>')+'</div>'+
     (g?'<div class="grade '+(g<='B'?'pos':g==='C'?'warnc':'neg')+'" title="Kept '+kept.toFixed(0)+'% of the day\'s high: A ≥80%, B ≥60%, C ≥40%, D ≥20%">'+g+'</div>':'')+
     '<div class="hline"><span>booked <b class="'+cls(booked)+'">'+esc(sgn(booked))+'</b></span><span>floating <b class="'+cls(floating)+'">'+esc(sgn(floating))+'</b></span>'+
     (hi!==null?'<span>▲ high <b class="'+cls(hi)+'">'+esc(sgn(hi))+'</b> '+esc(hhmm(led.total_pnl_high_at))+'</span>':'')+
