@@ -300,7 +300,8 @@ class StockSt:
     def _trade(self, position: Position) -> dict:
         return {"symbol": self.symbol, "side": position.side, "strike": position.strike,
                 "security_id": position.security_id, "display": position.display, "lot": position.lot,
-                "entry_at": mtime(position.entry_at).isoformat(), "entry": position.entry}
+                "entry_at": mtime(position.entry_at).isoformat(), "entry": position.entry,
+                "capital": round(position.entry * position.lot, 2)}     # premium x lot: all a buyer pays
 
     def step(self, at: int, book: TrendBook, price: Callable[[str], float | None],
              event: str | None = None, picks: dict[str, int] | None = None) -> tuple[dict, list[dict]]:
@@ -413,7 +414,11 @@ class StockSt:
                                               f"15m·5m·3m {'green' if direction == 'CE' else 'red'}, "
                                               f"{direction} 1m green, {other} 1m red"))
         pos = self.position
-        state = {"symbol": self.symbol, "at": hhmm(at), "price": spot,
+        lean = pos.side if pos else direction
+        lean_leg = legs.get(lean) if lean else None
+        lean_px = pos.entry if pos else (lean_leg and (lean_leg["ltp"] or lean_leg["close"]))
+        state = {"symbol": self.symbol, "at": hhmm(at), "price": spot, "lot": self.lot,
+                 "capital": round(lean_px * (pos.lot if pos else self.lot)) if lean_px else None,
                  "t": {**tf_state, "1": reads[1].trend if reads[1] else None},
                  "v": {str(tf): (round(reads[tf].value, 2) if reads[tf] and reads[tf].value is not None else None)
                        for tf in (15, 5, 3, 1)},
@@ -471,13 +476,36 @@ def replay_day(day: date, trackers: list[StockSt], book: TrendBook,
     return frames, list(trades.values())
 
 
+def capital_of(trade: dict) -> float:
+    """Capital one paper trade used: entry premium x lot size (an option buyer pays only the premium)."""
+    return float(trade.get("capital") or (trade.get("entry") or 0) * (trade.get("lot") or 0))
+
+
+def peak_capital(trades: list[dict]) -> float:
+    """Most capital tied up at one time if every signal had been taken (an exit frees it first)."""
+    moves = []
+    for t in trades:
+        moves.append((t["entry_at"], 1, capital_of(t)))
+        if t.get("exit_at"):
+            moves.append((t["exit_at"], 0, -capital_of(t)))
+    held = peak = 0.0
+    for _, _, amount in sorted(moves):
+        held += amount
+        peak = max(peak, held)
+    return round(peak)
+
+
 def summary(trades: list[dict]) -> dict[str, Any]:
     closed = [t for t in trades if t.get("exit_at")]
     wins = [t for t in closed if (t.get("pnl") or 0) > 0]
+    caps = [capital_of(t) for t in trades]
     return {"trades": len(closed), "open": len(trades) - len(closed), "wins": len(wins),
             "pnl": round(sum(t.get("pnl") or 0 for t in closed), 2),
             "pts": round(sum(t.get("pts") or 0 for t in closed), 2),
-            "charges": round(sum(t.get("charges") or 0 for t in closed), 2)}
+            "charges": round(sum(t.get("charges") or 0 for t in closed), 2),
+            "capital_avg": round(sum(caps) / len(caps)) if caps else None,
+            "capital_max": round(max(caps)) if caps else None,
+            "capital_peak": peak_capital(trades) if trades else None}
 
 
 RULES = {"period": PERIOD, "multiplier": MULTIPLIER, "align": list(ALIGN_TFS), "needs_pick": True,

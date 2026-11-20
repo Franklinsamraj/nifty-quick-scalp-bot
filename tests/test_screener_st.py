@@ -427,3 +427,17 @@ def test_ticker_packets_carry_the_segment():
     ticks = S.parse_ticker_packets(eq + other + fno)
     assert [(k, p) for k, _, p in ticks] == [("EQ:1333", 1610.5), ("FNO:1333", 12.25)]
     assert ticks[0][1] == at(DAY, 10, 0, 5)
+
+
+def test_capital_for_one_lot_and_peak_capital_at_once():
+    tr, book = T.StockSt("X", "EQ:1", LADDER, 500), Book()
+    now = m(DAY, 10, 0)
+    aligned(book, now)
+    state, events = tr.step(now, book, {"FNO:C1000": 20.5, "FNO:P1000": 17.9}.get)
+    assert events[0]["capital"] == 20.5 * 500 and state["capital"] == round(20.5 * 500) and state["lot"] == 500
+    trades = [dict(entry_at="2026-11-20T10:00", exit_at="2026-11-20T10:30", entry=20.0, lot=500, pnl=1),
+              dict(entry_at="2026-11-20T10:10", exit_at="2026-11-20T10:20", entry=10.0, lot=300, pnl=-1),
+              dict(entry_at="2026-11-20T10:30", exit_at="2026-11-20T11:00", entry=40.0, lot=250, pnl=1)]
+    s = T.summary(trades)
+    # 10:10-10:20 both open: 10,000 + 3,000; at 10:30 the first exits before the third enters
+    assert (s["capital_avg"], s["capital_max"], s["capital_peak"]) == (7667, 10000, 13000)
