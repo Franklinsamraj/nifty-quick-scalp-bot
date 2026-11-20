@@ -118,6 +118,10 @@ table.grid td.cell{cursor:pointer;font-weight:700}
 table.grid td.cell:hover{outline:2px solid var(--accent)}
 table.grid td.best{outline:2px solid var(--gold)}
 .fills{display:block;color:var(--muted);font-size:11px}
+.nextcfg{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;border:1px dashed var(--border);border-radius:10px;padding:8px 12px;margin:0 0 10px;font-size:12.5px}
+.nextcfg b{color:var(--text)}
+.plan{white-space:nowrap;font-size:12px}.plan small{display:block}
+td.no{white-space:nowrap;font:700 11px var(--mono);color:var(--muted)}
 h3.sub{margin:14px 0 6px;font:800 11px var(--mono);letter-spacing:1.2px;text-transform:uppercase;color:var(--muted)}
 </style>
 </head>
@@ -159,12 +163,13 @@ h3.sub{margin:14px 0 6px;font:800 11px var(--mono);letter-spacing:1.2px;text-tra
       <label>Lots per trade<input type="number" name="lots" min="1" max="50" step="1" value="1"></label>
       <label>Open at once (max)<select name="max_open"><option value="1">1</option><option value="2" selected>2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select></label>
       <label>Target<span class="pair"><select name="target_kind"><option value="off">Off</option><option value="pct" selected>% of capital</option><option value="pts">Points</option><option value="rs">₹ per lot</option></select><input type="number" name="target" min="0" step="any" value="10"></span></label>
-      <label>Stop-loss<span class="pair"><select name="stop_kind"><option value="off">Off</option><option value="pct">% of capital</option><option value="pts">Points</option><option value="rs">₹ per lot</option></select><input type="number" name="stop" min="0" step="any" value="5"></span></label>
+      <label title="% of capital: exit the trade once it is down this share of the capital it deployed (premium x lot size), e.g. 20 or 30">Stop-loss<span class="pair"><select name="stop_kind"><option value="off">Off</option><option value="pct" selected>% of capital</option><option value="pts">Points</option><option value="rs">₹ per lot</option></select><input type="number" name="stop" min="0" step="any" value="20"></span></label>
       <label>Breakeven after<span class="pair"><select name="be_kind"><option value="off">Off</option><option value="pct">% of capital</option><option value="pts">Points</option><option value="rs">₹ per lot</option></select><input type="number" name="be" min="0" step="any" value="5"></span></label>
       <label>Book at the target<select name="partial_pct"><option value="100">All lots</option><option value="50">Half the lots</option><option value="34">A third</option><option value="25">A quarter</option></select></label>
       <label>After a target<select name="reenter"><option value="signal">Wait for a new signal</option><option value="picked">Re-enter at once (ATM) while still a pick</option></select></label>
       <label class="chk"><input type="checkbox" name="trail" checked> Trail the rest on the 15m-adaptive Supertrend</label>
     </form>
+    <div class="nextcfg" id="nextCfg"></div>
     <div class="simacts">
       <button type="button" class="pbtn play" id="simRun">Run</button>
       <button type="button" class="pbtn" id="simGridBtn" title="Every target against every stop, in the units chosen above">Compare targets × stops</button>
@@ -357,6 +362,29 @@ function rowCapital(r){
   return px!==null&&lot?px*lot:null;
 }
 function tradeCapital(t){return num(t.capital)!==null?num(t.capital):(num(t.entry)||0)*(num(t.lot)||0)*(num(t.lots)||1)}
+// The active exit settings (what the next paper entry uses), loaded from the server.
+var activeCfg=null;
+function loadActiveCfg(){fetch('/api/screener/st-config',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){if(j&&j.config){activeCfg=j.config;drawNextCfg();if(data)drawSt()}}).catch(function(){})}
+function levelPts(kind,value,entry,lot){return kind==='pts'?value:kind==='rs'?(lot?value/lot:null):kind==='pct'?entry*value/100:null}
+function planFor(cfg,entry,lot){
+  var t=levelPts(cfg.target_kind,cfg.target,entry,lot),sl=levelPts(cfg.stop_kind,cfg.stop,entry,lot),be=levelPts(cfg.be_kind,cfg.be,entry,lot);
+  return {target:t?entry+t:null,stop:sl&&sl<entry?entry-sl:null,be:be?entry+be:null,capital:entry*lot*(cfg.lots||1),
+    win:t?t*lot*(cfg.lots||1):null,loss:sl&&sl<entry?sl*lot*(cfg.lots||1):null}}
+function planCell(r){
+  if(r.pos||!activeCfg||!r.picks||!Object.keys(r.picks).length)return '<span class="dim">—</span>';
+  var side=Object.keys(r.picks)[0],leg=side==='CE'?r.ce:r.pe,px=leg?(num(leg.ltp)!==null?num(leg.ltp):num(leg.close)):null,lot=lotOf(r);
+  if(px===null||!lot)return '<span class="dim">—</span>';
+  var pl=planFor(activeCfg,px,lot);
+  return '<span class="plan"><span class="dir '+esc(side)+'">'+esc(side)+'</span> ≈'+inr(px,2)+' → '+(pl.target?'T '+Number(pl.target).toFixed(2):'no T')+' · '+(pl.stop?'SL '+Number(pl.stop).toFixed(2):'no SL')+
+    '<small>'+inr(pl.capital)+' deployed'+(pl.win?' · +'+inr(pl.win):'')+(pl.loss?' / −'+inr(pl.loss):'')+'</small></span>';
+}
+function drawNextCfg(){
+  var c=activeCfg;if(!c){$('nextCfg').innerHTML='';return}
+  $('nextCfg').innerHTML='<span><b>Next paper entries use:</b> '+esc(cfgText(c))+'</span>'+
+    (c.stop_kind==='pct'?'<span class="dim">exit if the trade is down '+esc(c.stop)+'% of its capital</span>':'')+
+    '<button type="button" class="pbtn" id="loadCfg">Load into the simulator</button>';
+}
+$('simPanel').addEventListener('click',function(e){if(e.target&&e.target.id==='loadCfg'&&activeCfg){setForm(activeCfg);store(SIM_KEY,JSON.stringify(simForm()));simSay('','Loaded the paper strategy\'s settings.')}});
 function stRank(r){return r.pos?0:r.signal?1:picked(r)?(r.dir?2:3):4}
 function stRows(){
   var st=(data&&data.st)||{},q=state.q.trim().toUpperCase();
@@ -368,11 +396,13 @@ function stRows(){
 }
 // Paper trades: capital, the high made after entry, every booking, net after charges.
 function tradeTable(list){
-  return '<div class="scroll"><table class="st"><thead><tr><th>Stock</th><th>Contract</th><th>In</th><th class="n">Entry</th><th class="n" title="Premium x lot size x lots at entry">Capital</th>'+
+  var order=list.slice().sort(function(a,b){return String(a.entry_at).localeCompare(String(b.entry_at))||String(a.symbol).localeCompare(String(b.symbol))});
+  var no=function(t){return order.indexOf(t)+1};
+  return '<div class="scroll"><table class="st"><thead><tr><th>#</th><th>Stock</th><th>Contract</th><th>In</th><th class="n">Entry</th><th class="n" title="Premium x lot size x lots at entry">Capital</th>'+
     '<th class="n" title="The option\'s high after entry, and when">High after entry</th><th>Out</th><th class="n">Exit</th><th class="n">Pts</th><th class="n">Net ₹</th><th>Exit</th></tr></thead><tbody>'+
     list.map(function(t){var open=!t.exit_at,px=open?t.mark:t.exit,pts=open?(num(t.mark)!==null?t.mark-t.entry:null):t.pts,lots=num(t.lots)||1;
       var hi=num(t.high),mx=hi!==null?hi-t.entry:null,fills=t.fills||[];
-      return '<tr><td><b>'+esc(t.symbol)+'</b></td><td><span class="dir '+esc(t.side)+'">'+esc(t.side)+'</span> '+esc(t.strike)+'<small>'+lots+' × lot '+esc(t.lot)+'</small></td>'+
+      return '<tr><td class="no">Trade '+no(t)+'</td><td><b>'+esc(t.symbol)+'</b></td><td><span class="dir '+esc(t.side)+'">'+esc(t.side)+'</span> '+esc(t.strike)+'<small>'+lots+' × lot '+esc(t.lot)+'</small></td>'+
         '<td>'+esc(hm(t.entry_at))+'</td><td class="n">'+inr(t.entry,2)+'</td><td class="n">'+inr(tradeCapital(t))+'</td>'+
         '<td class="n">'+(hi!==null?inr(hi,2)+'<small class="'+cls(mx)+'">'+(mx>0?'+':'')+mx.toFixed(2)+' pts'+(t.high_at?' · '+esc(hm(t.high_at)):'')+'</small>':'<span class="dim">—</span>')+'</td>'+
         '<td>'+(open?'<span class="dim">open</span>':esc(hm(t.exit_at)))+'</td>'+
@@ -398,7 +428,7 @@ function drawSt(){
   var rows=stRows();
   if(!(st.rows||[]).length){$('stOut').innerHTML='<div class="empty">'+(data.trading_date?'No Supertrend states for this day'+(data.at?' by '+esc(data.at):'')+'. The strategy checks every minute from 09:16 once the screener has its candles (after the next deploy, or rebuilt from history for a past day).':'No data yet.')+'</div>'}
   else if(!rows.length)$('stOut').innerHTML='<div class="empty">'+(state.stPicked&&!(st.rows||[]).some(picked)?'No smart-money pick '+(isLive()?'yet today':'by this minute')+'. The Supertrend rules apply only to picked stocks; untick “picked stocks only” to see all 40.':'No stock matches these filters.')+'</div>';
-  else $('stOut').innerHTML='<div class="scroll"><table class="st"><thead><tr><th>Stock</th><th title="Smart-money pick: direction and minute. Only picked stocks trade, only that way.">Pick</th><th class="n">Price</th><th title="Completed 15-minute Supertrend (21,1)">15m</th><th>5m</th><th>3m</th><th title="Shown for reference; not an entry check">1m</th><th>Lean</th><th class="n">ATM</th><th class="n" title="One lot of the ATM option on the side it would buy (or holds): premium x lot size. An option buyer pays only the premium; charges extra.">1 lot ₹</th><th>CE 1m</th><th>PE 1m</th><th>Status</th></tr></thead><tbody>'+
+  else $('stOut').innerHTML='<div class="scroll"><table class="st"><thead><tr><th>Stock</th><th title="Smart-money pick: direction and minute. Only picked stocks trade, only that way.">Pick</th><th class="n">Price</th><th title="Completed 15-minute Supertrend (21,1)">15m</th><th>5m</th><th>3m</th><th title="Shown for reference; not an entry check">1m</th><th>Lean</th><th class="n">ATM</th><th class="n" title="One lot of the ATM option on the side it would buy (or holds): premium x lot size. An option buyer pays only the premium; charges extra.">1 lot ₹</th><th title="For the next entry on a picked stock: the ATM premium now, and the target and stop it would get with the exit settings of the paper strategy">Next entry plan</th><th>CE 1m</th><th>PE 1m</th><th>Status</th></tr></thead><tbody>'+
     rows.map(function(r){var t=r.t||{},v=r.v||{},stale=r.stale||[],p=r.pos;
       var status=p?'<b class="dir '+esc(p.side)+'">IN '+esc(p.side)+' '+esc(p.strike)+'</b> <span class="dim">since '+esc(p.entry_at)+(p.exit_tf?' · trail '+esc(p.exit_tf)+'m':'')+'</span> <b class="'+cls(p.pts)+'">'+(num(p.pts)!==null?(p.pts>0?'+':'')+Number(p.pts).toFixed(2)+' pts':'')+'</b>':
         r.signal?'✓ entry signal':esc(r.gate||'');
@@ -407,7 +437,7 @@ function drawSt(){
         '<td class="n">'+(num(r.price)!==null?Number(r.price).toFixed(2):'—')+'</td>'+
         ['15','5','3','1'].map(function(k){return '<td>'+trendCell(t[k],stale.indexOf(k)>=0,v[k])+'</td>'}).join('')+
         '<td>'+(r.dir?'<span class="dir '+esc(r.dir)+'">'+esc(r.dir)+'</span>':'<span class="dim">mixed</span>')+'</td>'+
-        '<td class="n">'+esc(r.atm!=null?r.atm:'—')+'</td><td class="n">'+(rowCapital(r)!==null?inr(rowCapital(r)):'<span class="dim">—</span>')+'</td><td>'+legCell(r.ce,'CE')+'</td><td>'+legCell(r.pe,'PE')+'</td>'+
+        '<td class="n">'+esc(r.atm!=null?r.atm:'—')+'</td><td class="n">'+(rowCapital(r)!==null?inr(rowCapital(r)):'<span class="dim">—</span>')+'</td><td>'+planCell(r)+'</td><td>'+legCell(r.ce,'CE')+'</td><td>'+legCell(r.pe,'PE')+'</td>'+
         '<td class="stat'+(r.signal&&!p?' sig':'')+'">'+status+'</td></tr>'}).join('')+'</tbody></table></div>';
   var list=trades.slice().reverse();
   $('stTrades').innerHTML=list.length?tradeTable(list):'<div class="dim">No paper trades '+(isLive()?'yet today':'by this minute')+'.</div>';
@@ -507,9 +537,9 @@ $('simGridBtn').addEventListener('click',simGrid);
 $('simApply').addEventListener('click',function(){
   var cfg=simForm();if(!window.confirm('Use these exit settings for the screener paper strategy from its next entry?\n\n'+cfgText(cfg)+'\n\nPaper only: no order is ever placed.'))return;
   fetch('/api/screener/st-config',{method:'PUT',cache:'no-store',headers:{'Content-Type':'application/json','X-Requested-With':'quick-scalp-dashboard'},body:JSON.stringify({config:cfg})})
-    .then(function(r){return r.json().then(function(j){if(!r.ok||j.ok===false)throw new Error(j.error||j.detail||'Save failed');simSay('good',j.message)})}).catch(function(e){simSay('bad',e.message)});
+    .then(function(r){return r.json().then(function(j){if(!r.ok||j.ok===false)throw new Error(j.error||j.detail||'Save failed');simSay('good',j.message);activeCfg=j.config;drawNextCfg();drawSt()})}).catch(function(e){simSay('bad',e.message)});
 });
-load();setInterval(function(){if(!document.hidden&&isLive())load()},30000);
+load();loadActiveCfg();setInterval(function(){if(!document.hidden&&isLive())load()},30000);
 })();
 </script>
 <script src="/assets/nav.js"></script>

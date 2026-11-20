@@ -939,6 +939,9 @@ const until = async (page, fn, arg, timeout = 10000) => {
       );
       assert.equal(await page.locator("#stOpen .stpos").count(), 1, "open position card");
       assert(/High after entry/.test(await page.textContent("#stTrades")), "high after entry column");
+      assert(/Trade 1/.test(await page.textContent("#stTrades")) && /Trade 2/.test(await page.textContent("#stTrades")), "trades numbered");
+      await page.waitForFunction(() => /Next paper entries use/.test(document.getElementById("nextCfg").textContent));
+      assert(/≈₹21\.20 → no T · no SL/.test(await page.textContent("#stOut")), "next entry plan on a picked stock");
       // exit simulator: the form, and a run reaching the simulator process (no saved bars in the mock)
       assert.equal(await page.locator("#simForm select").count(), 6, "simulator settings");
       await page.click("#simRun");
