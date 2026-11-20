@@ -18,11 +18,17 @@ saved settings and risk state.
 - First 5m bar spans 09:15–09:20. Incomplete or gapped groups are excluded;
   prior-session signals cannot arm today's entries before a fresh bar closes.
 - The exit selector contains only Supertrend (21,1): Nifty index, held strike,
-  or opposite strike, each on 1m, 3m, or 5m. Nifty index 3m is the default.
+  or opposite strike, each on 1m, 3m, or 5m, plus the 15m-adaptive rule below.
+  **The default is the 15m-adaptive trail** (since 20 Nov 2026): index 5m while the index
+  15m Supertrend agrees with the position, index 3m while it does not. On that date every
+  saved N2 / Sensex ST index 3m or 5m rule, live and paper, and the params of active
+  deployments were switched to it once (`migrate_to_adaptive_exit`, logged as
+  `EXIT_RULE_DEFAULT_MIGRATED`). Positions already open kept their own rule. Held- and
+  opposite-strike choices were left alone, and any rule chosen afterwards is kept.
   Index exits oppose the position (CALL red, PUT green); held-strike exits use
   red for either long option; opposite-strike exits use green. A choice exits
   all remaining lots on its first fresh completed adverse candle. Removed
-  legacy choices migrate to Nifty index 3m. Existing open legacy plans migrate
+  legacy choices in saved settings migrate to the default; open legacy plans to index 3m. Existing open legacy plans migrate
   when evaluated; newly saved choices persist.
 - SL, target, retrace, partials, lots and account risk checks remain in force.
 - The partial exit's Supertrend option can be the index or held strike on 1m, 3m or **5m**

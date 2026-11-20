@@ -29,6 +29,47 @@ NIFTY_SECURITY_ID = '13'
 ADAPTIVE_EXIT_RULE = 'INDEX_ST_ADAPTIVE_15M'
 ADAPTIVE_ALIGNED_RULE = 'INDEX_ST_5M'
 ADAPTIVE_UNALIGNED_RULE = 'INDEX_ST_3M'
+# The default trail for N2 / Sensex ST: index 5m ST while the index 15m ST agrees with
+# the position, 3m against it (user choice, 20 Nov 2026).
+DEFAULT_EXIT_RULE = ADAPTIVE_EXIT_RULE
+ADAPTIVE_MIGRATION_KEY = 'adaptive_exit_default_2026_11_20'
+
+
+def migrate_to_adaptive_exit(store) -> list[str]:
+    """One-time switch of saved N2 / Sensex ST index 3m / 5m exit rules to the adaptive rule.
+
+    Covers every saved *_INDEX_CONSENSUS controls row (live and paper) and the params of
+    active deployments. Other rules (held / opposite strike, 1m) are left alone, and so is the
+    old Sensex S2 worker (SENSEX_INDEX_CONSENSUS), which has no adaptive rule. Open positions
+    keep the rule in their own exit plan. Runs once; later explicit choices are never overridden.
+    """
+    done = store.load_runtime_settings('system', 'MIGRATIONS') or {}
+    if done.get(ADAPTIVE_MIGRATION_KEY):
+        return []
+    simple = {'INDEX_ST_3M', 'INDEX_ST_5M'}
+    changed = []
+    for strategy_id, mode in store.runtime_settings_keys():
+        if not strategy_id.endswith('_INDEX_CONSENSUS_CONTROLS') or strategy_id.startswith('SENSEX_INDEX_CONSENSUS'):
+            continue
+        saved = store.load_runtime_settings(mode, strategy_id) or {}
+        if saved.get('exit_rule') in simple:
+            changed.append(f"{strategy_id[:-len('_CONTROLS')]} {mode} {saved['exit_rule']}")
+            saved.update(exit_rule=DEFAULT_EXIT_RULE, exit_rule_version=3)
+            store.save_runtime_settings(mode, saved, strategy_id=strategy_id)
+    registry = store.load_runtime_settings('system', 'DEPLOYMENTS')
+    if registry and isinstance(registry.get('items'), list):
+        touched = False
+        for spec in registry['items']:
+            params = spec.get('params') or {}
+            if (spec.get('status') != 'retired' and spec.get('type') in ('N2', 'ST_SENSEX')
+                    and params.get('exit_rule') in simple):
+                params['exit_rule'], touched = DEFAULT_EXIT_RULE, True
+        if touched:
+            store.save_runtime_settings('system', registry, strategy_id='DEPLOYMENTS')
+    done[ADAPTIVE_MIGRATION_KEY] = {'changed': changed}
+    store.save_runtime_settings('system', done, strategy_id='MIGRATIONS')
+    store.event('INFO', 'EXIT_RULE_DEFAULT_MIGRATED', rule=DEFAULT_EXIT_RULE, changed=changed)
+    return changed
 # Sensex ST: a monitored or order strike that has not ticked for this long, while the
 # index and another of the worker's option contracts are ticking, is stale. It is
 # skipped for the rest of the day and the side moves one strike in the money, again
@@ -102,8 +143,8 @@ class NiftyStWorker(IndexConsensusWorker):
     def trade_controls(self):
         controls = super().trade_controls()
         saved = self.store.load_runtime_settings(self.mode, self.strategy_id + '_CONTROLS') or {}
-        rule = saved.get('exit_rule', 'INDEX_ST_3M')
-        controls['exit_rule'] = rule if rule in self.EXIT_RULES else 'INDEX_ST_3M'
+        rule = saved.get('exit_rule', DEFAULT_EXIT_RULE)
+        controls['exit_rule'] = rule if rule in self.EXIT_RULES else DEFAULT_EXIT_RULE
         controls['funds_percent'] = int(saved.get('funds_percent', 0))
         legacy_offset = int(saved.get('strike_offset', 0))
         controls['call_strike_offset'] = int(saved.get('call_strike_offset', legacy_offset))

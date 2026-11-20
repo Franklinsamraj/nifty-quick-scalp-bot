@@ -9,9 +9,12 @@ N2's staged entry, applied to each stock instead of Nifty:
 2. **1m option confirmation.** The ATM option pair on completed 1m candles: the chosen
    side's option green and the opposite side's option red. Both must have traded within
    the last ``OPTION_FRESH`` minutes.
-3. **Exit.** The stock's first completed 3m candle against the position (N2's default
-   exit, on the stock), or the 15:20 square-off. An exit can be followed at once by an
-   entry on the other side when that side passes every check (N2's reversal rule).
+3. **Exit (15m-adaptive trail, N2's default).** While the stock's latest completed 15m
+   Supertrend agrees with the position, the first completed 5m candle against it closes the
+   trade; while the 15m disagrees, the first completed 3m candle against it. The choice is
+   re-made every minute, so when the 15m turns and the 3m has already reversed the trade
+   exits at once. Or the 15:20 square-off. An exit can be followed at once by an entry on
+   the other side when that side passes every check (N2's reversal rule).
 
 One lot per trade. Fills are the option's last traded price at the check (live), or the
 open of the next 1-minute bar (history rebuild); charges are an NSE option round trip.
@@ -32,7 +35,7 @@ from .record import estimate_costs
 IST = ZoneInfo("Asia/Kolkata")
 PERIOD, MULTIPLIER = 21, 1.0
 ALIGN_TFS = (15, 5, 3)
-EXIT_TF = 3
+EXIT_WITH_15M, EXIT_AGAINST_15M = 5, 3     # adaptive trail: 5m while the 15m agrees, else 3m
 ENTRY_UNTIL, SQUARE_OFF = time(15, 0), time(15, 20)
 OPTION_FRESH = 3                # minutes: the option's last 1m bar must be this recent
 ATM_BUFFER = 0.2                # of a strike step: keep the current ATM until clearly past it
@@ -239,6 +242,7 @@ class Position:
     entry_at: int
     entry: float
     mark: float | None = None
+    exit_tf: int = EXIT_WITH_15M
 
 
 def _trend_word(trend: str | None) -> str:
@@ -262,6 +266,12 @@ class StockSt:
         self.step_size = min(steps) if steps else None
         self.atm: dict | None = None
         self.position: Position | None = None
+
+    @staticmethod
+    def exit_tf(r15: Reading | None, side: str) -> int:
+        """5m while the stock's latest completed 15m Supertrend agrees with the position, else 3m."""
+        wanted = "UP" if side == "CE" else "DOWN"
+        return EXIT_WITH_15M if r15 is not None and r15.trend == wanted else EXIT_AGAINST_15M
 
     @staticmethod
     def option_key(row: dict) -> str:
@@ -299,13 +309,15 @@ class StockSt:
         pos = self.position
         if pos is not None:
             okey = f"FNO:{pos.security_id}"
-            r3 = reads[EXIT_TF]
+            tf = self.exit_tf(reads[15], pos.side)
+            pos.exit_tf = tf
+            r = reads[tf]
             reason = None
             if now_t >= SQUARE_OFF:
                 reason = "15:20 square-off"
-            elif r3 and r3.end > pos.entry_at and r3.trend == ("DOWN" if pos.side == "CE" else "UP"):
-                reason = (f"{self.symbol} 3m close {r3.close:.2f} {'below' if pos.side == 'CE' else 'above'} "
-                          f"Supertrend {r3.value:.2f} (21,1)")
+            elif r and r.end > pos.entry_at and r.trend == ("DOWN" if pos.side == "CE" else "UP"):
+                reason = (f"{self.symbol} {tf}m close {r.close:.2f} {'below' if pos.side == 'CE' else 'above'} "
+                          f"Supertrend {r.value:.2f} (21,1) · 15m {'with' if tf == EXIT_WITH_15M else 'against'} the trade")
             px = price(okey)
             if px is not None:
                 pos.mark = px
@@ -393,7 +405,7 @@ class StockSt:
                  "ce": legs.get("CE"), "pe": legs.get("PE"), "signal": signal, "gate": gate, "event": event,
                  "pos": None if pos is None else {"side": pos.side, "strike": pos.strike, "display": pos.display,
                                                   "entry": pos.entry, "entry_at": hhmm(pos.entry_at), "mark": pos.mark,
-                                                  "lot": pos.lot,
+                                                  "lot": pos.lot, "exit_tf": pos.exit_tf,
                                                   "pts": round(pos.mark - pos.entry, 2) if pos.mark is not None else None}}
         return state, events
 
@@ -445,6 +457,7 @@ def summary(trades: list[dict]) -> dict[str, Any]:
             "charges": round(sum(t.get("charges") or 0 for t in closed), 2)}
 
 
-RULES = {"period": PERIOD, "multiplier": MULTIPLIER, "align": list(ALIGN_TFS), "exit_tf": EXIT_TF,
+RULES = {"period": PERIOD, "multiplier": MULTIPLIER, "align": list(ALIGN_TFS),
+         "exit_with_15m": EXIT_WITH_15M, "exit_against_15m": EXIT_AGAINST_15M,
          "entry_until": ENTRY_UNTIL.strftime("%H:%M"), "square_off": SQUARE_OFF.strftime("%H:%M"),
          "option_fresh_minutes": OPTION_FRESH}

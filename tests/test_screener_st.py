@@ -129,9 +129,35 @@ def test_3m_reversal_exits_and_the_other_side_can_enter_at_once():
     state, events = tr.step(flip, book, prices.get)
     exit_ev, entry_ev = events
     assert exit_ev["type"] == "exit" and exit_ev["exit"] == 15.0 and exit_ev["pts"] == -5.0
-    assert exit_ev["reason"] == "X 3m close 995.50 below Supertrend 995.00 (21,1)"
+    assert exit_ev["reason"] == "X 3m close 995.50 below Supertrend 995.00 (21,1) · 15m against the trade"
     assert exit_ev["pnl"] == round(-5.0 * 500 - exit_ev["charges"], 2) and exit_ev["charges"] > 40
     assert entry_ev["type"] == "entry" and entry_ev["side"] == "PE" and tr.position.side == "PE"
+
+
+def test_adaptive_trail_holds_on_a_3m_reversal_while_the_15m_agrees():
+    tr, book = T.StockSt("X", "EQ:1", LADDER, 500), Book()
+    prices = {"FNO:C1000": 20.0, "FNO:P1000": 18.0}
+    now = m(DAY, 10, 0)
+    aligned(book, now)
+    tr.step(now, book, prices.get)
+    later = m(DAY, 10, 15)
+    aligned(book, later)
+    book.set("EQ:1", 3, "DOWN", later, close=999.0, value=1000.5, start=later - 3)   # 3m against, 15m and 5m still up
+    state, events = tr.step(later, book, prices.get)
+    assert not events and state["pos"]["exit_tf"] == 5
+    book.set("EQ:1", 5, "DOWN", later, close=998.0, value=1001.0, start=later - 5)   # now the 5m reverses too
+    state, events = tr.step(later, book, prices.get)
+    assert events[0]["type"] == "exit"
+    assert events[0]["reason"] == "X 5m close 998.00 below Supertrend 1001.00 (21,1) · 15m with the trade"
+    # the 15m turning against the trade tightens to 3m, and an already-reversed 3m exits at once
+    tr2, book2 = T.StockSt("X", "EQ:1", LADDER, 500), Book()
+    aligned(book2, now)
+    tr2.step(now, book2, prices.get)
+    aligned(book2, later)
+    book2.set("EQ:1", 15, "DOWN", later, start=later - 15)
+    book2.set("EQ:1", 3, "DOWN", later, close=999.0, value=1000.5, start=later - 3)
+    state, events = tr2.step(later, book2, prices.get)
+    assert events[0]["type"] == "exit" and "3m close" in events[0]["reason"] and "against" in events[0]["reason"]
 
 
 def test_no_entries_after_15_00_and_square_off_at_15_20():

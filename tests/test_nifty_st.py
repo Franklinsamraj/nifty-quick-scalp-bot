@@ -200,11 +200,11 @@ def test_n2_entry_supertrends_use_previous_day_warmup_with_fresh_current_candle(
 
 @pytest.mark.parametrize('legacy', ['TWO_INDICES','ANY_INDEX','PRIMARY_INDEX_3M',
                                     'PRIMARY_INDEX_5M','NIFTY_TWO_OF_THREE_1M','HELD_OPTION'])
-def test_n2_migrates_removed_exit_rules_to_index_three_minute(tmp_path, monkeypatch, legacy):
+def test_n2_migrates_removed_exit_rules_to_the_default(tmp_path, monkeypatch, legacy):
     w = setup_worker(tmp_path, monkeypatch)
     w.store.save_runtime_settings(w.mode, {'exit_rule': legacy, 'exit_rule_version': 3},
                                   w.strategy_id+'_CONTROLS')
-    assert w.trade_controls()['exit_rule'] == 'INDEX_ST_3M'
+    assert w.trade_controls()['exit_rule'] == 'INDEX_ST_ADAPTIVE_15M'
     assert len(w.EXIT_RULES) == 10          # 9 simple ST rules + adaptive 15m
 
 
@@ -265,9 +265,10 @@ def test_n2_does_not_require_a_new_index_bar_when_latest_five_and_three_align(
 
 
 @pytest.mark.parametrize('side,against', [('CALL','DOWN'), ('PUT','UP')])
-def test_default_three_minute_exit_ignores_five_minute_direction(tmp_path, monkeypatch, side, against):
+def test_three_minute_exit_ignores_five_minute_direction(tmp_path, monkeypatch, side, against):
     w = setup_worker(tmp_path, monkeypatch)
-    assert w.trade_controls()['exit_rule'] == 'INDEX_ST_3M'
+    assert w.trade_controls()['exit_rule'] == 'INDEX_ST_ADAPTIVE_15M'      # the default since 20 Nov 2026
+    w.update_trade_controls({'exit_rule': 'INDEX_ST_3M'})
     w.enter(side, NOW-timedelta(minutes=1), 100)
     assert w.position.exit_plan['exit_rule'] == 'INDEX_ST_3M'
     w.configure_trailing('INDEX_ST_5M')
@@ -282,7 +283,7 @@ def test_default_three_minute_exit_ignores_five_minute_direction(tmp_path, monke
 def test_removed_rule_migrates_but_new_explicit_alternative_is_preserved(tmp_path, monkeypatch):
     w=setup_worker(tmp_path,monkeypatch)
     w.store.save_runtime_settings(w.mode, {'exit_rule':'NIFTY_TWO_OF_THREE_1M','exit_rule_version':3},w.strategy_id+'_CONTROLS')
-    assert w.trade_controls()['exit_rule']=='INDEX_ST_3M'
+    assert w.trade_controls()['exit_rule']=='INDEX_ST_ADAPTIVE_15M'
     w.update_trade_controls({'exit_rule':'HELD_ST_5M'})
     assert w.trade_controls()['exit_rule']=='HELD_ST_5M'
 

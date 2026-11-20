@@ -125,11 +125,11 @@ def param_specs() -> dict[str, list[dict[str, Any]]]:
              help="0 = use points; e.g. 30 = entry premium + 30%"),
         dict(key="sl_points", label="Stop-loss (points)", kind="number", min=0, default=0,
              help="0 = no fixed stop"),
-        dict(key="exit_rule", label="Trail / exit rule", kind="select", default="INDEX_ST_3M",
+        dict(key="exit_rule", label="Trail / exit rule", kind="select", default="INDEX_ST_ADAPTIVE_15M",
              options=sorted(NiftyStWorker.EXIT_RULES),
-             help=f"INDEX_ST_3M = hold until the {index} 3m Supertrend reverses. "
-                  f"INDEX_ST_ADAPTIVE_15M = {index} 5m ST reversal while the {index} 15m ST "
-                  f"agrees with the position, 3m ST reversal while it does not"),
+             help=f"INDEX_ST_ADAPTIVE_15M (default) = {index} 5m ST reversal while the {index} 15m ST "
+                  f"agrees with the position, 3m ST reversal while it does not. "
+                  f"INDEX_ST_3M = hold until the {index} 3m Supertrend reverses"),
         dict(key="exit_ladder", label="Profit-booking ladder", kind="ladder", default=[],
              help="Up to 3 levels: target in points or % of premium, exit lots or % of open lots. "
                   "Use instead of the single partial exit below."),

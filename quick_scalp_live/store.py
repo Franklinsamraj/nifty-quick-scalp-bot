@@ -838,6 +838,12 @@ class StateStore:
             # reloads the true value from SQLite.
             self._runtime_cache.pop((strategy_id, execution_mode), None)
 
+    def runtime_settings_keys(self) -> list[tuple[str, str]]:
+        """Every saved (strategy_id, execution_mode) settings row."""
+        with self._lock, self._connect() as db:
+            return [(row["strategy_id"], row["execution_mode"]) for row in db.execute(
+                "SELECT strategy_id, execution_mode FROM strategy_runtime_settings ORDER BY strategy_id")]
+
     def clear_runtime_settings(self, execution_mode: str, strategy_id: str = "EXISTING") -> None:
         with self._lock, self._connect() as db:
             db.execute("DELETE FROM strategy_runtime_settings WHERE strategy_id = ? AND execution_mode = ?",

@@ -19,8 +19,11 @@ All Supertrends are (21,1) on completed candles, aligned to 09:15.
    3 minutes.
    - The ATM strike follows the stock, with a 20%-of-a-step buffer so it does not flip
      back and forth at the midpoint.
-3. **Exit.** The stock's first completed 3m candle against the trade (N2's default exit,
-   applied to the stock), or the 15:20 square-off.
+3. **Exit: the 15m-adaptive trail (N2's default), on the stock.** While the stock's latest
+   completed 15m Supertrend agrees with the trade, the first completed 5m candle against it
+   closes the trade; while the 15m is against it, the first completed 3m candle. The choice
+   is re-made every minute, so if the 15m turns while the 3m has already reversed, the trade
+   exits at once. Or the 15:20 square-off.
    - The other side can be entered in the same check when it passes every condition
      (N2's reversal rule).
    - No new entries from 15:00.

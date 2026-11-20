@@ -33,7 +33,7 @@ from .workers import ExistingStrategyWorker, VwmaStrategyWorker
 from .ma_worker import MaCrossoverWorker
 from .supertrend_worker import SupertrendWorker
 from .index_consensus_worker import IndexConsensusWorker
-from .nifty_st_worker import NiftyStWorker
+from .nifty_st_worker import NiftyStWorker, migrate_to_adaptive_exit
 from .sensex_st_worker import SensexStWorker
 from .nifty_st_arm_worker import NiftyStArmWorker
 
@@ -82,6 +82,9 @@ class TradingBot:
             settings.request_timeout)
         self.store = StateStore(settings.state_database)
         self.store.market_context = self._trade_market_context
+        migrated = migrate_to_adaptive_exit(self.store)   # once; before any worker reads its controls
+        if migrated:
+            LOG.info("Exit rule default: switched to the 15m-adaptive trail: %s", ", ".join(migrated))
         retired_positions = self.store.retired_live_positions()
         if retired_positions:
             raise BrokerError("Close or reconcile saved live positions before removing their strategies: "
