@@ -95,6 +95,8 @@ Live REST order calls go through `AuditedOrderClient` ([order_audit.py](quick_sc
 
 The read-only analytics pages (`/overview`, `/record`, `/funnel`, `/clock`, `/rulebook`, `/setups`) compute from the store on the web thread. `/screener` reads `runtime/screener.sqlite3`, which is written by a separate service (`python -m quick_scalp_live screener`, unit `nifty-quick-scalp-screener`, [screener.py](quick_scalp_live/screener.py)). That service never places orders and runs outside the trading process on purpose, so it can't add GIL or pacing contention.
 
+**The screener and the Zerodha stock executor are off in production since 1 Dec 2026.** They are stopped and disabled, their database is deleted, their pages are out of the nav, and the dashboard no longer polls `/api/stock-books`. The host is kept for the live Nifty / Sensex QS and ST strategies, because the two services wrote ~98% of the disk traffic on the small host. `deploy_to_lightsail.ps1` leaves them off unless given `-WithScreener`. Don't turn them back on unless the user asks. See the runbook's screener section.
+
 `dashboard.html` is read once at import time, so the service must be restarted after a change. `dashboard_ui.html` at the repo root must be kept byte-identical to `quick_scalp_live/dashboard.html`, and the syntax check fails if they differ. A new HTML or static file must also be added to `package-data` in [pyproject.toml](pyproject.toml).
 
 ### Global risk controls (runner)

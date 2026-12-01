@@ -18,13 +18,10 @@
       { href: '/overview', label: 'Overview', desc: 'Career, today, this week and month — every total at a glance', isNew: true, icon: 'M12 3a9 9 0 100 18 9 9 0 000-18zm0 4v5l3 2', stroke: true, match: ['/overview'] },
       { href: '/updated', label: 'Dashboard', desc: 'Open positions, strategy cards, charts, the register and banked trades', icon: 'M3 13h8V3H3zm0 8h8v-6H3zm10 0h8V11h-8zm0-18v6h8V3z', match: ['/updated'] },
       { href: '/strategy', label: 'Strategies', desc: 'Deploy variations and edit their saved parameters', icon: 'M4 6h16M4 12h10M4 18h6', stroke: true, match: ['/strategy'] },
-      { href: '/stock-options', label: 'Stock options', desc: 'The smart-money picks traded in stock options: paper book, simulator and trades', isNew: true, icon: 'M4 18l5-6 4 3 7-9M15 6h5v5', stroke: true, match: ['/stock-options'] },
-      { href: '/equity', label: 'Equity intraday', desc: 'The picks traded in the stock itself: paper book, simulator and the Zerodha executor (dry run or live)', isNew: true, icon: 'M4 20V9m5 11V4m5 16v-8m5 8v-5', stroke: true, match: ['/equity'] },
       { href: '/trades', label: 'Trade log', desc: 'Every trade by day, with exits and edits', icon: 'M4 5h16M4 10h16M4 15h16M4 20h10', stroke: true, match: ['/trades'] },
       { href: '/record', label: 'Record', desc: 'Results across days: equity, drawdown, day by day, exits and premium bands', isNew: true, icon: 'M4 20V10m6 10V4m6 16v-7m4 7H2', stroke: true, match: ['/record'] }
     ] },
     { title: 'Research', color: '#a78bfa', blurb: 'Replay, test and learn', links: [
-      { href: '/screener', label: 'Stock screener', desc: 'Momentum score and a paper Supertrend strategy for every F&O stock, with day replay (display only)', isNew: true, icon: 'M3 3h18v4H3zM6 10h12v4H6zM10 17h4v4h-4z', stroke: true, match: ['/screener'] },
       { href: '/setups', label: 'The setups', desc: 'Every strategy and deployment ranked in option points, with a keep or drop verdict', isNew: true, icon: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z', stroke: true, match: ['/setups'] },
       { href: '/rulebook', label: 'Rulebook lab', desc: 'What if you had followed a rule? Replay real legs with time, day and loss rules', isNew: true, icon: 'M5 4h11l3 3v13H5zM9 9h6M9 13h6M9 17h3', stroke: true, match: ['/rulebook'] },
       { href: '/clock', label: 'The clock', desc: 'When the money is made: P&L by half-hour, weekday and the stop-entering curve', isNew: true, icon: 'M12 3a9 9 0 100 18 9 9 0 000-18zm0 3v6h5', stroke: true, match: ['/clock'] },
@@ -170,7 +167,8 @@
     }).join('');
   }
   function railHtml() {
-    var pinned = pins().map(function (href) { return ALL.filter(function (l) { return l.href === href; })[0]; });
+    // A pin of a page that has left the menu (the screener pages, 1 Dec 2026) is skipped.
+    var pinned = pins().map(function (href) { return ALL.filter(function (l) { return l.href === href; })[0]; }).filter(Boolean);
     return (pinned.length ? '<div class="nav-sec pinned"><h6>★ Pinned</h6><ul>' + railLinks(pinned) + '</ul></div>' : '') +
       SECTIONS.map(function (section) {
         return '<div class="nav-sec"><h6>' + esc(section.title) + '</h6><ul>' + railLinks(section.links) + '</ul></div>';

@@ -2868,7 +2868,8 @@ function sbkDraw(j){
   el.innerHTML=sbkBook('Stock options','/stock-options',j.option||{},j.picks)+sbkBook('Equity','/equity',j.stock||{},null)+exec;
   el.hidden=false;
 }
-sbkLoad();sbkTimer=setInterval(sbkLoad,15000);
+// Not polled since 1 Dec 2026: the screener and the stock executor are off, and /api/stock-books
+// reads runtime/screener.sqlite3 inside the trading process. The tile stays hidden.
 var alertSig='';
 function renderAlerts(status,models){
   var g=status.global_risk||{},rows=[],paused=(status.recovery||{}).restart_paused_strategies||[];

@@ -195,6 +195,27 @@ Web), install a new token by hand.
 
 ## Stock options screener (Phase 1, display only)
 
+> **Off since 1 Dec 2026 (13:20 IST).** The screener and the Zerodha stock executor are stopped
+> and disabled, so that the live Nifty / Sensex QS and ST strategies have the host to themselves.
+> On the 2-CPU, 911 MB host, measured over 14 minutes of a session: the screener wrote 193 MB and
+> the executor 135 MB, against the bot's 4 MB. That is about 98% of the disk writes, made while
+> the bot fsyncs every order intent (`synchronous=FULL`). Together they also used ~200 MB of RAM,
+> and the bot already had pages in swap. Stopping them raised available memory from 244 MB to
+> 404 MB. `deploy_to_lightsail.ps1` now leaves both off; pass `-WithScreener` to deploy and
+> start them again. Their code is kept. `runtime/screener.sqlite3` (1.4 GB of scores and paper
+> trades) was deleted at the user's request, so a restarted screener starts fresh. The pages are out
+> of the nav, and `/updated` no longer polls `/api/stock-books`. Don't open `/screener`,
+> `/stock-options` or `/equity` during market hours: those pages and the exit simulator run inside
+> the trading process.
+>
+> **Disk housekeeping, same day:** the system journal is capped at 1 GB and 30 days
+> (`/etc/systemd/journald.conf.d/size.conf`). The bot's own `logs/quick_scalp_live.log` duplicates
+> the journal; it had grown to 1.76 GB unrotated, so it was emptied and is now rotated daily with
+> 14 compressed copies (`/etc/logrotate.d/nifty-quick-scalp`, `copytruncate`). Old test copies and
+> release tarballs in `/home/ubuntu` were removed. The pre-repair DB snapshots (in `/tmp`,
+> `runtime/*.before-*`, `runtime/archives`, `~/quick-scalp-backups`) were kept. Disk use went from
+> 14 GB to 6.8 GB.
+
 The screener runs as its **own systemd service**, `nifty-quick-scalp-screener`. It never
 places, modifies or cancels an order. It is a separate process with low CPU and IO priority
 (`Nice=15`, `CPUWeight=10`) and a 450 MB memory cap, so it can't hold up the trading service.

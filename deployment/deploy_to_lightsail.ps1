@@ -1,7 +1,11 @@
 param(
     [Parameter(Mandatory=$true)]
     [string]$LightsailIP,
-    [string]$KeyPath = "C:\Users\frank\Downloads\keys\LightsailDefaultKey-ap-south-1.pem"
+    [string]$KeyPath = "C:\Users\frank\Downloads\keys\LightsailDefaultKey-ap-south-1.pem",
+    # The screener and the Zerodha stock executor are off since 1 Dec 2026: on this small host they
+    # wrote ~98% of the disk traffic and used a fifth of the memory beside the live bot.
+    # Pass -WithScreener to deploy and start them again.
+    [switch]$WithScreener
 )
 
 $ErrorActionPreference = "Stop"
@@ -30,8 +34,14 @@ Write-Host "==> Uploading latest package to Lightsail instance ($LightsailIP)...
 scp -o StrictHostKeyChecking=accept-new -i $KeyPath "nifty-quick-scalp.tar.gz" "ubuntu@${LightsailIP}:/home/ubuntu/"
 if ($LASTEXITCODE -ne 0) { throw "Upload failed; deployment stopped." }
 
+if ($WithScreener) {
+    $SideServices = " && { sudo install -m 0644 /opt/nifty-quick-scalp/deployment/nifty-quick-scalp-screener.service /etc/systemd/system/nifty-quick-scalp-screener.service && sudo systemctl daemon-reload && sudo systemctl enable nifty-quick-scalp-screener --quiet && sudo systemctl restart nifty-quick-scalp-screener && echo 'screener service restarted' || echo 'WARNING: screener service step failed; the trading service is unaffected'; } && { sudo install -m 0644 /opt/nifty-quick-scalp/deployment/nifty-quick-scalp-stock-executor.service /etc/systemd/system/nifty-quick-scalp-stock-executor.service && sudo systemctl daemon-reload && sudo systemctl enable nifty-quick-scalp-stock-executor --quiet && sudo systemctl restart nifty-quick-scalp-stock-executor && echo 'stock executor restarted' || echo 'WARNING: stock executor step failed; the trading service is unaffected'; }"
+} else {
+    $SideServices = " && { sudo systemctl disable --now nifty-quick-scalp-screener nifty-quick-scalp-stock-executor --quiet 2>/dev/null; echo 'screener and stock executor left off (pass -WithScreener to start them)'; }"
+}
+
 Write-Host "==> Validating package, deploying update, and restarting service..." -ForegroundColor Cyan
-ssh -n -o StrictHostKeyChecking=accept-new -i $KeyPath "ubuntu@${LightsailIP}" "rm -rf /home/ubuntu/nifty-quick-scalp && tar -xzf /home/ubuntu/nifty-quick-scalp.tar.gz -C /home/ubuntu/ && /opt/nifty-quick-scalp/.venv/bin/python -m compileall -q /home/ubuntu/nifty-quick-scalp/quick_scalp_live && ( ! /opt/nifty-quick-scalp/.venv/bin/python -c 'import pytest' 2>/dev/null || cd /home/ubuntu/nifty-quick-scalp && /opt/nifty-quick-scalp/.venv/bin/python -m pytest -q ) && sudo rsync -a --delete --exclude '.env' --exclude '.venv' --exclude 'runtime' --exclude 'logs' /home/ubuntu/nifty-quick-scalp/ /opt/nifty-quick-scalp/ && sudo -u ubuntu /opt/nifty-quick-scalp/.venv/bin/python -m pip install -e /opt/nifty-quick-scalp && sudo systemctl restart nifty-quick-scalp && sudo systemctl status nifty-quick-scalp --no-pager && { sudo install -m 0644 /opt/nifty-quick-scalp/deployment/nifty-quick-scalp-screener.service /etc/systemd/system/nifty-quick-scalp-screener.service && sudo systemctl daemon-reload && sudo systemctl enable nifty-quick-scalp-screener --quiet && sudo systemctl restart nifty-quick-scalp-screener && echo 'screener service restarted' || echo 'WARNING: screener service step failed; the trading service is unaffected'; } && { sudo install -m 0644 /opt/nifty-quick-scalp/deployment/nifty-quick-scalp-stock-executor.service /etc/systemd/system/nifty-quick-scalp-stock-executor.service && sudo systemctl daemon-reload && sudo systemctl enable nifty-quick-scalp-stock-executor --quiet && sudo systemctl restart nifty-quick-scalp-stock-executor && echo 'stock executor restarted' || echo 'WARNING: stock executor step failed; the trading service is unaffected'; }"
+ssh -n -o StrictHostKeyChecking=accept-new -i $KeyPath "ubuntu@${LightsailIP}" "rm -rf /home/ubuntu/nifty-quick-scalp && tar -xzf /home/ubuntu/nifty-quick-scalp.tar.gz -C /home/ubuntu/ && /opt/nifty-quick-scalp/.venv/bin/python -m compileall -q /home/ubuntu/nifty-quick-scalp/quick_scalp_live && ( ! /opt/nifty-quick-scalp/.venv/bin/python -c 'import pytest' 2>/dev/null || cd /home/ubuntu/nifty-quick-scalp && /opt/nifty-quick-scalp/.venv/bin/python -m pytest -q ) && sudo rsync -a --delete --exclude '.env' --exclude '.venv' --exclude 'runtime' --exclude 'logs' /home/ubuntu/nifty-quick-scalp/ /opt/nifty-quick-scalp/ && sudo -u ubuntu /opt/nifty-quick-scalp/.venv/bin/python -m pip install -e /opt/nifty-quick-scalp && sudo systemctl restart nifty-quick-scalp && sudo systemctl status nifty-quick-scalp --no-pager$SideServices"
 
 if ($LASTEXITCODE -ne 0) { throw "Remote deployment failed; inspect the service before retrying." }
 Write-Host "`n==> Upload and restart completed. Review the dashboard and service logs." -ForegroundColor Green
