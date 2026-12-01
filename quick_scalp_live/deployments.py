@@ -33,7 +33,8 @@ from .broker import BrokerError, round_to_tick
 from .index_consensus_worker import IndexConsensusWorker
 from .models import Position
 from .nifty_st_worker import NiftyStWorker
-from .trade_controls import QS_ST_RULES
+from .exit_ladder import ST_RULES as LADDER_ST_RULES
+from .trade_controls import QS_ST_RULES, QS_STRIKE_RANKS
 from .workers import ExistingStrategyWorker
 
 LOG = logging.getLogger(__name__)
@@ -68,7 +69,8 @@ ID_PATTERN = re.compile(r"^(NIFTY_QS|SENSEX_QS|NIFTY_N2|SENSEX_ST)\d{1,5}(_EXIST
 # update_trade_controls(), the single source of truth for ranges and rules.
 QS_PARAMS = ("entry_lots", "funds_percent", "target_points", "target_percent", "sl_points", "trailing_mode",
              "trailing_lots", "retrace_multiplier", "retrace_percent", "exit_ladder",
-             "st_exit_rule", "st_partial_rule", "st_partial_lots")
+             "st_exit_rule", "st_partial_rule", "st_partial_lots",
+             "strike_premium_min", "strike_premium_max", "strike_rank")
 N2_PARAMS = ("entry_lots", "target_points", "target_percent", "sl_points", "exit_rule",
              "exit_ladder", "partial_exit_lots", "partial_exit_price", "partial_exit_rule",
              "retrace_points", "retrace_percent", "funds_percent", "strike_mode",
@@ -95,8 +97,19 @@ def param_specs() -> dict[str, list[dict[str, Any]]]:
              help="0 = use points; e.g. 30 = entry premium + 30%"),
         dict(key="sl_points", label="Stop-loss (points)", kind="number", min=0, default=0,
              help="0 = no fixed stop; the trailing rule protects the trade"),
+        dict(key="strike_premium_min", label="Strike premium from (Rs)", kind="number", min=0, default=0,
+             help="With the field below: trade the strike priced in this range with the most volume "
+                  "(or OI), picked once at 09:16. 0 and 0 = ITM+1 from the 09:15 close"),
+        dict(key="strike_premium_max", label="Strike premium to (Rs)", kind="number", min=0, default=0,
+             help="E.g. 200 to 400. A side with no tradable strike in range uses its ITM+1 strike"),
+        dict(key="strike_rank", label="Pick the in-range strike by", kind="select", default="VOLUME",
+             options=list(QS_STRIKE_RANKS),
+             help="VOLUME = most traded today (ticks most often); OI = most open interest"),
         dict(key="exit_ladder", label="Profit-booking ladder", kind="ladder", default=[],
-             help="Up to 3 levels: target in points or % of premium, exit lots or % of open lots"),
+             st_rules=list(LADDER_ST_RULES),
+             help="Up to 3 levels: target in points or % of premium, or a completed-candle Supertrend "
+                  "(21,1) reversal (index 3m/5m, held strike 1m/3m/5m); exit lots or % of open lots. "
+                  "Lots waiting for a Supertrend level are kept out of the final target"),
         dict(key="trailing_mode", label="Trailing", kind="select", default="VWAP_1M",
              options=["VWAP_1M", "SUPERTREND_1M", "SUPERTREND_3M", "SUPERTREND_10_2_1M", "MA_CROSSOVER_1M"]),
         dict(key="trailing_lots", label="Trailing lots", kind="int", min=0, max=100, default=0,

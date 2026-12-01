@@ -52,7 +52,7 @@ input:focus,select:focus{outline:2px solid color-mix(in srgb,var(--accent) 50%,t
 .empty{border:1px dashed var(--border);border-radius:14px;padding:24px;text-align:center;color:var(--muted)}
 details.retired{margin-top:10px;color:var(--muted)}details.retired summary{cursor:pointer;font-size:13px}
 details.retired div{padding:6px 0;font-size:13px}
-/* ---- page layout: portrait (two columns) or landscape (full width, card grid) ---- */
+/* ---- page layout: portrait (two columns) or landscape (form in a left sidebar, deployments get the width) ---- */
 .layout{display:inline-flex;border:1px solid var(--border);border-radius:10px;overflow:hidden;background:var(--panel)}
 .layout button{border:0;background:transparent;color:var(--muted);padding:7px 12px;font:inherit;font-size:13px;font-weight:600;cursor:pointer;display:inline-flex;gap:7px;align-items:center}
 .layout button+button{border-left:1px solid var(--border)}
@@ -63,20 +63,20 @@ details.retired div{padding:6px 0;font-size:13px}
 #newToggle{display:none}
 .nm{display:block}
 body.landscape .top,body.landscape main{max-width:none}
-body.landscape main{grid-template-columns:1fr}
+body.landscape main{grid-template-columns:minmax(330px,400px) minmax(0,1fr)}
+body.landscape main.form-collapsed{grid-template-columns:auto minmax(0,1fr)}
+body.landscape #newPanel{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto}
 body.landscape #newToggle{display:inline-flex}
-body.landscape #newPanel.collapsed{padding:10px 16px}
+body.landscape #newPanel.collapsed{padding:10px}
 body.landscape #newPanel.collapsed>:not(.phead){display:none}
 body.landscape #newPanel.collapsed .phead{margin:0}
-body.landscape .types{grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}
-body.landscape .nm{display:grid;grid-template-columns:minmax(220px,2fr) minmax(260px,1fr);gap:0 16px;align-items:end}
-body.landscape #newFields{grid-template-columns:repeat(auto-fill,minmax(180px,1fr))}
+body.landscape #newPanel.collapsed .phead h2{display:none}
+body.landscape #newFields{grid-template-columns:repeat(2,minmax(0,1fr))}
 body.landscape #list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,480px),1fr));gap:12px;align-items:start}
 body.landscape .dep{margin-bottom:0}
-body.landscape .lad{max-width:760px}
 body.landscape .dep .actions{gap:6px;margin-top:10px}
 body.landscape .dep .actions .btn{padding:5px 9px;font-size:12.5px;border-radius:9px}
-@media (max-width:640px){body.landscape .nm{grid-template-columns:1fr}}
+@media (max-width:900px){body.landscape main,body.landscape main.form-collapsed{grid-template-columns:1fr}body.landscape #newPanel{position:static;max-height:none}}
 .pill.live{color:#fff;background:var(--down);border-color:var(--down)}
 .field.wide{grid-column:1/-1}
 .lad{display:grid;gap:6px;margin-top:2px}
@@ -179,6 +179,7 @@ function applyLayout(){
   Array.prototype.forEach.call($('layout').children,function(b){var on=b.getAttribute('data-l')===layout;b.className=on?'on':'';b.setAttribute('aria-pressed',on?'true':'false')});
   var collapsed=layout==='landscape'&&newCollapsed;
   $('newPanel').classList.toggle('collapsed',collapsed);
+  document.querySelector('main').classList.toggle('form-collapsed',collapsed);
   $('newToggle').textContent=collapsed?'+ New deployment':'Hide form';
   $('newToggle').setAttribute('aria-expanded',collapsed?'false':'true');
 }
@@ -204,11 +205,15 @@ function defaults(kind){
   (DATA.params[kind]||[]).forEach(function(p){out[p.key]=base[p.key]!=null?base[p.key]:p.default});
   return fundsView(out,base.funds_percent);
 }
-function ladderHtml(id,value){
+// Supertrend (21,1) reversal rules a Quick Scalp ladder level can wait for (from the schema's st_rules).
+var LADDER_ST_LABEL={INDEX_ST_3M:'index 3m ST',INDEX_ST_5M:'index 5m ST',HELD_ST_1M:'held strike 1m ST',HELD_ST_3M:'held strike 3m ST',HELD_ST_5M:'held strike 5m ST'};
+function ladderHtml(id,value,stRules){
   var lv=Array.isArray(value)?value:[],h='<div class="lad" id="'+id+'" data-k="exit_ladder" data-kind="ladder">';
-  for(var i=0;i<3;i++){var l=lv[i]||{};
-    h+='<div class="lr" data-row><b>T'+(i+1)+'</b><select data-l="trigger" aria-label="T'+(i+1)+' target type"><option value="points"'+(l.trigger!=='percent'?' selected':'')+'>+ points</option><option value="percent"'+(l.trigger==='percent'?' selected':'')+'>+ % premium</option></select>'+
-      '<input data-l="value" type="number" min="0" step="any" inputmode="decimal" placeholder="target" aria-label="T'+(i+1)+' target" value="'+esc(l.value!=null?l.value:'')+'">'+
+  for(var i=0;i<3;i++){var l=lv[i]||{},trig=l.trigger==='st'?'st:'+l.rule:l.trigger==='percent'?'percent':'points';
+    var opts='<option value="points"'+(trig==='points'?' selected':'')+'>+ points</option><option value="percent"'+(trig==='percent'?' selected':'')+'>+ % premium</option>';
+    (stRules||[]).forEach(function(r){opts+='<option value="st:'+esc(r)+'"'+(trig==='st:'+r?' selected':'')+'>on '+esc(LADDER_ST_LABEL[r]||r)+' reversal</option>'});
+    h+='<div class="lr" data-row><b>T'+(i+1)+'</b><select data-l="trigger" aria-label="T'+(i+1)+' target type">'+opts+'</select>'+
+      '<input data-l="value" type="number" min="0" step="any" inputmode="decimal" placeholder="'+(l.trigger==='st'?'—':'target')+'" aria-label="T'+(i+1)+' target" value="'+esc(l.value!=null&&l.trigger!=='st'?l.value:'')+'"'+(l.trigger==='st'?' disabled':'')+'>'+
       '<select data-l="qty" aria-label="T'+(i+1)+' quantity type"><option value="lots"'+(l.qty!=='percent'?' selected':'')+'>lots</option><option value="percent"'+(l.qty==='percent'?' selected':'')+'>% of open</option></select>'+
       '<input data-l="amount" type="number" min="0" step="any" inputmode="decimal" placeholder="exit" aria-label="T'+(i+1)+' quantity" value="'+esc(l.amount!=null?l.amount:'')+'"></div>'}
   return h+'</div>';
@@ -216,7 +221,11 @@ function ladderHtml(id,value){
 function readLadder(el){
   var out=[];
   Array.prototype.forEach.call(el.querySelectorAll('[data-row]'),function(r,i){
-    var g=function(k){return r.querySelector('[data-l="'+k+'"]').value},v=g('value'),a=g('amount');
+    var g=function(k){return r.querySelector('[data-l="'+k+'"]').value},v=g('value'),a=g('amount'),trig=g('trigger');
+    if(trig.indexOf('st:')===0){
+      if(a==='')throw new Error('Ladder T'+(i+1)+': enter the quantity for the Supertrend level');
+      out.push({trigger:'st',rule:trig.slice(3),qty:g('qty'),amount:Number(a)});return;
+    }
     if(v===''&&a==='')return;
     if(v===''||a==='')throw new Error('Ladder T'+(i+1)+': enter both the target and the quantity');
     out.push({trigger:g('trigger'),value:Number(v),qty:g('qty'),amount:Number(a)});
@@ -231,7 +240,7 @@ function applyShowIf(root){
 }
 function fieldHtml(prefix,p,value){
   var id=prefix+'_'+p.key,attrs=p.show_if?' data-show-if="'+esc(JSON.stringify(p.show_if))+'"':'';
-  if(p.kind==='ladder')return '<div class="field wide"'+attrs+'><label for="'+id+'">'+esc(p.label)+'</label>'+ladderHtml(id,value)+(p.help?'<small>'+esc(p.help)+'</small>':'')+'</div>';
+  if(p.kind==='ladder')return '<div class="field wide"'+attrs+'><label for="'+id+'">'+esc(p.label)+'</label>'+ladderHtml(id,value,p.st_rules)+(p.help?'<small>'+esc(p.help)+'</small>':'')+'</div>';
   var h='<div class="field"'+attrs+'><label for="'+id+'">'+esc(p.label)+'</label>';
   if(p.kind==='select'){h+='<select id="'+id+'" data-k="'+p.key+'" data-kind="select">'+p.options.map(function(o){return '<option value="'+esc(o)+'"'+(String(o)===String(value)?' selected':'')+'>'+esc(o)+'</option>'}).join('')+'</select>'}
   else{h+='<input type="number" id="'+id+'" data-k="'+p.key+'" data-kind="'+p.kind+'" value="'+esc(value)+'"'+(p.min!=null?' min="'+p.min+'"':'')+(p.max!=null?' max="'+p.max+'"':'')+' step="'+(p.kind==='int'?'1':'any')+'" inputmode="decimal">'}
@@ -259,6 +268,8 @@ function renderNewFields(keepValues){
   applyShowIf($('newFields'));
 }
 ['change','input'].forEach(function(t){document.addEventListener(t,function(e){var root=e.target.closest&&e.target.closest('.fields');if(root)applyShowIf(root)})});
+document.addEventListener('change',function(e){var sel=e.target;if(!sel.matches||!sel.matches('[data-l="trigger"]'))return;
+  var st=sel.value.indexOf('st:')===0,input=sel.closest('[data-row]').querySelector('[data-l="value"]');input.disabled=st;input.placeholder=st?'—':'target';if(st)input.value=''});
 // Funds mode is decided by the SAVED setting only; the hidden field keeps a sensible starting %.
 function fundsView(vals,saved){if(!('funds_percent' in vals))return vals;if(Number(saved)>0){vals.entry_lots=0;vals.funds_percent=Number(saved)}else vals.funds_percent=50;return vals}
 function currentMode(){var r=document.querySelector('input[name=mode]:checked');return r?r.value:'paper'}
@@ -300,7 +311,7 @@ function depHtml(row){
   h+='<div class="kv"><div><span>Booked </span><b class="'+cls(row.realized_pnl)+'">'+esc(inr(row.realized_pnl))+'</b></div>';
   var tgt=Number(tc.target_percent)>0?tc.target_percent+'%':(tc.target_points!=null?tc.target_points+' pts':'—');
   var strike=tc.strike_mode==='PREMIUM'?'≈₹'+tc.target_premium+(tc.premium_use==='TRADE'?' (order only)':' (signal + order)'):(tc.call_strike_offset!=null?'ATM'+(tc.call_strike_offset||tc.put_strike_offset?' ±offset':''):'');
-  var lad=(tc.exit_ladder||[]).map(function(l){return '+'+l.value+(l.trigger==='percent'?'%':'')+'→'+l.amount+(l.qty==='percent'?'%':'L')}).join(' ');
+  var lad=(tc.exit_ladder||[]).map(function(l){return (l.trigger==='st'?(LADDER_ST_LABEL[l.rule]||l.rule):'+'+l.value+(l.trigger==='percent'?'%':''))+'→'+l.amount+(l.qty==='percent'?'%':'L')}).join(' ');
   h+='<div><span>Lots </span><b>'+esc(Number(tc.funds_percent)>0?tc.funds_percent+'% of funds':(tc.entry_lots!=null?tc.entry_lots:'—'))+'</b></div><div><span>Target </span><b>'+esc(tgt)+'</b></div><div><span>SL </span><b>'+esc(tc.sl_points!=null?tc.sl_points:'—')+'</b></div>'+
      (lad?'<div><span>Ladder </span><b>'+esc(lad)+'</b></div>':'')+(tc.exit_rule?'<div><span>Trail </span><b>'+esc(tc.exit_rule)+'</b></div>':'')+(strike?'<div><span>Strike </span><b>'+esc(strike)+'</b></div>':'');
   h+='<div><span>Position </span><b>'+(open?esc((p.symbol||'')+' @ '+Number(p.entry_price).toFixed(2)):'flat')+'</b></div></div>';

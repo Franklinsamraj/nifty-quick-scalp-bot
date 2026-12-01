@@ -18,6 +18,8 @@
       { href: '/overview', label: 'Overview', desc: 'Career, today, this week and month — every total at a glance', isNew: true, icon: 'M12 3a9 9 0 100 18 9 9 0 000-18zm0 4v5l3 2', stroke: true, match: ['/overview'] },
       { href: '/updated', label: 'Dashboard', desc: 'Open positions, strategy cards, charts, the register and banked trades', icon: 'M3 13h8V3H3zm0 8h8v-6H3zm10 0h8V11h-8zm0-18v6h8V3z', match: ['/updated'] },
       { href: '/strategy', label: 'Strategies', desc: 'Deploy variations and edit their saved parameters', icon: 'M4 6h16M4 12h10M4 18h6', stroke: true, match: ['/strategy'] },
+      { href: '/stock-options', label: 'Stock options', desc: 'The smart-money picks traded in stock options: paper book, simulator and trades', isNew: true, icon: 'M4 18l5-6 4 3 7-9M15 6h5v5', stroke: true, match: ['/stock-options'] },
+      { href: '/equity', label: 'Equity intraday', desc: 'The picks traded in the stock itself: paper book, simulator and the Zerodha executor (dry run or live)', isNew: true, icon: 'M4 20V9m5 11V4m5 16v-8m5 8v-5', stroke: true, match: ['/equity'] },
       { href: '/trades', label: 'Trade log', desc: 'Every trade by day, with exits and edits', icon: 'M4 5h16M4 10h16M4 15h16M4 20h10', stroke: true, match: ['/trades'] },
       { href: '/record', label: 'Record', desc: 'Results across days: equity, drawdown, day by day, exits and premium bands', isNew: true, icon: 'M4 20V10m6 10V4m6 16v-7m4 7H2', stroke: true, match: ['/record'] }
     ] },

@@ -67,7 +67,7 @@ def test_quick_scalp_prepares_once_while_a_later_worker_is_still_loading():
     assert (bot.existing_worker.calls, bot.sensex_existing_worker.calls) == (1, 1)
     assert bot.index_consensus_worker.calls == 3
     assert {"101", "201", "301"} <= set(bot._subscribed_instruments)
-    assert bot._quick_scalp_prepare_done is None
+    assert bot._prepare_steps_done is None
 
 
 def test_a_new_day_or_a_finished_prepare_prepares_quick_scalp_again():

@@ -559,15 +559,15 @@ def test_existing_worker_day_lock_is_disabled(tmp_path):
     assert worker.strategy.legs["CALL"].used is False
 
 
-def test_rich_telegram_notifications(tmp_path):
+def test_rich_telegram_notifications(tmp_path, monkeypatch):
     sent = []
     telegram = TelegramBot("", "", lambda: {}, lambda a, p: {})
     # Override send to capture rendered messages
     telegram.send = lambda msg: sent.append(msg)
     now = datetime(2026, 9, 7, 10, 15, 30, tzinfo=IST)
 
-    # 1. Entry notification
-    telegram.notify_entry_filled(
+    # 1. Entry fills are not notified (only booked losses are); the format is kept for the switch.
+    entry_args = dict(
         side="CALL",
         strike=25000.0,
         lots=2,
@@ -580,8 +580,12 @@ def test_rich_telegram_notifications(tmp_path):
         symbol="NIFTY 25000 CE",
         entry_time=now,
     )
+    telegram.notify_entry_filled(**entry_args)
+    assert sent == []
+    monkeypatch.setattr("quick_scalp_live.telegram.ORDER_NOTIFY_ENTRIES", True)
+    telegram.notify_entry_filled(**entry_args)
     assert len(sent) == 1
-    m1 = sent[-1]
+    m1 = sent.pop()
     assert "LIVE TRADE OPENED | 09:15 Quick Scalp" in m1
     assert "NIFTY 25000 CE" in m1
     assert "2 lot(s), 130 qty" in m1
@@ -590,16 +594,21 @@ def test_rich_telegram_notifications(tmp_path):
     assert "Target:</b> ₹110.00 (+10.00 points)" in m1
     assert "Initial stop:</b> ₹90.00 (-10.00 points)" in m1
 
-    # 2. Exit notification
+    # 2. Exit notification: a target / profit exit is silent, a loss is sent
     exit_time = datetime(2026, 9, 7, 10, 20, 15, tzinfo=IST)
+    telegram.notify_exit_filled(side="CALL", strike=25000.0, quantity=130, exit_price=112.50,
+                                reason="Fixed Target Hit", trade_pnl=1625.0, day_pnl=2500.0, mode="live")
+    telegram.notify_exit_filled(side="CALL", strike=25000.0, quantity=130, exit_price=100.0,
+                                reason="Retrace", trade_pnl=0.0, day_pnl=2500.0, mode="live")
+    assert sent == []
     telegram.notify_exit_filled(
         side="CALL",
         strike=25000.0,
         quantity=130,
-        exit_price=112.50,
-        reason="Fixed Target Hit",
-        trade_pnl=1625.0,
-        day_pnl=2500.0,
+        exit_price=92.50,
+        reason="Fixed SL Hit",
+        trade_pnl=-975.0,
+        day_pnl=-500.0,
         mode="live",
         strategy_name="NIFTY VWMA (S2)",
         symbol="NIFTY 25000 CE",
@@ -607,26 +616,29 @@ def test_rich_telegram_notifications(tmp_path):
         entry_time=now,
         exit_time=exit_time,
     )
-    assert len(sent) == 2
+    assert len(sent) == 1
     m2 = sent[-1]
     assert "LIVE TRADE CLOSED | NIFTY VWMA (S2)" in m2
-    assert "Fixed Target Hit" in m2
+    assert "Fixed SL Hit" in m2
     assert "10:15:30" in m2
     assert "10:20:15" in m2
-    assert "₹112.50" in m2
-    assert "Gross P/L (before charges):</b> ₹+1625.00" in m2
-    assert "Strategy live day gross P/L:</b> ₹+2500.00" in m2
+    assert "₹92.50" in m2
+    assert "Gross P/L (before charges):</b> ₹-975.00" in m2
+    assert "Strategy live day gross P/L:</b> ₹-500.00" in m2
     assert "Held:</b> 4m 45s" in m2
 
-    # 3. Partial exit notification
+    # 3. Partial exit notification: a profitable partial is silent, a losing one is sent
+    telegram.notify_partial_exit_filled(side="CALL", strike=25000.0, sold_quantity=65, remaining_quantity=65,
+                                        exit_price=110.0, reason="Partial Target 1 Hit", trade_pnl=650.0, mode="live")
+    assert len(sent) == 1
     telegram.notify_partial_exit_filled(
         side="CALL",
         strike=25000.0,
         sold_quantity=65,
         remaining_quantity=65,
-        exit_price=110.0,
-        reason="Partial Target 1 Hit",
-        trade_pnl=650.0,
+        exit_price=90.0,
+        reason="Manual Partial Exit",
+        trade_pnl=-650.0,
         mode="live",
         strategy_name="NIFTY VWMA (S2)",
         symbol="NIFTY 25000 CE",
@@ -639,14 +651,14 @@ def test_rich_telegram_notifications(tmp_path):
         day_pnl=3150.0,
         exit_order_id="exit-456",
     )
-    assert len(sent) == 3
+    assert len(sent) == 2
     m3 = sent[-1]
-    assert "🟢 <b>PARTIAL EXIT FILLED | NIFTY VWMA (S2)</b>" in m3
-    assert "Result:</b> PROFIT · <b>LIVE" in m3
+    assert "🔴 <b>PARTIAL EXIT FILLED | NIFTY VWMA (S2)</b>" in m3
+    assert "Result:</b> LOSS · <b>LIVE" in m3
     assert "Exited:</b> 1 lot(s) / 65 qty" in m3
     assert "Position remaining:</b> 1 lot(s) / 65 qty" in m3
-    assert "Move captured:</b> +10.00 points" in m3
-    assert "Gross partial P/L:</b> ₹+650.00" in m3
+    assert "Move captured:</b> -10.00 points" in m3
+    assert "Gross partial P/L:</b> ₹-650.00" in m3
     assert "Strategy live day gross P/L:</b> ₹+3150.00" in m3
     assert "Held:</b> 4m 45s" in m3
     assert "Exit order:</b> exit-456" in m3

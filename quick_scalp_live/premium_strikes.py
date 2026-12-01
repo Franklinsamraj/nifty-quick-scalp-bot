@@ -123,3 +123,35 @@ def pick_pair(chain: dict[str, Any], target: float,
     current = current or {}
     return {side: pick(premiums(chain, side), target, current.get(side), band)
             for side in SIDES}
+
+
+RANK_FIELDS = {"VOLUME": "volume", "OI": "oi"}
+
+
+def pick_in_range(chain: dict[str, Any], side: str, low: float, high: float,
+                  rank: str = "VOLUME") -> dict[str, Any] | None:
+    """The tradable strike whose premium is within ``low``..``high`` with the most volume (or OI).
+
+    Quick Scalp's daily strike pick: an actively traded strike ticks often, so
+    its 09:15 high and VWAP are not built from stale prices. Ties go to the
+    premium nearest the middle of the range. None when no strike qualifies.
+    """
+    kind, field = SIDES[side], RANK_FIELDS[str(rank).upper()]
+    middle = (float(low) + float(high)) / 2
+    best: tuple[float, float, float] | None = None
+    found: dict[str, Any] | None = None
+    for key, row in (chain or {}).items():
+        strike = _number(key)
+        option = row.get(kind) if isinstance(row, dict) else None
+        if strike is None or not isinstance(option, dict) or not tradable(option):
+            continue
+        price = _number(option.get("last_price"))
+        if price is None or not low <= price <= high:
+            continue
+        metric = _number(option.get(field)) or 0.0
+        score = (metric, -abs(price - middle), -strike if side == "CALL" else strike)
+        if best is None or score > best:
+            best = score
+            found = dict(strike=strike, price=price, volume=_number(option.get("volume")) or 0.0,
+                         oi=_number(option.get("oi")) or 0.0)
+    return found

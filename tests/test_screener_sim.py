@@ -231,3 +231,85 @@ def test_every_fno_stock_and_quotes_in_batches(tmp_path, monkeypatch):
     out = scr.quote_many({"IDX_I": ["13"], "NSE_EQ": ["1", "2"], "NSE_FNO": ["9000", "9010", "1120", "2121"]})
     assert [sum(len(v) for v in c.values()) for c in calls] == [3, 3, 1]  # at most the limit per request
     assert set(out["NSE_FNO"]) == {"9000", "9010", "1120", "2121"} and set(out["NSE_EQ"]) == {"1", "2"}
+
+
+def test_capital_needed_to_go_live_counts_losses_but_not_profit():
+    trades = [
+        {"entry_at": "2026-11-20T09:30:00", "exit_at": "2026-11-20T10:00:00", "capital": 25000, "pnl": -3000},
+        {"entry_at": "2026-11-20T10:00:00", "exit_at": "2026-11-20T11:00:00", "capital": 30000, "pnl": 8000},
+        {"entry_at": "2026-11-20T10:30:00", "exit_at": None, "capital": 20000},
+    ]
+    # 10:00: the first exit frees 25,000 and books -3,000; then 30,000 opens (33,000 needed);
+    # 10:30: 20,000 more opens -> 50,000 tied up + 3,000 lost = 53,000. The 11:00 profit is not counted on.
+    assert T.capital_needed(trades) == 53000
+    assert T.peak_capital(trades) == 50000
+    s = T.summary(trades)
+    assert s["capital_needed"] == 53000 and s["capital_min"] == 20000 and s["capital_max"] == 30000
+
+
+def test_every_signal_reruns_without_the_capital_pool():
+    from quick_scalp_live.screener_sim import every_signal
+    cfg = T.ExitConfig.from_dict({"max_open": 0, "capital": 40000})
+    trades, skipped = one_day(cfg.to_dict(), RISE, symbols=("A", "B"))
+    assert len({t["symbol"] for t in trades}) == 1 and skipped
+    book = book_with_path(RISE)
+    metas = {sym: {"symbol": sym, "eq_key": "EQ:1", "ladder": LADDER, "lot": 500} for sym in ("A", "B")}
+    picks = {sym: {"CE": m(DAY, 9, 20)} for sym in ("A", "B")}
+    out = every_signal(DAY, cfg, skipped, metas, book, picks, lambda s, a: {"CE"})
+    assert out["available"] and out["skipped_for_capital"] == len(skipped) == 2 and out["skipped"] == 0
+    assert out["capital_peak"] == 50000 and out["capital_needed"] >= 50000
+    assert every_signal(DAY, T.ExitConfig.from_dict({"max_open": 0, "capital": 60000}), [], metas, book, picks,
+                        lambda s, a: {"CE"}) is None
+    pooled = T.ExitConfig.from_dict({"max_open": 0, "capital": 40000, "stop_kind": "pool", "stop": 1})
+    assert every_signal(DAY, pooled, skipped, metas, book, picks, lambda s, a: {"CE"})["available"] is True   # sized from the same capital
+
+
+def test_trades_record_entry_and_exit_detail():
+    ladder = [{"strike": r["strike"], **{s: dict(r[s], expiry="2026-11-26") for s in ("CE", "PE")}} for r in LADDER]
+    book = book_with_path(RISE)
+    tracker = T.StockSt("X", "EQ:1", ladder, 500, T.ExitConfig.from_dict({"max_open": 2, "target_kind": "pct", "target": 5}))
+    _, trades, _ = T.replay_day(DAY, [tracker], book, picks={"X": {"CE": m(DAY, 9, 20)}},
+                                picked_now=lambda s, a: {"CE"}, keep_frames=False)
+    t = trades[0]
+    ei, xi = t["entry_info"], t["exit_info"]
+    assert ei["spot"] and ei["iv"] > 0 and 0 < ei["delta"] < 1 and ei["dte"] > 0
+    assert {"st15", "st5", "st3", "st15_gap_pct"} <= set(ei)
+    assert xi["spot"] and xi["iv"] > 0 and xi["held_min"] >= 1 and "iv_change" in xi
+    assert t["low"] <= t["entry"] and t["min_pts"] == round(t["low"] - t["entry"], 2) and t["low_at"]
+    assert t["spot_low"] <= ei["spot"] <= t["spot_high"] and t["expiry"] == "2026-11-26"
+    # an open trade written before a restart keeps its detail
+    again = T.StockSt("X", "EQ:1", ladder, 500)
+    again.restore(dict(t, exit_at=None, open_lots=1))
+    assert again.position.entry_info == ei and again.position.low == t["low"] and again.position.expiry == "2026-11-26"
+
+
+def test_sim_meta_keeps_the_option_expiry():
+    from datetime import date
+    ladder = [{"strike": 100.0, "CE": {"security_id": "1", "lot": 50, "display": "X", "expiry": date(2026, 11, 26)},
+               "PE": {"security_id": "2", "lot": 50, "display": "Y", "expiry": date(2026, 11, 26)}}]
+    meta = S.sim_meta("X", "EQ:9", 50, ladder)
+    assert meta["ladder"][0]["CE"]["expiry"] == "2026-11-26"
+
+
+def test_fo_lots_as_a_percent_of_the_free_fo_capital():
+    # one lot = 50 x 500 = Rs25,000. 25% of Rs2,00,000 buys 2 lots; then 25% of the Rs1,50,000 left buys 1
+    cfg = {"max_open": 0, "capital": 200000, "fo_sizing": "pct", "fo_alloc_pct": 25}
+    trades, skipped = one_day(cfg, RISE, symbols=("A", "B"))
+    by = {t["symbol"]: t for t in trades}
+    assert by["A"]["lots"] == 2 and by["A"]["capital"] == 50000
+    assert by["B"]["lots"] == 1 and not skipped
+    # 10% of Rs2,00,000 is Rs20,000: not one lot, a capital skip
+    trades, skipped = one_day(dict(cfg, fo_alloc_pct=10), RISE)
+    assert not trades and skipped[0]["why"].startswith("needs ₹25,000 for 1 lot")
+    with pytest.raises(ValueError):
+        T.ExitConfig.from_dict(dict(cfg, fo_sizing="shares"))
+    with pytest.raises(ValueError):
+        T.ExitConfig.from_dict({"max_open": 2, "fo_sizing": "pct", "fo_alloc_pct": 25})   # no F&O capital
+
+
+def test_fo_percent_sizing_scales_pool_levels_by_the_lots_taken():
+    # a stop of 1% of the Rs2,00,000 pool = Rs2,000, spread over the 2 lots x 500 units actually bought
+    cfg = {"max_open": 0, "capital": 200000, "fo_sizing": "pct", "fo_alloc_pct": 25, "stop_kind": "pool", "stop": 1}
+    trades, _ = one_day(cfg, RISE)
+    t = trades[0]
+    assert t["lots"] == 2 and t["stop_px"] == round(t["entry"] - 2000 / 1000, 2)

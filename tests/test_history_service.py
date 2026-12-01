@@ -84,3 +84,34 @@ def test_slow_history_request_does_not_block_snapshot_readers():
     finally:
         release.set()
         service.stop()
+
+
+def test_missing_closed_minute_is_retried_every_second_just_after_the_close():
+    clock = [0.0]
+    published = []                                   # Dhan publishes the 10:59 bar late
+    service = CandleHistoryService(lambda *args: list(published), clock=lambda: clock[0])
+    start = NOW - timedelta(days=7)
+    service.seed(INST, [bar(NOW.replace(second=0) - timedelta(minutes=2))], start, NOW)
+    service.read(INST, start, NOW)                   # 11:00:03, the 10:59 bar is missing
+    assert service.refresh_one() and service.fetches == 1
+    clock[0] = 1.0
+    published.append(bar(NOW.replace(second=0) - timedelta(minutes=1)))
+    service.read(INST, start, NOW + timedelta(seconds=1))
+    assert service.refresh_one()                      # retried after 1 s, not 3 s
+    assert service.read(INST, start, NOW + timedelta(seconds=1))[-1].timestamp == NOW.replace(second=0) - timedelta(minutes=1)
+
+
+def test_missing_minute_late_in_the_minute_keeps_the_3_second_retry():
+    clock = [0.0]
+    service = CandleHistoryService(lambda *args: [], clock=lambda: clock[0])
+    start = NOW - timedelta(days=7)
+    late = NOW.replace(second=40)                    # illiquid contract: no trade last minute
+    service.seed(INST, [bar(NOW.replace(second=0) - timedelta(minutes=5))], start, late)
+    service.read(INST, start, late)
+    assert service.refresh_one()
+    clock[0] = 1.5
+    service.read(INST, start, late + timedelta(seconds=1))
+    assert not service.refresh_one()
+    clock[0] = 3.0
+    service.read(INST, start, late + timedelta(seconds=3))
+    assert service.refresh_one()

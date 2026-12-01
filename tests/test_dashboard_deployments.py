@@ -252,6 +252,53 @@ def test_bot_candles_supertrend_falls_back_to_plain_candles_while_warming_up():
     assert result["ok"] and len(result["candles"]) == 5 and result["st_pending"] is True
 
 
+def test_bot_candles_15m_timeframe_and_multi_timeframe_supertrend():
+    """The strike popup: a 15m chart, and ST(21,1) on 1/3/5/15m from one history read."""
+    from quick_scalp_live.indicators import calculate_supertrend
+    from quick_scalp_live.marketdata import aggregate_1m_to_3m, aggregate_1m_to_15m
+    import math
+    yesterday = OPEN - timedelta(days=1)
+    warmup = [Candle("13", yesterday + timedelta(minutes=i), 100 + 3 * math.sin(i / 4), 102 + 3 * math.sin(i / 4),
+                     98 + 3 * math.sin(i / 4), 100 + 3 * math.sin(i / 5), 10) for i in range(375)]
+    today = [Candle("13", OPEN + timedelta(minutes=i), 100 + i % 7, 103 + i % 7, 97 + i % 7, 101 + i % 5, 10)
+             for i in range(31)]
+    rest = WarmupRest(today, warmup)
+    bot = bot_with(rest)
+    plain = bot_with(FakeRest(today)).candles("13", 15)
+    assert [r["time"] for r in plain["candles"]] == [int(OPEN.timestamp()) + 19800 + 900 * i for i in range(2)]
+    result = bot.candles("13", 3, st=(21, 1), st_tfs=(15, 1, 3, 5, 3))
+    assert rest.calls == 1                                                 # one read for every timeframe
+    multi = result["st_multi"]
+    assert sorted(multi, key=int) == ["1", "3", "5", "15"]
+    for tf, group in ((1, warmup + today), (3, aggregate_1m_to_3m(warmup + today)),
+                      (15, aggregate_1m_to_15m(warmup + today))):
+        expected = calculate_supertrend(group, 21, 1.0)
+        assert multi[str(tf)]["value"] == pytest.approx(round(expected.supertrend, 2))
+        assert multi[str(tf)]["trend"] == expected.trend
+    fifteen = multi["15"]["series"]
+    assert fifteen[0]["time"] < int(OPEN.timestamp()) + 19800              # yesterday's last value carries to 09:15
+    assert [pt["time"] for pt in fifteen[1:]] == [int(OPEN.timestamp()) + 19800 + 900 * i for i in range(2)]
+    assert multi["3"]["value"] == result["st"]["value"]                    # same as the chart's own line
+    assert bot.candles("13", 3, st=(21, 1), st_tfs=(15, 1, 3, 5)) is result  # cached per timeframe set
+    assert bot.candles("13", 3, st=(21, 1), st_tfs=(2,))["status_code"] == 422
+    assert bot.candles("13", 10)["status_code"] == 422
+
+
+def test_candles_endpoint_passes_supertrend_timeframes():
+    seen = []
+
+    def provider(security_id, tf, st=None, st_tfs=()):
+        seen.append((tf, st, st_tfs))
+        return {"ok": True, "security_id": security_id, "tf": tf, "candles": []}
+
+    client, _ = server(candles=provider)
+    params = {"security_id": "13", "tf": 15, "st_period": 21, "st_mult": 1}
+    assert client.get("/api/candles", params=dict(params, st_tfs="1,3,5,15"), auth=AUTH).status_code == 200
+    assert client.get("/api/candles", params=params, auth=AUTH).status_code == 200
+    assert client.get("/api/candles", params=dict(params, st_tfs="1,x"), auth=AUTH).status_code == 422
+    assert seen == [(15, (21, 1.0), (1, 3, 5, 15)), (15, (21, 1.0), ())]
+
+
 def test_clone_and_ladder_commands_forward_their_body():
     client, calls = server()
     headers = {"X-Requested-With": "quick-scalp-dashboard"}

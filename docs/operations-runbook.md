@@ -99,6 +99,8 @@ Use **Emergency Halt** when repeated execution/reconciliation failures occur. It
 
 Telegram live alerts with the same title are also limited to one every five minutes, so a recurring failure cannot flood the chat before Emergency Halt is applied.
 
+Trade messages are sent only when a live exit books a loss after charges: a full exit or a partial exit whose net P/L is negative. Net is the gross P/L less the estimated charges for the exited quantity (one entry and one exit order, at the rates the record pages use), so a breakeven or small gross win that charges turn into a loss is sent. The message shows both gross and net. Entry fills, partials and target hits that stay profitable after charges, and other net-profitable exits, are not sent. Paper trades are never sent. To send entry fills again, set `ORDER_NOTIFY_ENTRIES = True` in `quick_scalp_live/telegram.py`.
+
 After halting:
 
 1. In Dhan, manually resolve every open position and active/pending order.
@@ -280,3 +282,94 @@ broker contract-note charges. Emergency Halt pauses all strategies and stops
 feeds and alerts; it does not liquidate open positions. Its state persists
 across restarts. Resuming while the qualifying profit remains above Rs20,000
 will halt again.
+
+The halt never closes a trade. It only checks when everything is flat, so an
+open trade always runs to its own exit; the halt can only stop the next entry.
+On a trending day it ends trading at the first flat moment above the level.
+To keep trading and protect the gains instead, turn the profit halt off (or
+raise it) and use the trailing profit floor below.
+
+## Trailing profit floor (live)
+
+Set under Global controls → Trailing profit floor. Default: arms at Rs20,000,
+keeps 60% of the day's peak.
+
+- **What it watches:** today's live algo P&L before charges: booked live trades
+  plus open live positions, including live deployments. Paper strategies,
+  paper deployments and manual Dhan trades never count.
+- **Arming:** once the day's peak reaches the activation level, the floor is
+  the keep share of the peak (Rs20,000 peak → Rs12,000 floor) and rises with
+  every new peak (Rs35,000 → Rs21,000). It never moves down.
+- **Trigger:** when live P&L falls to the floor, every live strategy is paused
+  and each open live position is closed with reason "Trailing Profit Floor".
+  Paper strategies keep running. Feeds and alerts stay on; this is not an
+  Emergency Halt.
+- **Once a day:** after a trigger it stays off for the rest of the day. Saving
+  the setting again re-arms it, measuring the peak from the current P&L;
+  strategies still have to be started by hand.
+- **Persistence:** the settings, the day's peak (saved each Rs100 it rises
+  once armed) and the trigger survive a restart on the same day. A new
+  trading day starts with no peak.
+- **Saving** is refused if the new keep share would fire at once.
+- Blank activation turns it off. Events: `TRAILING_PROFIT_FLOOR_ARMED`,
+  `TRAILING_PROFIT_FLOOR_TRIGGERED`, `TRAILING_PROFIT_FLOOR_SET`.
+
+The separate Daily P&L floor is a fixed level you raise by hand.
+
+## Zerodha stock executor
+
+The unit `nifty-quick-scalp-stock-executor` copies the screener's stocks paper book to Zerodha.
+It is installed by the deploy script and starts in mode `off`, with entries paused. Setup, the
+daily Kite login, the live switch and its safety rules are in
+[stock-executor.md](stock-executor.md).
+
+```powershell
+ssh -i "C:\Users\frank\Downloads\keys\LightsailDefaultKey-ap-south-1.pem" ubuntu@13.127.32.7 "sudo journalctl -u nifty-quick-scalp-stock-executor -n 100 --no-pager"
+```
+
+## Screener F&O ban list
+
+The screener fetches NSE's F&O ban list at its 08:15 prepare. The options paper book then opens
+no new position in a banned stock, and the equity book and the Zerodha executor are not affected.
+If the status line shows "NSE F&O ban list unavailable", add the day's banned symbols to
+`/opt/nifty-quick-scalp/runtime/screener_ban.txt`, one per line, then restart the screener:
+
+```bash
+sudo systemctl restart nifty-quick-scalp-screener
+```
+
+
+## Dashboard tunnel on the Windows PC
+
+`deployment\dashboard_tunnel.ps1` keeps the `localhost:8700` tunnel to the dashboard open. It
+sends SSH keepalives every 15 seconds and reconnects within seconds when the tunnel drops
+(Wi-Fi change, sleep or a server restart). A tunnel opened by hand keeps the port, and the
+keeper takes over when it closes. `deployment\install_dashboard_tunnel.ps1` adds a Startup-folder
+shortcut so the keeper runs hidden at every logon, and starts it now. `-Remove` takes it out
+and stops it. The log is in `%LOCALAPPDATA%\nifty-quick-scalp\dashboard_tunnel.log`.
+
+## Fresh ticks for entries and targets
+
+Ticks wait in the trading thread's queue, so after the thread is busy they can be seconds old.
+On 26 Nov 2026, Sensex expiry day, the 09:16 prepare held the thread for about 13 seconds.
+Queued ticks then showed the Sensex Quick Scalp PUT above its trigger and its target. The bot
+bought at 333.45, then sold 0.2 seconds later as "Fixed Target Hit" at 334.95 against a 368.45
+target.
+
+Since then the following rules apply:
+
+- **Entries** need a tick that waited under 2 seconds (`tick_age.FRESH_TICK_SECONDS`). The
+  `consumer_lag_limit_seconds` policy can lower this limit but not raise it. A blocked entry
+  shows as `MARKET_EVENT_CONSUMER_BEHIND`.
+- **Profit-taking exits** wait for a fresh tick. These are the fixed target, ladder levels and
+  partial targets. Each wait logs "Target reached on a tick N s old; waiting for a fresh tick".
+- **Protective exits** still act on any tick. These are the stop, retrace and square-off.
+- **Prepare works in slices.** Each worker prepares as its own step: Nifty Quick Scalp, then
+  Sensex Quick Scalp, then the others. After any step longer than 0.5 seconds, the loop drains
+  the tick queue before the next step. A finished step is kept for the day, so a retry doesn't
+  redo it. Each pause logs "Prepare paused after ... to drain ticks".
+- **No sleeping on the option chain.** With a premium range set, each Quick Scalp prepare reads
+  the live option chain, and Dhan needs about 3 seconds between chain calls (Nifty and Sensex
+  share that clock). A Quick Scalp step that would wait for that gap is skipped until a later
+  timer pass instead of sleeping on the trading thread. It logs "Prepare of ... waits N s for
+  Dhan's option-chain spacing".

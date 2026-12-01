@@ -5,6 +5,8 @@ from datetime import timedelta
 from threading import Condition, Thread
 import time
 
+FAST_RETRY_WINDOW_SECONDS = 10   # seconds after a minute close with 1 s retries for that minute
+
 
 @dataclass(frozen=True)
 class HistorySnapshot:
@@ -76,7 +78,12 @@ class CandleHistoryService:
             latest_complete = minute - timedelta(minutes=1)
             missing_latest = not snapshot or not snapshot.bars or snapshot.bars[-1].timestamp < latest_complete
             due = not current or missing_latest
-            if not self._stopped and not self._auth_blocked and due and key not in self._inflight and self.clock() - self._last_attempt.get(key, float('-inf')) >= 3:
+            # Just after a minute closes, retry every second until Dhan publishes
+            # that minute (it lands a moment after the close); otherwise every 3 s.
+            # The fast retry is limited to the first seconds so an illiquid
+            # contract with no trade in the last minute is not polled all minute.
+            retry = 1 if missing_latest and end.second < FAST_RETRY_WINDOW_SECONDS else 3
+            if not self._stopped and not self._auth_blocked and due and key not in self._inflight and self.clock() - self._last_attempt.get(key, float('-inf')) >= retry:
                 previous = self._pending.get(key)
                 self._pending[key] = (instrument, min(start, previous[1]) if previous else start, end)
                 self._condition.notify()

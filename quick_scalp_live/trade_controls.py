@@ -7,8 +7,10 @@ from datetime import timedelta
 from .indicators import calculate_supertrend
 
 # Quick Scalp Supertrend (21,1) reversal exits, opt-in. INDEX = the strategy's own index
-# (Nifty / Sensex), HELD = the held option; each on completed 3m or 5m candles.
-QS_ST_RULES = ('OFF', 'INDEX_ST_3M', 'INDEX_ST_5M', 'HELD_ST_3M', 'HELD_ST_5M')
+# (Nifty / Sensex) on completed 3m or 5m candles, HELD = the held option on 1m, 3m or 5m.
+QS_ST_RULES = ('OFF', 'INDEX_ST_3M', 'INDEX_ST_5M', 'HELD_ST_1M', 'HELD_ST_3M', 'HELD_ST_5M')
+# Quick Scalp strike pick by premium range: the in-range strike with the most volume or OI.
+QS_STRIKE_RANKS = ('VOLUME', 'OI')
 
 
 def _qs_st_rule(value, label):
@@ -17,7 +19,7 @@ def _qs_st_rule(value, label):
         raise ValueError(f"{label} must be one of " + ", ".join(QS_ST_RULES))
     return rule
 from .session_exits import late_session, option_pair_exit, LATE_EXIT_RULE
-from . import exit_ladder
+from . import exit_ladder, tick_age
 
 
 def integer(value, label, minimum=0, maximum=100):
@@ -241,6 +243,8 @@ class TradeControls:
         if self.is_s1:
             defaults["funds_percent"] = 0
             defaults.update(st_exit_rule="OFF", st_partial_rule="OFF", st_partial_lots=0)
+            # 0 / 0 = the ITM+1 strikes from the 09:15 close (the original rule).
+            defaults.update(strike_premium_min=0, strike_premium_max=0, strike_rank="VOLUME")
         if not self.is_s1:
             defaults["target_multiplier"] = 1.5
         result = {**defaults, **saved}
@@ -315,7 +319,8 @@ class TradeControls:
             if target_percent > 1000:
                 raise ValueError("Target percent must be 0-1000")
             controls.update(target_percent=target_percent,
-                            exit_ladder=exit_ladder.normalize(candidate.get("exit_ladder") or []))
+                            exit_ladder=exit_ladder.normalize(candidate.get("exit_ladder") or [],
+                                                              allow_st=self.is_s1))
             if self.is_s1:
                 # 1-100 sizes each entry from that share of available funds;
                 # 0 uses the fixed entry lots.
@@ -324,6 +329,9 @@ class TradeControls:
                 controls.update(self._validated_st_rules(
                     candidate.get("st_exit_rule"), candidate.get("st_partial_rule"),
                     candidate.get("st_partial_lots"), lots))
+                controls.update(self._validated_strike_range(
+                    candidate.get("strike_premium_min"), candidate.get("strike_premium_max"),
+                    candidate.get("strike_rank")))
             if target_multiplier is not None:
                 controls["target_multiplier"] = target_multiplier
             # The complete validated document is saved in one database operation.
@@ -520,6 +528,25 @@ class TradeControls:
             plan["pending"] = None
             self.save_day()
 
+    def _note_stale_target(self, tick) -> None:
+        """Log (at most every 5 s) a target the tick reached while it was too old to act on."""
+        import logging
+        import time
+        now = time.monotonic()
+        if now - getattr(self, "_stale_target_logged", 0.0) >= 5:
+            self._stale_target_logged = now
+            logging.getLogger(__name__).warning(
+                "[%s] Target reached on a tick %.1fs old (%.2f); waiting for a fresh tick",
+                getattr(self, "strategy_id", "?"), tick_age.age(), tick.price)
+
+    def _fixed_target_lots(self, pos):
+        """Open lots the fixed target closes: not the trailed lots, nor the lots
+        held for pending Supertrend-reversal ladder levels."""
+        plan = pos.exit_plan
+        open_lots = pos.remaining_quantity // self._lot_size(pos)
+        trail = min(plan["trail_remaining"], open_lots)
+        return open_lots - trail - exit_ladder.reserved_lots(plan.get("ladder"), open_lots - trail)
+
     def plan_tick(self, tick):
         pos = self.position
         if pos is None or pos.security_id != tick.security_id:
@@ -561,6 +588,13 @@ class TradeControls:
         if pos.hard_stop_price > 0 and tick.price <= pos.hard_stop_price:
             self._plan_sell(pos.remaining_quantity // self._lot_size(pos), "stop", tick.price, tick.timestamp)
             return True
+        if tick_age.stale():
+            # Ladder and target exits are market orders priced off this tick: wait for a fresh one.
+            fixed = self._fixed_target_lots(pos)
+            if (exit_ladder.due(plan.get("ladder"), tick.price) is not None
+                    or (fixed and tick.price >= pos.target_price and not plan.get("bypass_fixed_target"))):
+                self._note_stale_target(tick)
+            return True
         level = exit_ladder.due(plan.get("ladder"), tick.price)
         if level is not None:
             # Ladder levels sell from the open lots first; trailing and the final
@@ -572,8 +606,7 @@ class TradeControls:
             plan["ladder_reason"] = f"Ladder {level.get('name', 'T')} Target"
             self._plan_sell(lots, "ladder", tick.price, tick.timestamp)
             return True
-        trail = min(plan["trail_remaining"], pos.remaining_quantity // self._lot_size(pos))
-        fixed = pos.remaining_quantity // self._lot_size(pos) - trail
+        fixed = self._fixed_target_lots(pos)
         if fixed and tick.price >= pos.target_price and not plan.get("bypass_fixed_target"):
             self._plan_sell(fixed, "target", tick.price, tick.timestamp)
             return True
@@ -635,6 +668,19 @@ class TradeControls:
         elif lots and partial_lots >= lots:
             raise ValueError("Supertrend partial lots must be fewer than the lots held")
         return dict(st_exit_rule=final_rule, st_partial_rule=partial_rule, st_partial_lots=partial_lots)
+
+    @staticmethod
+    def _validated_strike_range(low, high, rank):
+        """Quick Scalp premium range for the daily strike pick; 0 and 0 = off (ITM+1)."""
+        low = nonnegative(low or 0, "Strike premium minimum")
+        high = nonnegative(high or 0, "Strike premium maximum")
+        if (low or high) and not 0 < low < high <= 100000:
+            raise ValueError("Strike premium range: enter a minimum above 0 and a maximum above it "
+                             "(0 and 0 = ITM+1 strikes)")
+        rank = str(rank or "VOLUME").upper()
+        if rank not in QS_STRIKE_RANKS:
+            raise ValueError("Strike rank must be VOLUME or OI")
+        return dict(strike_premium_min=low, strike_premium_max=high, strike_rank=rank)
 
     def configure_st_exits(self, final_rule=None, partial_rule=None, partial_lots=None):
         """Set the open Quick Scalp position's ST(21,1) reversal exits."""
@@ -714,7 +760,8 @@ class TradeControls:
                 return False
             final_rule = str(plan.get("st_exit_rule") or "OFF").upper()
             partial_rule = str(plan.get("st_partial_rule") or "OFF").upper()
-            if final_rule == "OFF" and partial_rule == "OFF":
+            ladder_levels = exit_ladder.pending_st(plan.get("ladder"))
+            if final_rule == "OFF" and partial_rule == "OFF" and not ladder_levels:
                 return False
             open_lots = pos.remaining_quantity // self._lot_size(pos)
             retry_after = plan.get("st_retry_after")
@@ -737,14 +784,31 @@ class TradeControls:
                                     pos.last_price or pos.entry_price, now)
                     self._st_after_sell(pos, now, retry=False)
                     return True
+            for level in ladder_levels:
+                if self.position is not pos:
+                    break
+                rule = str(level.get("rule") or "").upper()
+                if rule not in exit_ladder.ST_RULES:
+                    continue
+                reason = self.st_rule_hit(pos, rule, now, reader)
+                if not reason:
+                    continue
+                lots = exit_ladder.lots_for(level, open_lots)
+                # Consumed before submission, like a price level: it fires once.
+                level["done"] = True
+                level["result"] = f"Sold {lots} of {open_lots} lot(s)"
+                plan["ladder_reason"] = f"Ladder {level.get('name', 'T')}: {reason}"
+                self._plan_sell(lots, "ladder", pos.last_price or pos.entry_price, now)
+                self._st_after_sell(pos, now, retry=False, level=level)
+                return True
             return False
 
-    def _st_after_sell(self, pos, now, *, retry):
+    def _st_after_sell(self, pos, now, *, retry, level=None):
         """A definite (not in-flight) failed ST exit must not freeze the plan.
 
         ``pending`` otherwise stays set and every exit check, the stop included,
         waits for a manual reconcile. The final exit retries after 10 s; the
-        partial is not retried.
+        partial and ladder levels are not retried.
         """
         if self.position is not pos or pos.execution_pending:
             return
@@ -755,10 +819,13 @@ class TradeControls:
         plan["pending"] = None
         if retry:
             plan["st_retry_after"] = (now + timedelta(seconds=10)).isoformat()
+        elif level is not None:
+            level["result"] = "Not filled"
         else:
             plan["st_partial_done"] = True
         self.store.event("ERROR", "ST_EXIT_NOT_FILLED", strategy_id=self.strategy_id,
-                         trade_id=pos.trade_id, kind=pending.get("kind"), reason=plan.get("st_reason"))
+                         trade_id=pos.trade_id, kind=pending.get("kind"),
+                         reason=plan.get("ladder_reason" if level is not None else "st_reason"))
         self.save_day()
 
     def st_watch_status(self):
@@ -767,6 +834,7 @@ class TradeControls:
         if not self.is_s1 or pos is None or not pos.exit_plan:
             return {}
         rules = {str(pos.exit_plan.get(k) or "OFF").upper() for k in ("st_exit_rule", "st_partial_rule")}
+        rules |= {str(level.get("rule")).upper() for level in exit_ladder.pending_st(pos.exit_plan.get("ladder"))}
         return {rule: value for rule, value in self.__dict__.get("_st_watch", {}).items() if rule in rules}
 
     def configure_exit_ladder(self, levels, target_percent=None):
@@ -781,7 +849,8 @@ class TradeControls:
                 raise ValueError("Reconcile the pending exit before changing the ladder")
             plan = pos.exit_plan
             plan["ladder"] = exit_ladder.replace_pending(
-                plan.get("ladder"), exit_ladder.normalize(levels), pos.entry_price, pos.tick_size)
+                plan.get("ladder"), exit_ladder.normalize(levels, allow_st=self.is_s1),
+                pos.entry_price, pos.tick_size)
             if target_percent is not None:
                 percent = nonnegative(target_percent or 0, "Target percent")
                 if percent > 0:

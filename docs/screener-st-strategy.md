@@ -15,12 +15,47 @@ All Supertrends are (21,1) on completed candles, aligned to 09:15.
    exit for the rest of the day, re-entries included. Unpicked stocks show "no smart-money
    pick yet"; a picked stock aligned the other way shows "Supertrend says CE, the pick was PE".
    A rebuilt day uses that day's saved picks, so a day with no saved scans has no trades.
+   - **Stocks traded (`universe`, per book, default `picks`).** `picks` is the rule above.
+     `top` uses the `top_n` stocks (1 to 50) with the strongest score, bullish or bearish, at each
+     minute's scan. `all` uses every scored stock. With a ranking, a stock may trade from the
+     minute after it first ranks, and only in the direction its score leans: CE / long above 0,
+     PE / short below. The re-entry modes read "still a pick" as "still ranked". The screener
+     keeps bars for the 10 best-ranked of every scan, besides the near-picks at |score| ≥ 40, so
+     the simulator and the charts can replay a top-10 universe. `all` replays only the stocks
+     with saved bars.
+   - **Sector focus (`sector_top`, per book, 0 = off).** A CE / long entry needs the stock's sector
+     among the `sector_top` strongest today, and a PE / short entry among the weakest. Strength
+     is the mean change today of the sector's F&O stocks at the latest scan. A sector needs 3
+     stocks to be ranked.
+   - **F&O ban.** NSE publishes the stocks in the F&O ban period each evening for the next day:
+     open interest past 95% of the market-wide limit, so no new F&O position may be opened, only
+     closed. Prepare fetches the list (`fo_secban.csv`) and checks that it is for today. It adds
+     any symbols in `runtime/screener_ban.txt` (one a line, `#` comments) and saves the day's
+     list (table `fno_ban`), so rebuild and the simulator use it too. The **options book** opens
+     no new position in a banned stock ("F&O ban: no new option positions"), while an open one
+     still exits. The **equity book** is not restricted, because the ban does not cover the cash
+     market. The pages tag banned stocks "F&O BAN" and list the day's ban in the status line.
+     When NSE cannot be reached, or its file is for another day, only the manual list applies
+     and the status line says so.
 1. **Alignment.** The stock's 15m, 5m and 3m Supertrends must agree: all green selects
    CE, all red selects PE.
    - Each reading must be the latest bar that should have closed, and it must be from
      today. The first entry is therefore possible only after today's first 15m bar closes
      at 09:30, and a missing bar blocks entries.
    - The stock's 1m trend is shown for reference only.
+   - **Futures confirmation (optional, `fut_confirm`, off by default).** The stock future's OI
+     reading at the latest minute scan before the entry must back the trade. The reading is
+     saved with every scan: the OI component of the score and the day's price/OI pattern.
+     - `off`: the future is not read, which is the rules as before.
+     - `agree`: the OI component, which blends the day's pattern with the last 15 minutes', must be
+       above zero for a CE / long and below zero for a PE / short.
+     - `buildup`: the day's pattern must be a fresh build-up the trade's way. That is long
+       build-up for a CE / long and short build-up for a PE / short. Short covering and long
+       unwinding do not count.
+     - A failed check shows as the gate, for example "futures OI -0.40 (short build-up) does not
+       back a CE". It also applies to a re-entry straight after a target. Each book has its own
+       setting. The live paper books, rebuild, backfill and the simulator all read the same saved
+       scans. The Zerodha executor copies the equity book, so it follows that book's setting.
 2. **1m option confirmation.** The ATM pair on completed 1m candles. The chosen side's
    option must be green and the other side's red, and both must have traded in the last
    3 minutes.
@@ -98,6 +133,123 @@ re-entry whenever the entry rules align, at most 2 open, no capital pool.
 The live paper strategy reads these settings from `runtime/screener_st_config.json` every
 minute. New entries use them; a position already open keeps the levels it was opened with.
 
+## Two paper books: options and stocks
+
+The live screener runs two paper books side by side on the same picks and signals:
+
+- **Options book:** buys the CE / PE. Settings in `runtime/screener_st_config.json`, trades in
+  the `st_trades` table.
+- **Stocks book:** trades the stock itself intraday (below). Settings in
+  `runtime/screener_st_stock_config.json`, trades in `st_stock_trades`. Until settings are
+  applied it uses: Rs2,00,000, 1% risk a trade, stop on the 3m Supertrend, target 2R, 4x
+  leverage, the 15m-adaptive trail, re-entry while still a pick.
+
+Each book has its own capital pool, open positions and P&L; a restart restores both, and a
+history rebuild replays both. The page's **Options | Stocks** switch (in the simulator and above
+the completed trades) shows one book at a time: the paper summary, open positions, trades and
+status column, the simulator form (saved separately for each book), the simulator's last result
+for that book, and **Use for the paper strategy**, which applies to the book on show only.
+The API takes `?book=option|stock` on `/api/screener/st-config`.
+
+## Pages
+
+- `/screener`: the research view, with the scan table and both books (an Options | Stocks switch).
+- `/stock-options`: the options book only: its simulator, paper trades, and the F&O side of each pick.
+- `/equity`: the equity book only: the Zerodha executor panel first (dry run or live), its
+  simulator, paper trades, and the stock side of each pick.
+- `/stock-options` and `/equity` show **picked stocks only**: no all-stocks scan table, and the
+  Supertrend table always lists only picks (and stocks with an open trade).
+- Each pick card shows the signals taken that day (distinct entry minutes, either book) and each
+  book's trades and P&L, booked plus marked. Clicking a card opens its **chart**
+  (`/api/screener/chart`, read-only). The chart shows the stock's candles (1m, 3m, 5m or 15m)
+  with its 15m, 5m and 3m Supertrend (21,1). These are the strategy's own lines, computed by the
+  engine from the same saved bars, warm-up included. Each candle shows the latest Supertrend
+  bar that had closed by its end. The line breaks at a flip, as TradingView draws it. The chart
+  marks the pick, the equity entries and exits (and partial fills), and the option entries and
+  exits, coloured by result. Each traded option has its own tab with premium candles. Open
+  trades show their entry, stop and target lines. A trade list below zooms the chart to a trade.
+  Replaying a minute cuts the chart there. Bars are saved only for picked stocks.
+- **Smart money today** (all three pages): sector tiles, ranked by today's mean change, with the
+  three strongest and weakest marked. Then a ranking of every scored stock by **day flow**: its
+  average score over every scan so far, so money that keeps flowing in ranks above one strong
+  minute. Each row also shows strong minutes (scans at ±40 or beyond, bullish / bearish), the
+  score now, the change, the futures OI pattern and change, relative volume, and its trades
+  today in both books. Click a sector to filter. Click a row to open its trades, with a button
+  for its chart. The table can show inflow or outflow only, or traded stocks only.
+- **Sectors** come from NSE's index lists. Each morning's prepare fetches the Nifty 500 (its
+  Industry column) and the Nifty Bank and PSU Bank lists, which split banks out of financial
+  services. The map is cached in `runtime/screener_sectors.json` for days NSE is unreachable.
+  Every scan row records its sector, and a stock outside the Nifty 500 is "Other".
+- The main dashboard (`/updated`) shows a **Stock books** row: each paper book's booked and open
+  P&L, and the executor's mode, entries, Kite login and live P&L (`/api/stock-books`).
+
+## F&O sizing (options book)
+
+F&O has its own sizing, separate from the stock settings:
+
+- **Fixed lots** (`fo_sizing: "lots"`, the default): `lots` a trade.
+- **% of available F&O capital** (`fo_sizing: "pct"`): as many lots as `fo_alloc_pct` % of the F&O
+  capital still free at entry pays for, at premium × lot size each, rounded down (at most 50).
+  Free capital is the F&O capital plus booked P&L, less what open option trades deployed. When not
+  even one lot fits, the signal is a capital skip. Levels in % of total capital are spread over the
+  lots actually bought.
+
+The pick cards and the plan column size the F&O plan the same way.
+
+## Stock intraday mode (`instrument: "stock"`)
+
+The same pick and Supertrend entry can trade the stock itself instead of the option, intraday,
+paper only: **long** on a CE signal and **short** on a PE signal. The 1m CE/PE confirmation
+still has to pass.
+
+- **Stop:** the stock's 5m or 3m Supertrend (21,1) at entry (`stop_tf`). A price on the wrong
+  side of it blocks the entry.
+- **Target:** `reward_r` times the entry-to-stop distance (2 = 1:2). 0 means no target; the
+  trail or 15:20 exits. Book at the target and the trail work as for options, on shares.
+- **Sizing:** three choices.
+  - `risk`: shares so that the stop loses `risk_pct` % of the capital plus booked P&L.
+  - `fixed`: deploy `per_trade_capital` rupees of margin a trade, e.g. 10,000; the position is that
+    margin times the leverage.
+  - `pct`: deploy `alloc_pct` % of the capital still free at entry (capital plus booked P&L, less
+    the margin open trades use) as margin, e.g. 25%. With nothing free the signal is a capital skip.
+- **Exit on the reversal:** the trail setting (5m or 3m Supertrend reversal, or 15m-adaptive)
+  closes the trade on the first completed candle against it. A target of 0 leaves only the
+  reversal, the stop and 15:20.
+- **Leverage** 1x to 5x: a trade ties up its value / leverage as margin. When the margin does
+  not fit in the free capital the trade is cut to what fits; with nothing free it is skipped.
+  P&L and risk are on the full position.
+- **Charges:** NSE intraday equity (brokerage Rs20 or 0.03% an order, STT 0.025% of the sell,
+  exchange, SEBI, stamp, GST).
+- Option-only settings (strike, lots, target / stop / breakeven units) do not apply.
+
+Re-entry has a fourth choice for both modes: **first alignment only**, one trade a stock a day.
+Each pick card under **Today's picks**, and the plan column of the strategy table, show both
+trades: the F&O trade (strike, premium, lots, capital deployed, target and stop) and the equity
+trade (long or short, shares, margin and position value at the leverage, the Supertrend stop, the
+target and the rupees at risk). Once a book has traded the stock, its card line shows the actual
+trade and its P&L instead of the plan.
+
+Trade cards show LONG / SHORT, shares, margin, the R multiple, and best / worst after entry in
+the trade's favour. The simulator's grid for stocks compares the target in R against a 5m or 3m
+stop. Without a capital limit, the every-signal re-run now sizes from the same capital.
+
+## Trade detail
+
+Each paper and simulated trade records, and the trade card's **Details** shows:
+
+- **Entry and exit:** time, option premium, stock price, IV, delta and days to expiry.
+  IV and delta are Black-Scholes estimates (`option_math.py`) from the premium, the stock
+  price, the strike and the time to 15:30 on expiry day, with a 6.5% rate and no
+  dividends. They are close estimates, not the broker's figures.
+- **After entry:** the option's high and low with points, rupees and times; the stock's high
+  and low with % from the entry price and times.
+- **Derived:** capital and return on it, charges, minutes held, the share of the best move
+  captured, the IV change, option points per stock point (delta in practice), and how far
+  the stock sat from its 15m, 5m and 3m Supertrends at entry.
+
+The simulator's saved ladders keep each option's expiry from 23 Nov 2026; days saved
+before that have no IV or delta.
+
 ## Exit simulator (`/screener`, `screener_sim.py`)
 
 The simulator re-runs a saved day of the picked stocks through the same engine with any
@@ -117,6 +269,17 @@ capital. Two more tools:
   the simulation; the live screener's gates are unchanged.
 - **The pool** is shown in the results as the capital at the end, the return % and the
   lowest free capital.
+- **Capital to go live** (under the comparison, for these settings):
+  - per trade: the average and the range of premium × lot size × lots (each trade card
+    also shows what it deployed);
+  - most at once: the capital the open trades tied up together;
+  - needed to run the day live: at every entry and exit, the capital open trades tie up
+    plus the booked losses so far. Booked profit is not counted on, so this is on the
+    safe side. The page says whether the pool covers it;
+  - if the pool skipped signals for want of capital, the same day re-run without the pool
+    (the open-position limit stays) gives the capital needed to take those too, with its
+    trades and net. Settings with levels in % of total capital cannot be re-run without the
+    pool. The target × stop grid does not do this re-run.
 
 Inputs are stored in `st_bars` and `st_meta`, kept 10 days, for every **candidate**: a stock
 whose score reached ±40 (`CANDIDATE_SCORE`) at some scan, which includes the picks. For each

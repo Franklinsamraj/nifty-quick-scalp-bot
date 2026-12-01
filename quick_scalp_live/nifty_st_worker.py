@@ -482,8 +482,11 @@ class NiftyStWorker(IndexConsensusWorker):
         if (self._option_entry_trend(selected.security_id) != 'UP'
                 or self._option_entry_trend(opposite.security_id) != 'DOWN'):
             return False
-        if self.last_exit_at and (now.replace(second=0, microsecond=0)
-                                  <= self.last_exit_at.replace(second=0, microsecond=0)):
+        armed = getattr(self, '_target_reentry', False)
+        in_target_window = armed is True or (bool(armed) and self._ist(now) < armed)
+        if (not in_target_window and self.last_exit_at
+                and now.replace(second=0, microsecond=0)
+                <= self.last_exit_at.replace(second=0, microsecond=0)):
             return False
         return True
 

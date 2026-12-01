@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 from .broker import DhanLiveBroker, ExecutionBroker, PositionSyncPending, round_to_tick
 from .config import Settings
+from . import tick_age
 from .ma_crossover_strategy import conditions
 from .indicators import calculate_supertrend
 from .marketdata import DhanRestClient
@@ -507,7 +508,7 @@ class MaCrossoverWorker(TradeControls):
         if self.plan_tick(tick):
             return
         p.last_price = tick.price
-        if tick.price >= p.target_price:
+        if tick.price >= p.target_price and not tick_age.stale():
             trail = getattr(self, "supertrend_trail", {"lots": 0, "target_exited": False, "seen_green": False})
             inst = self.call if p.side == "CALL" else self.put
             lot_size = inst.lot_size if inst else 1

@@ -985,3 +985,32 @@ def test_stale_saved_after_charges_peak_is_reseeded_from_the_day_high(tmp_path, 
     values = {'live': {'realized_pnl': -1136.0, 'open_count': 1, 'open_pnl': -296.0, 'total_pnl': -1432.0}}
     bot._track_floating_peaks(day, values)
     assert values['live']['open_pnl_peak'] == 5806.5 and values['live']['realized_pnl_peak'] == 1483.25
+
+
+def test_after_charges_peak_ignores_the_previous_session_before_the_open(tmp_path):
+    # 1 Dec 2026: the service ran overnight and a 01:38 snapshot still carried 30 Nov's
+    # ~Rs20,229 after charges, which became 1 Dec's header peak.
+    store = StateStore(tmp_path / 'peaks.sqlite3')
+    day = date(2026, 12, 1)
+    bot = object.__new__(TradingBot)
+    bot.store = store
+    overnight = {'approx_pnl_after_charges': 20228.75, 'estimated_charges': 640.0, 'error': None}
+    bot._track_after_charges_peak(day, overnight, now=datetime(2026, 12, 1, 1, 38, tzinfo=IST))
+    assert overnight['approx_pnl_after_charges_peak'] is None
+    morning = {'approx_pnl_after_charges': -28.83, 'estimated_charges': 28.83, 'error': None}
+    bot._track_after_charges_peak(day, morning, now=datetime(2026, 12, 1, 9, 20, tzinfo=IST))
+    assert morning['approx_pnl_after_charges_peak'] == -28.83
+
+
+def test_a_peak_saved_before_the_pre_open_fix_is_dropped(tmp_path):
+    store = StateStore(tmp_path / 'peaks.sqlite3')
+    day = date(2026, 12, 1)
+    store.save_runtime_settings('global', {
+        'day': day.isoformat(), 'peaks': {}, 'booked': {'live': 0.0},
+        'total': {'live': {'high': 0.0, 'high_at': None, 'low': 0.0, 'low_at': None}},
+        'after_charges': 20228.75, 'after_charges_v': 2}, strategy_id='GLOBAL_FLOATING_PEAK')
+    bot = object.__new__(TradingBot)
+    bot.store = store
+    account = {'approx_pnl_after_charges': -28.83, 'estimated_charges': 28.83, 'error': None}
+    bot._track_after_charges_peak(day, account, now=datetime(2026, 12, 1, 9, 30, tzinfo=IST))
+    assert account['approx_pnl_after_charges_peak'] == -28.83     # 0 live high less charges

@@ -12,6 +12,8 @@ from typing import Any
 
 import requests
 
+from .record import estimate_costs
+
 LOG = logging.getLogger(__name__)
 
 
@@ -37,6 +39,33 @@ def _iso_time(value: Any) -> str:
 
 def _optional(label: str, value: Any) -> str:
     return f"<b>{label}:</b> {html.escape(str(value))}\n" if value is not None and value != "" else ""
+
+
+# Trade notifications: only exits that book a loss after charges (full or partial) are sent.
+# Entry fills, profitable partials and target / profit exits stay silent.
+ORDER_NOTIFY_ENTRIES = False
+
+
+def _net_pnl(gross: Any, entry_price: Any, exit_price: Any, quantity: Any,
+             symbol: str | None, strategy_name: str | None) -> float | None:
+    """Gross P/L less the estimated charges for the exited quantity (entry and exit order,
+    the record pages' rates). Without an entry price there is no estimate: gross is used."""
+    try:
+        gross = float(gross)
+    except (TypeError, ValueError):
+        return None
+    try:
+        entry, exit_, qty = float(entry_price), float(exit_price), int(quantity)
+    except (TypeError, ValueError):
+        return gross
+    if qty <= 0 or entry <= 0:
+        return gross
+    index = "SENSEX" if "SENSEX" in f"{symbol or ''} {strategy_name or ''}".upper() else "NIFTY"
+    return gross - estimate_costs({"entry": entry, "exit": exit_, "quantity": qty, "index": index})
+
+
+def _books_loss(net: float | None) -> bool:
+    return net is not None and net < 0
 
 
 class TelegramBot:
@@ -405,7 +434,8 @@ class TelegramBot:
         protective_order_id: str | None = None,
         signal_reference: float | None = None,
     ) -> None:
-        if str(mode).lower() != "live":
+        # Order notifications are sent only when a loss is booked; entries are not notified.
+        if not ORDER_NOTIFY_ENTRIES or str(mode).lower() != "live":
             return
         message = (
             f"🔵 🔹 <b>LIVE TRADE OPENED | {html.escape(strategy_name)}</b>\n"
@@ -446,7 +476,8 @@ class TelegramBot:
         entry_order_id: str | None = None,
         exit_order_id: str | None = None,
     ) -> None:
-        if str(mode).lower() != "live":
+        net = _net_pnl(trade_pnl, entry_price, exit_price, quantity, symbol, strategy_name)
+        if str(mode).lower() != "live" or not _books_loss(net):
             return
         duration = ""
         if isinstance(entry_time, datetime) and isinstance(exit_time, datetime):
@@ -471,6 +502,7 @@ class TelegramBot:
             + f"<b>Reason:</b> {html.escape(reason)}\n"
             + move
             + f"<b>Gross P/L (before charges):</b> ₹{trade_pnl:+.2f}\n"
+            + f"<b>Net P/L (after est. charges):</b> ₹{net:+.2f}\n"
             + f"<b>Strategy live day gross P/L:</b> ₹{day_pnl:+.2f}\n"
             + _optional("Entry order", entry_order_id)
             + _optional("Exit order", exit_order_id)
@@ -498,7 +530,8 @@ class TelegramBot:
         day_pnl: float | None = None,
         exit_order_id: str | None = None,
     ) -> None:
-        if str(mode).lower() != "live":
+        net = _net_pnl(trade_pnl, entry_price, exit_price, sold_quantity, symbol, strategy_name)
+        if str(mode).lower() != "live" or not _books_loss(net):
             return
         sym_str = symbol or f"NIFTY {side} {strike:g}"
         pnl_icon = "🟢" if trade_pnl > 0 else "🔴" if trade_pnl < 0 else "⚪"
@@ -525,6 +558,7 @@ class TelegramBot:
             + f"<b>Exit:</b> ₹{exit_price:.2f}\n"
             + (f"<b>Move captured:</b> {move:+.2f} points\n" if move is not None else "")
             + f"<b>Gross partial P/L:</b> ₹{trade_pnl:+.2f}\n"
+            + f"<b>Net partial P/L (after est. charges):</b> ₹{net:+.2f}\n"
             + (f"<b>Strategy live day gross P/L:</b> ₹{day_pnl:+.2f}\n" if day_pnl is not None else "")
             + f"\n<b>Position remaining:</b> {remaining_size}\n"
             + f"<b>Reason:</b> {html.escape(reason)}\n"

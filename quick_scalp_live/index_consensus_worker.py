@@ -5,6 +5,7 @@ from math import ceil, floor
 from types import SimpleNamespace
 
 from .indicators import calculate_supertrend
+from . import tick_age
 from .ma_worker import IST, MaCrossoverWorker
 from .broker import PositionSyncPending, round_to_tick
 from .models import Candle, EntrySignal, Fill, Side, Tick
@@ -955,9 +956,14 @@ class IndexConsensusWorker(MaCrossoverWorker):
             if p.hard_stop_price > 0 and tick.price <= p.hard_stop_price:
                 self.close('Fixed SL Hit', tick.price)
             elif p.exit_plan.get('target_enabled') and tick.price >= p.target_price:
-                self.close('Fixed Target Hit', tick.price)
+                if tick_age.stale():                     # a market order off an old tick: wait for a fresh one
+                    self._note_stale_target(tick)
+                else:
+                    self.close('Fixed Target Hit', tick.price)
             elif self._retrace_hit(p, tick.price):
                 self.close('Retrace Exit', tick.price)
+            elif tick_age.stale():
+                pass                                     # ladder and partial targets wait for a fresh tick
             elif self._ladder_tick(p, tick):
                 pass
             elif self._partial_reentry_exit_hit(p, tick):
@@ -997,16 +1003,58 @@ class IndexConsensusWorker(MaCrossoverWorker):
                 self._check_signal_exit(tick.timestamp)
         else:
             callback = getattr(self, '_can_enter_callback', None)
-            if callback and (not getattr(self, 'scheduled_entry_only', False)
-                             or getattr(self, '_target_reentry', False)):
-                immediate = bool(getattr(self, '_target_reentry', False))
+            immediate = self._target_reentry_armed(tick.timestamp)
+            if callback and (not getattr(self, 'scheduled_entry_only', False) or immediate):
                 if immediate:
-                    self._target_reentry = False
                     self._entering_reentry = True
                 try:
                     self.evaluate_entry(tick.timestamp, callback, tick)
                 finally:
                     self._entering_reentry = False
+                if self.position is not None:
+                    self._target_reentry = False
+
+    @staticmethod
+    def _is_target_exit(reason):
+        """A profit-taking exit: the fixed target, or a ladder level that closed the position."""
+        reason = str(reason or '')
+        return reason == 'Fixed Target Hit' or (reason.startswith('Ladder ') and reason.endswith(' Target'))
+
+    def finish_close(self, result):
+        super().finish_close(result)
+        # After a target exit the entry conditions usually still hold: re-enter as soon as the
+        # exit fill is confirmed, not at the next candle close. Every tick for the rest of the
+        # exit minute checks the entry (all gates still apply); then the candle-close check
+        # takes over as usual.
+        if self.position is None and self._is_target_exit(result.reason):
+            stamp = self._ist(result.exit_fill.timestamp)
+            self._target_reentry = stamp.replace(second=0, microsecond=0) + timedelta(minutes=1)
+        else:
+            self._target_reentry = False
+
+    @staticmethod
+    def _ist(stamp):
+        return stamp.replace(tzinfo=IST) if stamp.tzinfo is None else stamp.astimezone(IST)
+
+    def _target_reentry_armed(self, now):
+        """Whether a target exit's immediate re-entry window is open at ``now``.
+
+        ``_target_reentry`` is False, True (one check), or the end of the window. When the
+        window closes without an entry, the last blocking reason is logged once.
+        """
+        armed = getattr(self, '_target_reentry', False)
+        if not armed:
+            return False
+        if armed is True:
+            self._target_reentry = False
+            return True
+        if self._ist(now) < armed:
+            return True
+        self._target_reentry = False
+        if self.position is None:
+            self.store.event('INFO', 'TARGET_REENTRY_WINDOW_ENDED', strategy_id=self.strategy_id,
+                             reason=self.entry_gate_reason, window_end=armed.isoformat())
+        return False
 
     def _ladder_tick(self, p, tick):
         """Fire at most one due ladder level. Returns True when a level fired."""

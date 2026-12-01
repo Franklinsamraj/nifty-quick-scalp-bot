@@ -102,8 +102,31 @@ class DhanRestClient:
         raise DhanApiError(f"Dhan {method} {path} remained rate limited")
 
     def data_post(self, path: str, payload: dict[str, Any]) -> Any:
+        if path.startswith("/optionchain"):
+            # Wait out the ~3 s option-chain spacing *before* taking the shared
+            # data lock, so finalized-candle fetches are not held up behind a
+            # sleeping chain call. Re-checked under the lock: another chain call
+            # may have gone first while this one waited.
+            owner = getattr(self, '_pacing_owner', self)
+            while True:
+                wait = 3.05 - (time_module.monotonic() - owner._last_option_call)
+                if wait > 0:
+                    time_module.sleep(wait)
+                    continue
+                with self._data_lock:
+                    if time_module.monotonic() - owner._last_option_call >= 3.05:
+                        return self._paced_data_post(path, payload)
         with self._data_lock:
             return self._paced_data_post(path, payload)
+
+    def option_chain_wait(self) -> float:
+        """Seconds until the next option-chain call may go out (0 when it can go now).
+
+        A chain call made sooner sleeps out this spacing on the caller's thread; the trading
+        thread checks it first and comes back later instead of sleeping.
+        """
+        owner = getattr(self, '_pacing_owner', self)
+        return max(0.0, 3.05 - (time_module.monotonic() - owner._last_option_call))
 
     def _paced_data_post(self, path: str, payload: dict[str, Any]) -> Any:
         owner = getattr(self, '_pacing_owner', self)

@@ -46,7 +46,18 @@ saved settings and risk state.
   fill and again on every later check in that minute, so the reversal is taken
   as soon as the opposite side passes every entry check (index alignment, option
   1m pair, re-entry lock, shared entry gate). Held- and opposite-strike ST exits,
-  SL, target, retrace and manual exits still wait for the next minute.
+  SL, retrace and manual exits still wait for the next minute.
+- **Re-entry after a target exit** (26 Nov 2026). After the fixed target ("Fixed Target
+  Hit") or a ladder level that sells the last lots ("Ladder Tn Target"), the entry
+  conditions usually still hold, so N2 does not wait for the next candle close. The entry
+  is checked straight after the exit fill is confirmed, and again on every tick for the
+  rest of the exit minute, until one passes every entry check (index alignment, option 1m
+  pair, quotes, shared entry gate). Lots, stop and target are the same as for any entry.
+  If the minute ends without an entry, `TARGET_REENTRY_WINDOW_ENDED` is logged with the
+  last blocking reason and the usual candle-close check (+3 s / +6 s) takes over. A ladder
+  level that leaves lots open does not arm it. Live deployments still in their own target
+  window can join a combined entry. Before this, only "Fixed Target Hit" tried once, on
+  the exit tick, and most target exits waited 30–120 s for the next candle.
 
 ## Adaptive 15m trailing exit (opt-in)
 

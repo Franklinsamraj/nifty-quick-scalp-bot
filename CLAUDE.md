@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A single-process Python service (`quick_scalp_live`) that trades Nifty and Sensex index options through DhanHQ (Zerodha/Kite is an opt-in alternative for execution only). It has a FastAPI dashboard on `127.0.0.1:8700`. In production it runs on AWS Lightsail as the systemd unit `nifty-quick-scalp`, with code in `/opt/nifty-quick-scalp`. The [README](README.md) has the strategy rules. The [operations runbook](docs/operations-runbook.md) has the deploy, token-update and recovery commands.
 
-**This code places real orders.** Do not change live order-path behaviour (entry/exit submission, stop orders, position recovery, sizing) without asking first. The strategies actually in use are Nifty Quick Scalp (`EXISTING`), Sensex Quick Scalp (`SENSEX_EXISTING`) and N2 Nifty Supertrend (`NIFTY_INDEX_CONSENSUS`), plus runtime "deployments" of these. The VWMA, MA, Supertrend, ST-arm and N4 workers still exist but are unused.
+**This code places real orders.** So does the Zerodha stock executor (`stock_executor.py`, unit `nifty-quick-scalp-stock-executor`), which copies the screener's stocks paper book to Kite; see [docs/stock-executor.md](docs/stock-executor.md). Do not change live order-path behaviour (entry/exit submission, stop orders, position recovery, sizing) without asking first. The strategies actually in use are Nifty Quick Scalp (`EXISTING`), Sensex Quick Scalp (`SENSEX_EXISTING`) and N2 Nifty Supertrend (`NIFTY_INDEX_CONSENSUS`), plus runtime "deployments" of these. The VWMA, MA, Supertrend, ST-arm and N4 workers still exist but are unused.
 
 ## Commands
 
@@ -91,13 +91,15 @@ Live REST order calls go through `AuditedOrderClient` ([order_audit.py](quick_sc
 | `/trades` | `trades.html` | |
 | `/admin` | `admin.html` | Uses [governance.py](quick_scalp_live/governance.py) |
 | `/` | `dashboard.html` | "Classic controls" |
+| `/screener`, `/stock-options`, `/equity` | `screener.html` | One page, three views: both books; the options book; the equity book with the Zerodha executor panel. The page reads its path. |
 
 The read-only analytics pages (`/overview`, `/record`, `/funnel`, `/clock`, `/rulebook`, `/setups`) compute from the store on the web thread. `/screener` reads `runtime/screener.sqlite3`, which is written by a separate service (`python -m quick_scalp_live screener`, unit `nifty-quick-scalp-screener`, [screener.py](quick_scalp_live/screener.py)). That service never places orders and runs outside the trading process on purpose, so it can't add GIL or pacing contention.
 
 `dashboard.html` is read once at import time, so the service must be restarted after a change. `dashboard_ui.html` at the repo root must be kept byte-identical to `quick_scalp_live/dashboard.html`, and the syntax check fails if they differ. A new HTML or static file must also be added to `package-data` in [pyproject.toml](pyproject.toml).
 
 ### Global risk controls (runner)
-- Trailing P/L floor locks (`_enforce_pnl_locks`).
+- P/L floor locks (`_enforce_pnl_locks`): per position and a fixed daily floor set by hand.
+- A trailing profit floor on live algo P&L (`_enforce_trailing_profit_floor`): arms at Rs 20,000 by default, keeps 60% of the day's peak, then closes and pauses the live strategies.
 - An alternating-loss pause: after CALL→PUT→CALL losses or the reverse, that strategy pauses.
 - An after-charges profit halt (`_enforce_closed_profit_halt`, over Rs 20,000) that triggers Emergency Halt. Emergency Halt (`operational_halted`) stops feeds and alerts and does not liquidate positions.
 

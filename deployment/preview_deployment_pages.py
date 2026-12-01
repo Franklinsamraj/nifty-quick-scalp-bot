@@ -41,15 +41,17 @@ def series(sid):
 SERIES = {sid: series(sid) for sid in BASE_PRICE}
 
 
-def candles(security_id, tf, st=None):
-    if tf not in (1, 3, 5):
-        return {"ok": False, "status_code": 422, "error": "tf must be 1, 3 or 5"}
+def candles(security_id, tf, st=None, st_tfs=()):
+    from quick_scalp_live.runner import TradingBot
+    if tf not in (1, 3, 5, 15):
+        return {"ok": False, "status_code": 422, "error": "tf must be 1, 3, 5 or 15"}
     bars = SERIES.get(security_id)
     if bars is None:
         return {"ok": False, "status_code": 404, "error": "Instrument is not subscribed yet"}
     if security_id == "51001":
         return {"ok": False, "status_code": 202, "pending": True, "error": "refreshing"}
-    bars = aggregate_1m_to_3m(bars) if tf == 3 else aggregate_1m_to_5m(bars) if tf == 5 else bars
+    minutes = bars
+    bars = TradingBot._chart_aggregate(bars, tf)
     payload = {"ok": True, "security_id": security_id, "symbol": "X", "tf": tf,
                "candles": [{"time": int(b.timestamp.timestamp()) + 19800, "open": b.open, "high": b.high,
                             "low": b.low, "close": b.close, "volume": b.volume} for b in bars]}
@@ -62,6 +64,11 @@ def candles(security_id, tf, st=None):
                        "value": last and last["value"], "trend": last and last["trend"],
                        "closed_value": line[-2]["value"] if len(line) > 1 else None,
                        "closed_trend": line[-2]["trend"] if len(line) > 1 else None})
+        if st_tfs:
+            now = datetime.now(IST)
+            payload["st_multi"] = {str(o): TradingBot._supertrend_summary(
+                TradingBot._chart_aggregate(minutes, o), o, (int(st[0]), float(st[1])), OPEN, now)
+                for o in sorted(set(st_tfs))}
     return payload
 
 
@@ -172,6 +179,24 @@ for t in TRADES:                       # an open position's contract trades near
         t["ltp"] = 118.0
 
 
+def preview_oi_profiles():
+    """A synthetic Nifty chain around spot, so the in-trade OI strip has something to show."""
+    from quick_scalp_live import oi_profile
+    spot = SERIES["13"][-1].close
+    chain = {}
+    for strike in range(22300, 23350, 50):
+        d = (strike - spot) / 50
+        ce_oi = 4e6 * math.exp(-((d - 3) ** 2) / 18) + 6e5
+        pe_oi = 4.5e6 * math.exp(-((d + 4) ** 2) / 20) + 5e5
+        ce = dict(last_price=max(1.0, 90 - d * 22), previous_close_price=max(1.0, 95 - d * 21),
+                  oi=ce_oi, previous_oi=ce_oi * (0.8 + 0.05 * (d % 4)), security_id=46001 if strike == 22550 else 70000 + strike)
+        pe = dict(last_price=max(1.0, 90 + d * 22), previous_close_price=max(1.0, 84 + d * 23),
+                  oi=pe_oi, previous_oi=pe_oi * (1.15 - 0.06 * (d % 5)), security_id=46002 if strike == 22500 else 80000 + strike)
+        chain[f"{strike}.000000"] = {"ce": ce, "pe": pe}
+    profile = oi_profile.build(chain, spot, tracked={"46001", "46002"})
+    return [dict(profile, index_id="13", expiry=NOW.date().isoformat(), at=NOW.isoformat(timespec="seconds"), age_seconds=12)]
+
+
 def status():
     last = lambda sid: SERIES[sid][-1].close
     return dict(
@@ -198,6 +223,7 @@ def status():
                                       contracts={"CALL": dict(security_id="46001", symbol="NIFTY-22550-CE", strike=22550, ltp=150.5),
                                                  "PUT": dict(security_id="46002", symbol="NIFTY-22500-PE", strike=22500, ltp=118.0)}),
         deployments=DEPLOYMENTS,
+        oi_profiles=preview_oi_profiles(),
         option_greeks={"46001": dict(delta=0.5321, iv=11.2, at=NOW.isoformat(), age_seconds=8),
                        "46002": dict(delta=-0.4412, iv=12.0, at=NOW.isoformat(), age_seconds=8),
                        "46003": dict(delta=0.6105, iv=11.5, at=NOW.isoformat(), age_seconds=8)},

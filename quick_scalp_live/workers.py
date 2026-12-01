@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from .broker import (BrokerError, DhanLiveBroker, ExecutionBroker,
                      PositionSyncPending, round_to_tick)
 from .config import Settings
+from . import tick_age
 from .marketdata import (DhanApiError, DhanRestClient, MinuteCandleBuilder,
                          ThreeMinuteCandleAggregator, aggregate_1m_to_3m)
 from .models import Candle, EntrySignal, Instrument, Position, Side, Tick, TradeResult
@@ -21,11 +22,15 @@ from .strategy import (QuickScalpStrategy, RiskManager, VwapAccumulator,
 from .vwma_strategy import (VwmaStrategy, VwmaConditionsSnapshot, calculate_vwma,
                             buffered_straddle_strikes, vwma_straddle_strikes)
 from .indicators import calculate_supertrend
+from . import premium_strikes
 from .telegram import TelegramBot
 
 IST = ZoneInfo("Asia/Kolkata")
 LOG = logging.getLogger(__name__)
 MARKET_OPEN = time(9, 15)
+# Quick Scalp premium-range pick: one option-chain read is shared by every
+# Quick Scalp worker on the same index that prepares within this many seconds.
+RANGE_CHAIN_SHARE_SECONDS = 30.0
 PREPARE_AT = time(9, 16)
 MARKET_CLOSED = time(15, 31)
 
@@ -115,6 +120,8 @@ class ExistingStrategyWorker(TradeControls):
         self.last_reconcile = 0.0
         self.supertrend_trail = {"lots": 0, "target_exited": False, "seen_green": False}
         self.entry_attempts: dict[Side, int] = {"CALL": 0, "PUT": 0}
+        # Today's premium-range strike pick (None = ITM+1 from the 09:15 close).
+        self.range_strikes: dict[str, Any] | None = None
 
         self._phase = "INITIALIZING"
         self._message = ""
@@ -388,6 +395,7 @@ class ExistingStrategyWorker(TradeControls):
             self.needs_backfill = True
             self.entry_resume_at = None
             self.entry_attempts = {"CALL": 0, "PUT": 0}
+            self.range_strikes = None
             self.set_phase("WAITING_FOR_SESSION")
 
     def prepare(self, now: datetime, rest: DhanRestClient, started_at: datetime,
@@ -416,6 +424,8 @@ class ExistingStrategyWorker(TradeControls):
             self.expiry = expiries[0]
             call_strike, put_strike = itm_plus_one_strikes(
                 opening.close, self.settings.strike_step)
+            saved = self.store.load_day(now.date(), self.mode, strategy_id=self.strategy_id)
+            call_strike, put_strike = self._range_strikes(now, rest, saved, call_strike, put_strike)
             call_id, put_id = rest.option_security_ids(
                 self.expiry, call_strike, put_strike,
                 self.settings.nifty_security_id, self.settings.nifty_exchange_segment)
@@ -458,7 +468,6 @@ class ExistingStrategyWorker(TradeControls):
                 if history:
                     self.last_completed[instrument.security_id] = history[-1].timestamp
 
-            saved = self.store.load_day(now.date(), self.mode, strategy_id=self.strategy_id)
             trade_counts = saved.get("extra", {}).get("trade_counts", {})
             today_trades = self.store.status(strategy_id=self.strategy_id,
                                              trading_date=now.date()).get('trades', [])
@@ -514,9 +523,13 @@ class ExistingStrategyWorker(TradeControls):
             self.prepared = True
             self.entry_resume_at = now
             self.save_day()
-            self.set_phase("READY", f"expiry {self.expiry}, CALL {call_strike:g}, PUT {put_strike:g}")
+            picked = self.range_strikes
+            self.set_phase("READY", f"expiry {self.expiry}, CALL {call_strike:g}, PUT {put_strike:g}"
+                           + (f" (premium {picked['low']:g}-{picked['high']:g} by {picked['rank'].lower()})"
+                              if picked else ""))
             self.store.event(
                 "INFO", "SESSION_PREPARED", expiry=self.expiry,
+                strike_selection=picked or "ITM+1",
                 nifty_0915_close=opening.close, call_strike=call_strike,
                 put_strike=put_strike, call_trigger=self.strategy.legs["CALL"].opening_high,
                 put_trigger=self.strategy.legs["PUT"].opening_high,
@@ -534,6 +547,85 @@ class ExistingStrategyWorker(TradeControls):
 
             return list(contracts.values())
 
+    def _range_enabled(self) -> tuple[float, float, str] | None:
+        controls = self.trade_controls()
+        low = float(controls.get("strike_premium_min") or 0)
+        high = float(controls.get("strike_premium_max") or 0)
+        if not 0 < low < high:
+            return None
+        return low, high, str(controls.get("strike_rank") or "VOLUME").upper()
+
+    def prepare_reads_option_chain(self, now: datetime) -> bool:
+        """True when prepare will read the live option chain: a premium range is set and
+        today's strike pick has not been made yet (a pick saved with the day also skips the
+        read; that case is rare and only costs a short, non-blocking wait)."""
+        if not self.settings.existing_strategy_enabled or self._range_enabled() is None:
+            return False
+        cached = getattr(self, "_range_pick", None)
+        return not (cached is not None and cached[0] == now.date())
+
+    def _range_chain(self, rest: DhanRestClient) -> dict[str, Any]:
+        """Live option chain for today's expiry, shared briefly by sibling Quick Scalp workers."""
+        key = (self.settings.nifty_security_id, self.settings.nifty_exchange_segment, self.expiry)
+        cache = rest.__dict__.setdefault("_quick_scalp_range_chain", {})
+        hit = cache.get(key)
+        mono = time_module.monotonic()
+        if hit is not None and mono - hit[0] <= RANGE_CHAIN_SHARE_SECONDS:
+            return hit[1]
+        chain = rest.fresh_option_chain(
+            self.expiry, self.settings.nifty_security_id, self.settings.nifty_exchange_segment)
+        cache[key] = (mono, chain)
+        return chain
+
+    def _range_strikes(self, now: datetime, rest: DhanRestClient, saved: dict[str, Any],
+                       call_strike: float, put_strike: float) -> tuple[float, float]:
+        """Today's CALL/PUT strikes when a premium range is set; else the ITM+1 pair.
+
+        The strike in range with the most volume (or OI) is picked once a day from
+        the live option chain at prepare (09:16) and saved with the day, so a restart
+        keeps the same contracts. A side with no strike in range, or a failed chain
+        read, falls back to its ITM+1 strike. An open saved position keeps its strike.
+        """
+        picks: dict[str, float] = {"CALL": call_strike, "PUT": put_strike}
+        kept = (saved.get("extra") or {}).get("range_strikes")
+        cached = getattr(self, "_range_pick", None)
+        if isinstance(kept, dict) and kept.get("CALL") and kept.get("PUT"):
+            self.range_strikes = dict(kept)
+        elif cached is not None and cached[0] == now.date():
+            self.range_strikes = dict(cached[1])        # a retried prepare keeps its pick
+        else:
+            enabled = self._range_enabled()
+            if enabled is None:
+                self.range_strikes = None
+            else:
+                low, high, rank = enabled
+                info: dict[str, Any] = dict(low=low, high=high, rank=rank,
+                                            picked_at=now.isoformat(timespec="seconds"))
+                try:
+                    chain = self._range_chain(rest)
+                    error = None
+                except Exception as exc:          # fall back to ITM+1 rather than not trading
+                    chain, error = None, f"{type(exc).__name__}: {exc}"
+                for side in ("CALL", "PUT"):
+                    found = premium_strikes.pick_in_range(chain, side, low, high, rank) if chain else None
+                    if found is not None:
+                        info[side] = found["strike"]
+                        info[f"{side.lower()}_pick"] = found
+                        continue
+                    info[side] = picks[side]
+                    info[f"{side.lower()}_fallback"] = error or f"no tradable strike priced {low:g}-{high:g}"
+                    self.store.event("WARNING", "STRIKE_RANGE_FALLBACK", strategy_id=self.strategy_id,
+                                     side=side, strike=picks[side], low=low, high=high, rank=rank,
+                                     reason=info[f"{side.lower()}_fallback"])
+                self._range_pick = (now.date(), dict(info))
+                self.range_strikes = info
+        if self.range_strikes:
+            picks = {side: float(self.range_strikes[side]) for side in picks}
+        position = saved.get("position")
+        if position is not None and position.side in picks:
+            picks[position.side] = float(position.strike)
+        return picks["CALL"], picks["PUT"]
+
     def prewarm_session(self, now: datetime, rest: DhanRestClient,
                         spot_price: float) -> list[Instrument]:
         """Cache reference data and return likely strikes for live 09:15 capture."""
@@ -545,7 +637,9 @@ class ExistingStrategyWorker(TradeControls):
         if not expiries:
             raise DhanApiError('Dhan returned no active expiry while prewarming Quick Scalp')
         candidates: dict[str, tuple[float, Side]] = {}
-        for offset in range(-6, 7):
+        # A premium-range pick can land further from the money than ITM+1.
+        reach = 15 if self._range_enabled() else 6
+        for offset in range(-reach, reach + 1):
             reference = float(spot_price) + offset * self.settings.strike_step
             call_strike, put_strike = itm_plus_one_strikes(reference, self.settings.strike_step)
             call_id, put_id = rest.option_security_ids(
@@ -976,7 +1070,8 @@ class ExistingStrategyWorker(TradeControls):
                                     for side, leg in self.strategy.legs.items()},
                    "last_exit_times": {side: leg.last_exit_time.isoformat() if leg.last_exit_time else None
                                        for side, leg in self.strategy.legs.items()},
-                   "supertrend_trail": self.supertrend_trail})
+                   "supertrend_trail": self.supertrend_trail,
+                   "range_strikes": self.range_strikes})
 
     def status(self, latest_prices: dict[str, float]) -> dict[str, Any]:
         with self.lock:
@@ -1041,6 +1136,8 @@ class ExistingStrategyWorker(TradeControls):
                 "prepared": self.prepared,
                 "trading_date": self.trading_date.isoformat() if self.trading_date else None,
                 "expiry": self.expiry.isoformat() if self.expiry else None,
+                # Today's premium-range strike pick; None = ITM+1 from the 09:15 close.
+                "strike_selection": self.range_strikes,
                 "nifty_spot": spot_price,
                 "nifty_vwap": spot_vwap,
                 "parameters": {
@@ -1684,7 +1781,7 @@ class VwmaStrategyWorker(TradeControls):
                 pos.in_profit_zone = True
 
             trail = self.supertrend_trail
-            if tick.price >= pos.target_price and trail["lots"]:
+            if tick.price >= pos.target_price and trail["lots"] and not tick_age.stale():
                 inst = self.call if pos.side == "CALL" else self.put
                 lot_size = inst.lot_size if inst else 1
                 if not trail["target_exited"]:

@@ -20,11 +20,13 @@ from zoneinfo import ZoneInfo
 from .broker import (BrokerError, DhanLiveBroker, ExecutionBroker, PaperBroker,
                      OPEN_ORDER_STATUSES)
 from .config import Settings
+from . import tick_age
+from . import oi_profile
 from .dashboard import DashboardServer
 from .marketdata import (DhanApiError, DhanMarketFeed, DhanOrderFeed,
                          DhanRestClient, MinuteCandleBuilder,
                          ThreeMinuteCandleAggregator, aggregate_1m_to_3m,
-                         aggregate_1m_to_5m)
+                         aggregate_1m_to_5m, aggregate_1m_to_15m)
 from .models import Candle, Instrument, Side, Tick
 from .store import StateStore
 from .telegram import TelegramBot
@@ -43,6 +45,9 @@ MARKET_OPEN = time(9, 15)
 QUICK_SCALP_PREWARM_AT = time(9, 15, 5)
 PREPARE_AT = time(9, 16)
 PREPARE_RETRY_SECONDS = 10.0
+# Prepare works in slices: after a step that took longer than this, the trading loop drains the
+# tick queue before the next worker prepares (each finished step is kept for the day).
+PREPARE_SLICE_SECONDS = 0.5
 # At 09:16 Dhan's finalized 09:15 candles load in the background, so the first
 # prepare usually fails with "refreshing in background". That data lands in about
 # a second; a 10 s retry held every entry (Quick Scalp's 09:16 trigger included)
@@ -62,6 +67,34 @@ def _profit_halt_value(raw: Any) -> float | None:
     if not math.isfinite(value) or value <= 0:
         raise ValueError('Profit halt must be a positive amount, or blank to disable it')
     return value
+
+
+# Trailing profit floor on today's live algo P&L (booked + open, before charges).
+# It arms once the day's peak reaches the activation level, then exits and pauses
+# the live strategies if P&L falls back to keep_pct % of that peak.
+DEFAULT_TRAILING_FLOOR_ACTIVATE_RUPEES = 20000.0
+DEFAULT_TRAILING_FLOOR_KEEP_PCT = 60.0
+TRAILING_FLOOR_PEAK_SAVE_STEP = 100.0     # persist the armed peak each time it rises this much
+
+
+def _trailing_floor_activate_value(raw: Any) -> float | None:
+    """Activation level: positive rupees, or None (floor off)."""
+    if raw in (None, '', 0, 0.0):
+        return None
+    value = float(raw)
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError('Trailing floor activation must be a positive amount, or blank to turn it off')
+    return value
+
+
+def _trailing_floor_keep_value(raw: Any) -> float:
+    """Share of the day's peak the floor keeps, strictly between 0 and 100 %."""
+    value = float(raw)
+    if not math.isfinite(value) or not 0 < value < 100:
+        raise ValueError('Trailing floor keep % must be between 0 and 100')
+    return value
+
+
 GREEKS_REFRESH_SECONDS = 30      # option-chain delta refresh for the dashboard and trade records
 GREEKS_MAX_AGE_SECONDS = 120     # older deltas are not shown or recorded
 # Option exchange -> the index whose option chain carries those contracts' greeks.
@@ -107,6 +140,24 @@ class TradingBot:
         self.closed_profit_halt_rupees = (
             _profit_halt_value(saved_policy["closed_profit_halt_rupees"])
             if "closed_profit_halt_rupees" in saved_policy else DEFAULT_PROFIT_HALT_RUPEES)
+        try:
+            self.trailing_floor_activate_rupees = (
+                _trailing_floor_activate_value(saved_policy["trailing_floor_activate_rupees"])
+                if "trailing_floor_activate_rupees" in saved_policy
+                else DEFAULT_TRAILING_FLOOR_ACTIVATE_RUPEES)
+            self.trailing_floor_keep_pct = _trailing_floor_keep_value(
+                saved_policy.get("trailing_floor_keep_pct", DEFAULT_TRAILING_FLOOR_KEEP_PCT))
+        except (TypeError, ValueError):
+            self.trailing_floor_activate_rupees = DEFAULT_TRAILING_FLOOR_ACTIVATE_RUPEES
+            self.trailing_floor_keep_pct = DEFAULT_TRAILING_FLOOR_KEEP_PCT
+        # Today's peak and trigger state survive a restart on the same trading date.
+        self.trailing_floor_date = saved_policy.get("trailing_floor_date")
+        saved_peak = saved_policy.get("trailing_floor_peak")
+        self.trailing_floor_peak = (
+            float(saved_peak) if isinstance(saved_peak, (int, float)) and not isinstance(saved_peak, bool)
+            and math.isfinite(float(saved_peak)) else None)
+        self._trailing_floor_saved_peak = self.trailing_floor_peak
+        self.trailing_floor_triggered = bool(saved_policy.get("trailing_floor_triggered", False))
         for name in (
                 "allow_parallel_strategy_positions",
                 "allow_opposite_strategy_positions"):
@@ -417,7 +468,11 @@ class TradingBot:
             return False, "PAUSED_AFTER_RESTART"
         if not getattr(self, "feed_safe", True) or getattr(self, "needs_backfill", False):
             return False, "FEED_RECOVERY_OR_STALE_DATA"
-        if getattr(self, '_consumer_lag_seconds', 0) > getattr(getattr(self, 'governance', None), 'policy', {}).get('consumer_lag_limit_seconds', 10):
+        # An entry is a market order priced off the tick: never act on one that waited in the
+        # queue longer than FRESH_TICK_SECONDS (the policy may set a lower limit, not a higher one).
+        lag_limit = min(float(getattr(getattr(self, 'governance', None), 'policy', {}).get('consumer_lag_limit_seconds', 10)),
+                        tick_age.FRESH_TICK_SECONDS)
+        if getattr(self, '_consumer_lag_seconds', 0) > lag_limit:
             return False, 'MARKET_EVENT_CONSUMER_BEHIND'
         if self._strategy_data_degraded(requesting_strategy_id):
             return False, 'DATA_DEGRADED_REQUIRED_INSTRUMENT_STALE'
@@ -571,8 +626,21 @@ class TradingBot:
         last = getattr(self, "latest_prices", {}).get(sid) if open_trade else None
         return compute(trade, option_bars, index_bars, now=now, last_price=last)
 
+    CHART_TIMEFRAMES = (1, 3, 5, 15)
+
+    @staticmethod
+    def _chart_aggregate(bars: list[Candle], tf: int) -> list[Candle]:
+        if tf == 3:
+            return aggregate_1m_to_3m(bars)
+        if tf == 5:
+            return aggregate_1m_to_5m(bars)
+        if tf == 15:
+            return aggregate_1m_to_15m(bars)
+        return bars
+
     def candles(self, security_id: str, tf: int = 1,
-                st: tuple[int, float] | None = None) -> dict[str, Any]:
+                st: tuple[int, float] | None = None,
+                st_tfs: tuple[int, ...] = ()) -> dict[str, Any]:
         """Today's candles for the dashboard charts.
 
         Runs on a web-server thread and never touches the trading queue. It reads
@@ -583,11 +651,18 @@ class TradingBot:
         With ``st=(period, multiplier)`` the payload also carries that Supertrend for
         today's bars, computed over the same 7-day warm-up the strategies use, so the
         chart line matches the bot's values. Until the warm-up is cached the candles
-        are returned without it (``st_pending``).
+        are returned without it (``st_pending``). ``st_tfs`` adds the same Supertrend
+        on other timeframes (``st_multi``), from the one history read, for the strike popup.
         """
         sid = str(security_id)
-        if tf not in (1, 3, 5):
-            return {"ok": False, "status_code": 422, "error": "tf must be 1, 3 or 5"}
+        if tf not in self.CHART_TIMEFRAMES:
+            return {"ok": False, "status_code": 422, "error": "tf must be 1, 3, 5 or 15"}
+        try:
+            st_tfs = tuple(sorted({int(x) for x in st_tfs or ()}))
+        except (TypeError, ValueError):
+            st_tfs = (0,)
+        if any(x not in self.CHART_TIMEFRAMES for x in st_tfs):
+            return {"ok": False, "status_code": 422, "error": "st_tfs must be from 1, 3, 5, 15"}
         if st is not None:
             try:
                 period, multiplier = int(st[0]), float(st[1])
@@ -596,7 +671,7 @@ class TradingBot:
             if not (2 <= period <= 100 and 0.1 <= multiplier <= 10 and math.isfinite(multiplier)):
                 return {"ok": False, "status_code": 422, "error": "Supertrend period 2-100, multiplier 0.1-10"}
             st = (period, multiplier)
-            return self._candles_with_supertrend(sid, tf, st)
+            return self._candles_with_supertrend(sid, tf, st, st_tfs)
         instrument = getattr(self, "_subscribed_instruments", {}).get(sid)
         if instrument is None:
             return {"ok": False, "status_code": 404, "error": "Instrument is not subscribed yet"}
@@ -619,10 +694,7 @@ class TradingBot:
         running = self.builder.running(sid)
         if running is not None and (not bars or running.timestamp > bars[-1].timestamp):
             bars.append(running)
-        if tf == 3:
-            bars = aggregate_1m_to_3m(bars)
-        elif tf == 5:
-            bars = aggregate_1m_to_5m(bars)
+        bars = self._chart_aggregate(bars, tf)
         payload = {"ok": True, "security_id": sid, "symbol": instrument.symbol, "tf": tf,
                    "candles": [{"time": int(bar.timestamp.timestamp()) + 19800,
                                 "open": bar.open, "high": bar.high, "low": bar.low,
@@ -685,7 +757,8 @@ class TradingBot:
         cache[key] = result
         return result
 
-    def _candles_with_supertrend(self, sid: str, tf: int, st: tuple[int, float]) -> dict[str, Any]:
+    def _candles_with_supertrend(self, sid: str, tf: int, st: tuple[int, float],
+                                 st_tfs: tuple[int, ...] = ()) -> dict[str, Any]:
         from .indicators import supertrend_series
         instrument = getattr(self, "_subscribed_instruments", {}).get(sid)
         if instrument is None:
@@ -696,7 +769,7 @@ class TradingBot:
         lock = self.__dict__.setdefault("_candle_lock", threading.Lock())
         cache = self.__dict__.setdefault("_candle_cache", {})
         mono = time_module.monotonic()
-        key = (sid, tf, st)
+        key = (sid, tf, st, st_tfs)
         with lock:
             hit = cache.get(key)
             if hit and mono - hit[0] < 2.0:
@@ -715,10 +788,8 @@ class TradingBot:
         running = self.builder.running(sid)
         if running is not None and (not bars or running.timestamp > bars[-1].timestamp):
             bars.append(running)
-        if tf == 3:
-            bars = aggregate_1m_to_3m(bars)
-        elif tf == 5:
-            bars = aggregate_1m_to_5m(bars)
+        minutes = bars
+        bars = self._chart_aggregate(minutes, tf)
         series = supertrend_series(bars, st[0], st[1])
         candles, line = [], []
         closed_value = closed_trend = None
@@ -739,11 +810,45 @@ class TradingBot:
                           "value": last["value"] if last else None,
                           "trend": last["trend"] if last else None,
                           "closed_value": closed_value, "closed_trend": closed_trend}}
+        if st_tfs:
+            payload["st_multi"] = {
+                str(other): self._supertrend_summary(self._chart_aggregate(minutes, other), other,
+                                                     st, day_open, now)
+                for other in st_tfs}
         with lock:
             cache[key] = (mono, payload)
             if len(cache) > 64:
                 cache.clear()
         return payload
+
+    @staticmethod
+    def _supertrend_summary(bars: list[Candle], tf: int, st: tuple[int, float],
+                            day_open: datetime, now: datetime) -> dict[str, Any]:
+        """One timeframe's Supertrend for the chart legend and its optional line.
+
+        ``series`` holds today's points plus the last one before the open, so a
+        higher timeframe has a value from 09:15. ``closed_*`` is the last candle
+        that has fully closed, which is what the exits act on.
+        """
+        from .indicators import supertrend_series
+        out: list[dict[str, Any]] = []
+        before = None
+        closed_value = closed_trend = None
+        for bar, (value, trend) in zip(bars, supertrend_series(bars, st[0], st[1])):
+            if value is None or trend not in ("UP", "DOWN"):
+                continue
+            point = {"time": int(bar.timestamp.timestamp()) + 19800, "value": round(value, 2), "trend": trend}
+            if bar.timestamp < day_open:
+                before = point
+            else:
+                out.append(point)
+            if bar.timestamp + timedelta(minutes=tf) <= now:
+                closed_value, closed_trend = point["value"], trend
+        last = out[-1] if out else before
+        return {"tf": tf, "period": st[0], "multiplier": st[1],
+                "series": ([before] if before else []) + out,
+                "value": last["value"] if last else None, "trend": last["trend"] if last else None,
+                "closed_value": closed_value, "closed_trend": closed_trend}
 
     @property
     def deployments(self):
@@ -863,6 +968,13 @@ class TradingBot:
             "halted_at": getattr(self, "halted_at", None),
             "closed_profit_halt_rupees": getattr(self, "closed_profit_halt_rupees",
                                                  DEFAULT_PROFIT_HALT_RUPEES),
+            "trailing_floor_activate_rupees": getattr(self, "trailing_floor_activate_rupees",
+                                                      DEFAULT_TRAILING_FLOOR_ACTIVATE_RUPEES),
+            "trailing_floor_keep_pct": getattr(self, "trailing_floor_keep_pct",
+                                               DEFAULT_TRAILING_FLOOR_KEEP_PCT),
+            "trailing_floor_date": getattr(self, "trailing_floor_date", None),
+            "trailing_floor_peak": getattr(self, "trailing_floor_peak", None),
+            "trailing_floor_triggered": getattr(self, "trailing_floor_triggered", False),
         }
         self.store.save_runtime_settings("global", values, strategy_id="GLOBAL")
 
@@ -915,6 +1027,109 @@ class TradingBot:
                 worker.strategy.manual_paused = True
             self._save_worker_state(worker)
             self._close_worker(worker, "Global Daily P/L Lock")
+
+    def _live_running_pnl(self) -> float:
+        """Today's live algo P&L before charges: booked live trades plus open live positions.
+
+        Paper strategies and paper deployments never count. Booked P&L comes from the
+        trade records and is re-read whenever the set of open live positions (or their
+        remaining quantity) changes, so a closing trade moves from open to booked P&L
+        in the same timer cycle instead of briefly vanishing from the total.
+        """
+        today = getattr(self, "trading_date", None) or datetime.now(IST).date()
+        open_pnl, open_key = 0.0, []
+        for worker in self._all_workers():
+            position = getattr(worker, "position", None)
+            if position is None or getattr(worker, "mode", "paper") != "live":
+                continue
+            open_pnl += float(position.unrealized_pnl)
+            open_key.append(f"{worker.strategy_id}|{position.trade_id}|{position.remaining_quantity}")
+        key = (str(today), tuple(sorted(open_key)))
+        now = time_module.monotonic()
+        cache = getattr(self, "_live_booked_cache", None)
+        if cache is None or cache[0] != key or now - cache[1] > 5:
+            booked = float(self.store.pnl_by_mode(today)["live"]["realized_pnl"])
+            cache = (key, now, booked)
+            self._live_booked_cache = cache
+        return cache[2] + open_pnl
+
+    def _trailing_floor_level(self) -> float | None:
+        """The floor in rupees once armed today, else None."""
+        activate = getattr(self, "trailing_floor_activate_rupees", None)
+        peak = getattr(self, "trailing_floor_peak", None)
+        if activate is None or peak is None or peak < activate:
+            return None
+        return peak * getattr(self, "trailing_floor_keep_pct", DEFAULT_TRAILING_FLOOR_KEEP_PCT) / 100.0
+
+    def _roll_trailing_floor_day(self) -> None:
+        today = (getattr(self, "trading_date", None) or datetime.now(IST).date()).isoformat()
+        if getattr(self, "trailing_floor_date", None) != today:
+            self.trailing_floor_date = today
+            self.trailing_floor_peak = None
+            self._trailing_floor_saved_peak = None
+            self.trailing_floor_triggered = False
+            self._persist_global_policy()
+
+    def _enforce_trailing_profit_floor(self) -> None:
+        """Exit and pause the live strategies when live P&L gives back too much of the day's peak."""
+        activate = getattr(self, "trailing_floor_activate_rupees", None)
+        if activate is None:
+            return
+        self._roll_trailing_floor_day()
+        if self.trailing_floor_triggered:
+            return
+        running = self._live_running_pnl()
+        if not math.isfinite(running):
+            return
+        if self.trailing_floor_peak is None or running > self.trailing_floor_peak:
+            self.trailing_floor_peak = running
+            saved = getattr(self, "_trailing_floor_saved_peak", None)
+            newly_armed = running >= activate and (saved is None or saved < activate)
+            if newly_armed or (running >= activate
+                               and running - saved >= TRAILING_FLOOR_PEAK_SAVE_STEP):
+                if newly_armed:
+                    self.store.event("WARNING", "TRAILING_PROFIT_FLOOR_ARMED", strategy_id="GLOBAL",
+                                     pnl=running, activate=activate,
+                                     floor=self._trailing_floor_level())
+                self._trailing_floor_saved_peak = running
+                self._persist_global_policy()
+        floor = self._trailing_floor_level()
+        if floor is None or running > floor:
+            return
+        self.trailing_floor_triggered = True
+        self._persist_global_policy()
+        self.store.event("CRITICAL", "TRAILING_PROFIT_FLOOR_TRIGGERED", strategy_id="GLOBAL",
+                         pnl=running, peak=self.trailing_floor_peak, floor=floor,
+                         keep_pct=self.trailing_floor_keep_pct, activate=activate)
+        for worker in self._all_workers():
+            if getattr(worker, "mode", "paper") != "live":
+                continue
+            worker.manual_paused = True
+            strategy = getattr(worker, "strategy", None)
+            if strategy is not None and hasattr(strategy, "manual_paused"):
+                strategy.manual_paused = True
+            self._save_worker_state(worker)
+            if worker.position is not None:
+                self._close_worker(worker, "Trailing Profit Floor")
+
+    def _trailing_floor_status(self) -> dict[str, Any]:
+        activate = getattr(self, "trailing_floor_activate_rupees", None)
+        try:
+            live_pnl = self._live_running_pnl()
+        except Exception:
+            live_pnl = None
+        today = (getattr(self, "trading_date", None) or datetime.now(IST).date()).isoformat()
+        current = getattr(self, "trailing_floor_date", None) == today
+        floor = self._trailing_floor_level() if current else None
+        return {
+            "activate_rupees": activate,
+            "keep_pct": getattr(self, "trailing_floor_keep_pct", DEFAULT_TRAILING_FLOOR_KEEP_PCT),
+            "peak": getattr(self, "trailing_floor_peak", None) if current else None,
+            "floor": floor,
+            "armed": floor is not None,
+            "triggered": bool(getattr(self, "trailing_floor_triggered", False)) and current,
+            "live_pnl": live_pnl,
+        }
 
     @staticmethod
     def _number(row: dict[str, Any], *names: str) -> float:
@@ -1655,11 +1870,14 @@ class TradingBot:
         self.builder = MinuteCandleBuilder()
         self.three_minute_aggregator = ThreeMinuteCandleAggregator()
         self.prepared = False
-        self._quick_scalp_prepare_done = None
+        self._prepare_steps_done = None
         self.needs_backfill = True
         self.latest_prices.clear()
         self.tick_directions.clear()
         self.global_pnl_lock_triggered = False
+        self.trailing_floor_triggered = False
+        self.trailing_floor_peak = self._trailing_floor_saved_peak = None
+        self._live_booked_cache = None
         for worker in self._all_workers():
             with worker.lock:
                 worker.reset_day(today)
@@ -1787,6 +2005,7 @@ class TradingBot:
                 kind, value = item[:2]
                 if len(item) > 2:
                     self._consumer_lag_seconds = max(0, time_module.monotonic() - item[2])
+                tick_age.set_age(time_module.monotonic() - item[2] if len(item) > 2 else 0.0)
             except queue.Empty:
                 break
             try:
@@ -2396,6 +2615,41 @@ class TradingBot:
         if action == "restart_service":
             return self._restart_service_from_dashboard()
 
+        if action == "set_trailing_profit_floor":
+            try:
+                activate = _trailing_floor_activate_value(payload.get("activate_rupees"))
+                keep = _trailing_floor_keep_value(
+                    payload.get("keep_pct", getattr(self, "trailing_floor_keep_pct",
+                                                    DEFAULT_TRAILING_FLOOR_KEEP_PCT)))
+            except (TypeError, ValueError) as exc:
+                return {"ok": False, "status_code": 422, "error": str(exc)}
+            self._roll_trailing_floor_day()
+            running = self._live_running_pnl()
+            if activate is not None:
+                if self.trailing_floor_triggered or self.trailing_floor_peak is None:
+                    # Re-arming after a trigger starts the peak again from here.
+                    peak = running
+                else:
+                    peak = max(running, self.trailing_floor_peak)
+                if peak >= activate and running <= peak * keep / 100.0:
+                    return {"ok": False, "status_code": 422,
+                            "error": (f"That would fire at once: live P&L Rs{running:,.0f} is at or below "
+                                      f"{keep:g}% of today's peak Rs{peak:,.0f}. "
+                                      "Lower the keep % or raise the activation.")}
+                self.trailing_floor_peak = peak
+            self.trailing_floor_activate_rupees = activate
+            self.trailing_floor_keep_pct = keep
+            self.trailing_floor_triggered = False
+            self._trailing_floor_saved_peak = self.trailing_floor_peak
+            self._persist_global_policy()
+            self.store.event("WARNING", "TRAILING_PROFIT_FLOOR_SET", strategy_id="GLOBAL",
+                             activate=activate, keep_pct=keep, peak=self.trailing_floor_peak)
+            return {"ok": True,
+                    "message": ("Trailing profit floor off" if activate is None else
+                                f"Trailing floor arms at Rs{activate:,.0f} and keeps "
+                                f"{keep:g}% of the day's peak"),
+                    "trailing_floor": self._trailing_floor_status()}
+
         if action == "set_global_pnl_lock":
             raw = payload.get("threshold")
             if raw in (None, ""):
@@ -2842,7 +3096,7 @@ class TradingBot:
             for worker in self.sensex_workers:
                 worker.reset_day(now.date())
             self.deployments.reset_day(now.date())
-            self._quick_scalp_prepare_done = None
+            self._prepare_steps_done = None
             if getattr(self, "_startup_pause_pending", False):
                 self._pause_all_after_restart()
                 self._startup_pause_pending = False
@@ -2860,6 +3114,7 @@ class TradingBot:
         if manual is not None and getattr(self, 'credentials_ready', False):
             manual.refresh()
         self._enforce_pnl_locks()
+        self._enforce_trailing_profit_floor()
         self._check_quick_scalp_st_exits(now)
         if self._enforce_closed_profit_halt():
             return
@@ -2929,9 +3184,11 @@ class TradingBot:
             if mono - self.last_prepare_attempt >= getattr(self, '_prepare_retry_seconds', PREPARE_RETRY_SECONDS):
                 self.last_prepare_attempt = mono
                 try:
-                    self._prepare_all(now)
-                    self._prepare_retry_seconds = PREPARE_RETRY_SECONDS
-                    self._prepare_fast_since = None
+                    if self._prepare_all(now) is False:
+                        self._prepare_retry_seconds = 0.0   # continue on the next timer pass, after the ticks
+                    else:
+                        self._prepare_retry_seconds = PREPARE_RETRY_SECONDS
+                        self._prepare_fast_since = None
                 except (DhanApiError, BrokerError, ValueError) as exc:
                     self._prepare_retry_seconds = self._prepare_retry_delay(str(exc), mono)
                     self.existing_worker.set_phase("PREPARING", str(exc))
@@ -2976,7 +3233,9 @@ class TradingBot:
                                           'stop_price': position.hard_stop_price}
                 for key in self.EXIT_EDIT_PLAN_FIELDS:
                     values[key] = plan.get(key)
-                values['ladder'] = [[level.get('name'), level.get('price'), level.get('qty'), level.get('amount')]
+                values['ladder'] = [[level.get('name'),
+                                     level.get('price') if level.get('price') is not None else level.get('rule'),
+                                     level.get('qty'), level.get('amount')]
                                     for level in plan.get('ladder') or [] if not level.get('done')]
                 out[position.trade_id] = (worker.strategy_id, values)
         except Exception as exc:          # auditing must never block a command
@@ -3046,11 +3305,12 @@ class TradingBot:
                      'peaks': dict(saved.get('peaks') or {}) if same_day else {},
                      'booked': dict(saved.get('booked') or {}) if same_day else {},
                      'total': dict(saved.get('total') or {}) if same_day else {},
-                     # v2: values from before the previous-session fix are dropped
-                     # and re-seeded from the day's live high (see below).
+                     # v3: values from before the previous-session fix (v2) and the
+                     # pre-open fix (v3) are dropped and re-seeded from the day's live
+                     # high (see below).
                      'after_charges': (saved.get('after_charges')
-                                       if same_day and saved.get('after_charges_v') == 2 else None),
-                     'reseed_after_charges': same_day and saved.get('after_charges_v') != 2
+                                       if same_day and saved.get('after_charges_v') == 3 else None),
+                     'reseed_after_charges': same_day and saved.get('after_charges_v') != 3
                                              and saved.get('after_charges') is not None,
                      'saved_at': 0.0, 'dirty': False}
             self._floating_peaks = state
@@ -3072,7 +3332,7 @@ class TradingBot:
             try:
                 self.store.save_runtime_settings(
                     'global', {**{key: state.get(key) for key in ('day', 'peaks', 'booked', 'total', 'after_charges')},
-                               'after_charges_v': 2},
+                               'after_charges_v': 3},
                     strategy_id='GLOBAL_FLOATING_PEAK')
             except Exception as exc:
                 LOG.warning('Dashboard peaks not saved: %s', exc)
@@ -3104,10 +3364,20 @@ class TradingBot:
                 values['total_pnl_low'], values['total_pnl_low_at'] = mark['low'], mark['low_at']
         self._save_peaks(state)
 
-    def _track_after_charges_peak(self, trading_date: date, account: dict[str, Any]) -> None:
-        """Highest Dhan P/L after estimated charges reached today (display only)."""
+    def _track_after_charges_peak(self, trading_date: date, account: dict[str, Any],
+                                  now: datetime | None = None) -> None:
+        """Highest Dhan P/L after estimated charges reached today (display only).
+
+        Counted from 09:15 only: the service runs overnight, and before the open Dhan can still
+        report the previous session's P/L (on 1 Dec 2026 a 01:38 snapshot made 30 Nov's
+        ~Rs20,229 that day's peak).
+        """
         state = self._peak_state(trading_date)
         holder = {'value': state['after_charges']}
+        in_session = (now or datetime.now(IST)) >= datetime.combine(trading_date, MARKET_OPEN, IST)
+        if not in_session:
+            account['approx_pnl_after_charges_peak'] = holder['value']
+            return
         if state.get('reseed_after_charges') and not account.get('error'):
             # The day's live booked + floating high less today's charges so far is
             # a floor for the true after-charges peak (charges only grow).
@@ -3183,7 +3453,9 @@ class TradingBot:
                 return
             self._greeks_future = None
             try:
-                self._option_greeks.update(future.result())
+                greeks, profiles = future.result()
+                self._option_greeks.update(greeks)
+                self._oi_profiles = {**getattr(self, '_oi_profiles', {}), **profiles}
             except Exception as exc:
                 LOG.warning('Option greeks lookup failed: %s', exc)
         mono = time_module.monotonic()
@@ -3198,9 +3470,11 @@ class TradingBot:
         if not wanted:
             return
         rest = self.rest
+        spots = {key[0]: self.latest_prices.get(key[0]) for key in wanted}
 
-        def lookup() -> dict[str, dict[str, Any]]:
+        def lookup() -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
             found: dict[str, dict[str, Any]] = {}
+            profiles: dict[str, dict[str, Any]] = {}
             for (index_id, segment, expiry), ids in wanted.items():
                 try:
                     chain = rest.fresh_option_chain(expiry, index_id, segment)
@@ -3208,6 +3482,16 @@ class TradingBot:
                     LOG.warning('Option chain for greeks unavailable (%s %s): %s', index_id, expiry, exc)
                     continue
                 stamp = time_module.monotonic()
+                # The same chain gives the OI profile shown beside open trades (display only).
+                try:
+                    profile = oi_profile.build(chain, spots.get(index_id), tracked=ids)
+                except Exception as exc:
+                    profile = None
+                    LOG.warning('OI profile skipped (%s %s): %s', index_id, expiry, exc)
+                if profile is not None:
+                    profiles[f'{index_id}|{expiry.isoformat()}'] = dict(
+                        profile, index_id=index_id, expiry=expiry.isoformat(), mono=stamp,
+                        at=datetime.now(IST).isoformat(timespec='seconds'))
                 for row in chain.values():
                     for kind in ('ce', 'pe'):
                         option = row.get(kind) if isinstance(row, dict) else None
@@ -3225,9 +3509,16 @@ class TradingBot:
                             'delta': round(delta, 4),
                             'iv': round(float(iv), 2) if isinstance(iv, (int, float)) and math.isfinite(iv) else None,
                             'mono': stamp, 'at': datetime.now(IST).isoformat(timespec='seconds')}
-            return found
+            return found, profiles
 
         self._greeks_future = self._greeks_executor.submit(lookup)
+
+    def _oi_profiles_snapshot(self) -> list[dict[str, Any]]:
+        """OI profiles of the traded chains, refreshed with the deltas; stale ones are left out."""
+        mono = time_module.monotonic()
+        return [{k: v for k, v in profile.items() if k != 'mono'} | {'age_seconds': round(mono - profile['mono'])}
+                for profile in list(getattr(self, '_oi_profiles', {}).values())
+                if mono - profile['mono'] <= GREEKS_MAX_AGE_SECONDS]
 
     def _fresh_greeks(self, security_id: str) -> dict[str, Any] | None:
         value = getattr(self, '_option_greeks', {}).get(str(security_id))
@@ -3410,31 +3701,46 @@ class TradingBot:
         return (PREPARE_FAST_RETRY_SECONDS if mono - since < PREPARE_FAST_RETRY_WINDOW
                 else PREPARE_RETRY_SECONDS)
 
-    def _prepare_all(self, now: datetime) -> None:
-        # Quick Scalp prepares first. When a later worker fails and the whole
-        # prepare is retried, keep Quick Scalp's finished prepare instead of
-        # redoing its REST calls on the trading thread.
-        done = getattr(self, '_quick_scalp_prepare_done', None)
-        if done is not None and done[0] == now.date():
-            exg_contracts, sensex_existing_contracts = done[1], done[2]
-        else:
-            exg_contracts = self.existing_worker.prepare(
-                now, self.rest, self.started_at, self._completed_candle_cache)
-            self._on_new_instruments(exg_contracts)
-            sensex_existing_contracts = self.sensex_existing_worker.prepare(
-                now, self.rest, self.started_at, self._completed_candle_cache)
-            self._on_new_instruments(sensex_existing_contracts)
-            self._quick_scalp_prepare_done = (now.date(), exg_contracts, sensex_existing_contracts)
-        ma_contracts = self.ma_worker.prepare(now, self.rest, self.started_at)
-        consensus_contracts = self.index_consensus_worker.prepare(now, self.rest, self.started_at)
-        st_arm_contracts = (self.nifty_st_arm_worker.prepare(now, self.rest, self.started_at)
-                            if self._st_arm_active else [])
-        sensex_contracts = [
-            worker.prepare(now, self.rest, self.started_at)
-            for worker in self.sensex_workers
-            if worker is not self.sensex_existing_worker
-            and (worker is not self.sensex_index_consensus_worker or self._sensex_st_active)
-        ]
+    def _prepare_all(self, now: datetime) -> bool:
+        # One worker at a time, Quick Scalp (Nifty, then Sensex) first. A finished step is kept
+        # for the day, so a retry (a later worker still loading history) does not redo its REST
+        # calls, and after a slow step the loop drains the tick queue before the next: the trading
+        # thread is never held for the whole prepare (on 26 Nov 2026 that queued ticks ~10 s
+        # behind at 09:16). Returns False when it paused and should continue on the next pass.
+        steps = [("qs", self.existing_worker), ("sensex_qs", self.sensex_existing_worker),
+                 ("ma", self.ma_worker), ("consensus", self.index_consensus_worker)]
+        if self._st_arm_active:
+            steps.append(("st_arm", self.nifty_st_arm_worker))
+        steps += [(f"sensex:{id(worker)}", worker) for worker in self.sensex_workers
+                  if worker is not self.sensex_existing_worker
+                  and (worker is not self.sensex_index_consensus_worker or self._sensex_st_active)]
+        cache = getattr(self, '_prepare_steps_done', None)
+        if not cache or cache[0] != now.date():
+            cache = self._prepare_steps_done = (now.date(), {})
+        done_steps = cache[1]
+        for name, worker in steps:
+            if name in done_steps:
+                continue
+            quick_scalp = name in ("qs", "sensex_qs")
+            if quick_scalp and self._prepare_waits_for_option_chain(worker, now):
+                return False                 # come back after the ticks instead of sleeping
+            step_started = time_module.monotonic()
+            if quick_scalp:
+                done_steps[name] = worker.prepare(
+                    now, self.rest, self.started_at, self._completed_candle_cache)
+                self._on_new_instruments(done_steps[name])
+            else:
+                done_steps[name] = worker.prepare(now, self.rest, self.started_at)
+            remaining = [n for n, _ in steps if n not in done_steps]
+            if remaining and time_module.monotonic() - step_started > PREPARE_SLICE_SECONDS:
+                LOG.info("[GLOBAL] Prepare paused after %s to drain ticks; %d step(s) left", name, len(remaining))
+                return False
+        exg_contracts = done_steps.get("qs", [])
+        sensex_existing_contracts = done_steps.get("sensex_qs", [])
+        ma_contracts = done_steps.get("ma", [])
+        consensus_contracts = done_steps.get("consensus", [])
+        st_arm_contracts = done_steps.get("st_arm", [])
+        sensex_contracts = [done_steps[name] for name, _ in steps if name.startswith("sensex:")]
 
         # The candle builder keys by security ID; reject cross-exchange ID collisions.
         all_instruments: dict[str, Instrument] = {}
@@ -3449,12 +3755,28 @@ class TradingBot:
 
         self.market_feed.set_instruments(list(all_instruments.values()))
         self._subscribed_instruments = all_instruments
-        self._quick_scalp_prepare_done = None   # a later re-prepare starts fresh
+        self._prepare_steps_done = None          # a later re-prepare starts fresh
         self.prepared = True
         self._data_health_started_at = time_module.monotonic()
         self.needs_backfill = True
         self.entry_resume_at = now
         LOG.info("[GLOBAL] All strategies prepared. Subscribed to %d instruments.", len(all_instruments))
+        return True
+
+    def _prepare_waits_for_option_chain(self, worker, now: datetime) -> bool:
+        """True when this Quick Scalp step would read the option chain before Dhan's ~3 s chain
+        spacing has passed. That read would sleep out the gap on the trading thread (Nifty and
+        Sensex share one pacing clock), so the step waits for a later timer pass instead."""
+        reads_chain = getattr(worker, "prepare_reads_option_chain", None)
+        chain_wait = getattr(self.rest, "option_chain_wait", None)
+        if reads_chain is None or chain_wait is None or not reads_chain(now):
+            return False
+        wait = chain_wait()
+        if wait <= 0:
+            return False
+        LOG.info("[GLOBAL] Prepare of %s waits %.1fs for Dhan's option-chain spacing",
+                 getattr(worker, "strategy_id", "?"), wait)
+        return True
 
     def _try_backfill(self, now: datetime) -> None:
         monotonic = time_module.monotonic()
@@ -3884,6 +4206,7 @@ class TradingBot:
             "nifty_st_arm_strategy": st_arm_status,
             "deployments": self.deployments.status(self.latest_prices),
             "option_greeks": self._greeks_snapshot(),
+            "oi_profiles": self._oi_profiles_snapshot(),
             "position_edits": self._open_position_edits(),
             "position_extremes": {trade_id: {'low': value['low'], 'high': value['high'],
                                               'seeded': value['seeded']}
@@ -3898,6 +4221,7 @@ class TradingBot:
                 "halted_at": getattr(self, "halted_at", None),
                 "closed_profit_halt_rupees": getattr(self, "closed_profit_halt_rupees",
                                                       DEFAULT_PROFIT_HALT_RUPEES),
+                "trailing_floor": self._trailing_floor_status(),
                 "combined_realized_pnl": combined_pnl,
                 "live_realized_pnl": pnl_by_mode["live"]["realized_pnl"],
                 "paper_realized_pnl": pnl_by_mode["paper"]["realized_pnl"],

@@ -1,0 +1,28 @@
+[Unit]
+Description=NIFTY Quick Scalp stock executor (copies the screener's stocks paper book to Zerodha; off / dry_run / live)
+After=network-online.target nifty-quick-scalp-screener.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/nifty-quick-scalp
+EnvironmentFile=/etc/nifty-quick-scalp.env
+ExecStart=/opt/nifty-quick-scalp/.venv/bin/python -m quick_scalp_live stock-executor --config /opt/nifty-quick-scalp/config.yaml
+Restart=always
+RestartSec=10
+TimeoutStopSec=10
+# It places orders, so it is not starved like the screener; the trading service still comes first.
+Nice=5
+CPUWeight=50
+MemoryMax=200M
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/nifty-quick-scalp/runtime
+
+[Install]
+WantedBy=multi-user.target

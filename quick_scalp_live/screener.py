@@ -51,8 +51,9 @@ from .marketdata import MinuteCandleBuilder
 from .models import Tick
 
 from .record import estimate_costs
-from .screener_st import (OPTION_WARMUP_BARS, RULES as ST_RULES, ExitConfig, StockSt, TrendBook, atm_strikes_used,
-                          bar_rows, capital_free, history_rows, step_order,
+from .screener_st import (ALIGN_TFS, MULTIPLIER, OPTION_WARMUP_BARS, PERIOD, RULES as ST_RULES, SESSION_MINUTES,
+                          Bars, ExitConfig, StockSt, TrendBook, aggregate, atm_strikes_used,
+                          bar_rows, capital_free, history_rows, session_offset, st_series, step_order,
                           mkey, replay_day, summary as st_summary)
 
 from zoneinfo import ZoneInfo
@@ -62,6 +63,7 @@ IST = ZoneInfo("Asia/Kolkata")
 
 UNIVERSE_SIZE: int | None = None  # every F&O stock with a quoted future (was the 40 most liquid)
 CANDIDATE_SCORE = 40              # stocks reaching this |score| keep their bars for the simulator
+TOP_TRACKED = 10                  # ...and so do the 10 best-ranked of each scan (the "top N" universe)
 LADDER = 4                      # strikes each side of the opening ATM, fixed for the day
 FLOW_STRIKES = 2                # ATM ±2 for options flow
 ROLL_DAYS = 3                   # within this many days of expiry, use the next month
@@ -77,10 +79,34 @@ EVENT_WORDS = ("result", "buyback", "bonus", "split", "merger", "demerger", "fun
 QUOTE_LIMIT = 1000
 ST_SECOND = 3                   # the Supertrend check runs at +3 s, like N2
 ST_CONFIG_FILE = "screener_st_config.json"   # exit settings applied from the simulator
+# Two paper books run side by side on the same picks and signals: options (buy the CE / PE) and
+# stocks (the stock itself intraday, long on CE, short on PE). Each has its own settings and trades.
+ST_STOCK_CONFIG_FILE = "screener_st_stock_config.json"
+ST_CONFIG_FILES = {"option": ST_CONFIG_FILE, "stock": ST_STOCK_CONFIG_FILE}
+BOOK_TABLES = {"option": "st_trades", "stock": "st_stock_trades"}
+# the stock book's settings until some are applied from the simulator
+STOCK_DEFAULTS = {"instrument": "stock", "size_mode": "risk", "risk_pct": 1.0, "capital": 200000.0, "max_open": 0,
+                  "stop_tf": "3", "reward_r": 2.0, "leverage": 4.0, "partial_pct": 100, "trail": True,
+                  "trail_tf": "adaptive", "reenter": "aligned"}
 ST_FROM, ST_UNTIL = time(9, 16), time(15, 31)
 WARM_GAP = 1.5                  # seconds between warm-up history calls
 EQ_WARM_DAYS, OPTION_WARM_DAYS = 5, 4
 NSE_EVENTS_URL = "https://www.nseindia.com/api/event-calendar"
+# Sectors: the industry of each Nifty 500 stock (nearly every F&O stock is one), with banks split
+# out of financial services by the Nifty Bank and PSU Bank lists. Cached for days NSE is unreachable.
+SECTOR_URLS = {"n500": "https://niftyindices.com/IndexConstituent/ind_nifty500list.csv",
+               "bank": "https://niftyindices.com/IndexConstituent/ind_niftybanklist.csv",
+               "psubank": "https://niftyindices.com/IndexConstituent/ind_niftypsubanklist.csv"}
+SECTORS_FILE = "screener_sectors.json"
+SECTOR_SHORT = {"Automobile and Auto Components": "Auto", "Fast Moving Consumer Goods": "FMCG",
+                "Information Technology": "IT", "Oil Gas & Consumable Fuels": "Oil & Gas",
+                "Metals & Mining": "Metals", "Media Entertainment & Publication": "Media",
+                "Financial Services": "Financials", "Construction Materials": "Cement & Materials"}
+SECTOR_MIN_STOCKS = 3             # a sector needs this many scored stocks to be ranked
+# NSE's securities in the F&O ban period (open interest past 95% of the market-wide limit): no new
+# F&O position may be opened in them that day, only closed. Published each evening for the next day.
+NSE_BAN_URL = "https://nsearchives.nseindia.com/content/fo/fo_secban.csv"
+BAN_FILE = "screener_ban.txt"     # manual additions, one symbol a line (runtime folder)
 BROWSER_HEADERS = {
     "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36",
     "Accept": "application/json", "Accept-Language": "en-US,en;q=0.9",
@@ -487,6 +513,9 @@ CREATE TABLE IF NOT EXISTS st_bars (trading_date TEXT, key TEXT, minute INTEGER,
 CREATE TABLE IF NOT EXISTS st_meta (trading_date TEXT, symbol TEXT, data TEXT, PRIMARY KEY (trading_date, symbol));
 CREATE TABLE IF NOT EXISTS st_trades (trading_date TEXT, symbol TEXT, entry_at TEXT, side TEXT, exit_at TEXT,
   pnl REAL, source TEXT, data TEXT, PRIMARY KEY (trading_date, symbol, entry_at));
+CREATE TABLE IF NOT EXISTS fno_ban (trading_date TEXT, symbol TEXT, PRIMARY KEY (trading_date, symbol));
+CREATE TABLE IF NOT EXISTS st_stock_trades (trading_date TEXT, symbol TEXT, entry_at TEXT, side TEXT, exit_at TEXT,
+  pnl REAL, source TEXT, data TEXT, PRIMARY KEY (trading_date, symbol, entry_at));
 """
 
 
@@ -548,29 +577,34 @@ class ScreenerStore:
                     "SELECT security_id, last_oi FROM oi_log WHERE trading_date=?", (prev,))})
             return refs
 
-    def save_st(self, day: date, ts: str, states: list[dict], events: list[dict], source: str = "live") -> None:
-        """One minute of Supertrend states, and the paper entries/exits it made."""
+    def save_st(self, day: date, ts: str, states: list[dict], events: list[dict], source: str = "live",
+                stock_events: list[dict] | None = None) -> None:
+        """One minute of Supertrend states, and the paper entries/exits it made in each book."""
         with self._db() as db:
             db.executemany("INSERT OR REPLACE INTO st_states VALUES (?,?,?,?)",
                            [(day.isoformat(), ts, s["symbol"], json.dumps(s, default=str)) for s in states])
-            for ev in events:
-                if ev["type"] in ("entry", "partial", "exit"):
-                    self._put_trade(db, day, {k: v for k, v in ev.items() if k != "type"}, source)
+            for book, evs in (("option", events), ("stock", stock_events or [])):
+                for ev in evs:
+                    if ev["type"] in ("entry", "partial", "exit"):
+                        self._put_trade(db, day, {k: v for k, v in ev.items() if k != "type"}, source, book)
 
     @staticmethod
-    def _put_trade(db: sqlite3.Connection, day: date, trade: dict, source: str) -> None:
-        row = db.execute("SELECT data FROM st_trades WHERE trading_date=? AND symbol=? AND entry_at=?",
+    def _put_trade(db: sqlite3.Connection, day: date, trade: dict, source: str, book: str = "option") -> None:
+        table = BOOK_TABLES[book]
+        row = db.execute(f"SELECT data FROM {table} WHERE trading_date=? AND symbol=? AND entry_at=?",
                          (day.isoformat(), trade["symbol"], trade["entry_at"])).fetchone()
         merged = dict(json.loads(row[0]) if row else {}, **trade)
-        db.execute("INSERT OR REPLACE INTO st_trades VALUES (?,?,?,?,?,?,?,?)",
+        db.execute(f"INSERT OR REPLACE INTO {table} VALUES (?,?,?,?,?,?,?,?)",
                    (day.isoformat(), merged["symbol"], merged["entry_at"], merged["side"], merged.get("exit_at"),
                     merged.get("pnl"), source, json.dumps(merged, default=str)))
 
-    def replace_st_day(self, day: date, frames: list[tuple[str, list[dict]]], trades: list[dict], source: str) -> None:
-        """A rebuilt day replaces whatever Supertrend rows that day had."""
+    def replace_st_day(self, day: date, frames: list[tuple[str, list[dict]]], trades: list[dict], source: str,
+                       stock_trades: list[dict] | None = None) -> None:
+        """A rebuilt day replaces whatever Supertrend rows that day had (both books)."""
         with self._db() as db:
             db.execute("DELETE FROM st_states WHERE trading_date=?", (day.isoformat(),))
             db.execute("DELETE FROM st_trades WHERE trading_date=?", (day.isoformat(),))
+            db.execute("DELETE FROM st_stock_trades WHERE trading_date=?", (day.isoformat(),))
             db.execute("DELETE FROM st_bars WHERE trading_date=?", (day.isoformat(),))
             db.execute("DELETE FROM st_meta WHERE trading_date=?", (day.isoformat(),))
             db.executemany("INSERT INTO st_states VALUES (?,?,?,?)",
@@ -578,6 +612,8 @@ class ScreenerStore:
                             for ts, states in frames for s in states])
             for trade in trades:
                 self._put_trade(db, day, trade, source)
+            for trade in stock_trades or []:
+                self._put_trade(db, day, trade, source, "stock")
 
     def save_st_bars(self, day: date, key: str, rows: list[tuple]) -> None:
         """1-minute bars (minute epoch, o, h, l, c) of a picked stock or its options, for the simulator."""
@@ -624,15 +660,15 @@ class ScreenerStore:
                     bars.setdefault(key, []).append((minute, o, h, l, c))
             return metas, bars
 
-    def st_trades(self, day: date) -> list[dict]:
+    def st_trades(self, day: date, book: str = "option") -> list[dict]:
         with self._db() as db:
             return [json.loads(d) for (d,) in db.execute(
-                "SELECT data FROM st_trades WHERE trading_date=? ORDER BY entry_at", (day.isoformat(),))]
+                f"SELECT data FROM {BOOK_TABLES[book]} WHERE trading_date=? ORDER BY entry_at", (day.isoformat(),))]
 
-    def open_st_trades(self, day: date) -> list[dict]:
+    def open_st_trades(self, day: date, book: str = "option") -> list[dict]:
         with self._db() as db:
             return [json.loads(d) for (d,) in db.execute(
-                "SELECT data FROM st_trades WHERE trading_date=? AND exit_at IS NULL", (day.isoformat(),))]
+                f"SELECT data FROM {BOOK_TABLES[book]} WHERE trading_date=? AND exit_at IS NULL", (day.isoformat(),))]
 
     def picked_now_lookup(self, day: date):
         """(symbol, minute) -> the directions the stock passed every pick gate in at the latest scan before it."""
@@ -650,6 +686,81 @@ class ScreenerStore:
             i = bisect_right(minutes, at - 1) - 1
             return sides[i] if i >= 0 else set()
         return lookup
+
+    def futures_lookup(self, day: date, symbols: set[str] | None = None):
+        """(symbol, minute) -> the stock future's OI reading at the latest scan before it:
+        {"oi": the OI component, "label": the day's price/OI pattern}, or None before the first."""
+        from bisect import bisect_right
+        scans: dict[str, tuple[list[int], list[dict]]] = {}
+        with self._db() as db:
+            for ts, symbol, oi, label in db.execute(
+                    "SELECT ts, symbol, json_extract(data, '$.components.oi'), json_extract(data, '$.notes.oi_label') "
+                    "FROM scores WHERE trading_date=? ORDER BY ts", (day.isoformat(),)):
+                if symbols is not None and symbol not in symbols:
+                    continue
+                minutes, reads = scans.setdefault(symbol, ([], []))
+                minutes.append(mkey(datetime.fromisoformat(ts)))
+                reads.append({"oi": oi, "label": label})
+
+        def lookup(symbol: str, at: int) -> dict | None:
+            minutes, reads = scans.get(symbol, ([], []))
+            i = bisect_right(minutes, at - 1) - 1
+            return reads[i] if i >= 0 else None
+        return lookup
+
+    def save_ban(self, day: date, symbols: Iterable[str]) -> None:
+        """Replace a day's F&O ban list."""
+        with self._db() as db:
+            db.execute("DELETE FROM fno_ban WHERE trading_date=?", (day.isoformat(),))
+            db.executemany("INSERT OR IGNORE INTO fno_ban VALUES (?,?)", [(day.isoformat(), s) for s in sorted(set(symbols))])
+
+    def ban_list(self, day: date) -> set[str]:
+        """The stocks in the F&O ban period on a day (empty when none was saved)."""
+        with self._db() as db:
+            return {s for (s,) in db.execute("SELECT symbol FROM fno_ban WHERE trading_date=?", (day.isoformat(),))}
+
+    def sector_lookup(self, day: date, fallback: dict[str, str] | None = None):
+        """(symbol, minute) -> its sector's rank at the latest scan before the minute (``sector_info``).
+        A scan saved before sectors were recorded uses ``fallback`` ({symbol: sector})."""
+        from bisect import bisect_right
+        fallback = fallback or {}
+        scans: list[tuple[int, dict[str, dict], dict[str, str]]] = []
+        with self._db() as db:
+            rows = db.execute("SELECT ts, symbol, json_extract(data, '$.change_pct'), json_extract(data, '$.sector') "
+                              "FROM scores WHERE trading_date=? ORDER BY ts", (day.isoformat(),)).fetchall()
+        i = 0
+        while i < len(rows):
+            j = i
+            while j < len(rows) and rows[j][0] == rows[i][0]:
+                j += 1
+            part = [(s, chg, sec or fallback.get(s)) for _, s, chg, sec in rows[i:j]]
+            scans.append((mkey(datetime.fromisoformat(rows[i][0])), sector_ranks(part), {s: sec for s, _, sec in part}))
+            i = j
+        minutes = [x[0] for x in scans]
+
+        def lookup(symbol: str, at: int) -> dict | None:
+            k = bisect_right(minutes, at - 1) - 1
+            if k < 0:
+                return None
+            _, ranks, of = scans[k]
+            return sector_info(of.get(symbol), ranks)
+        return lookup
+
+    def rank_scans(self, day: date) -> list[tuple[int, dict[str, tuple[int, str]]]]:
+        """Each scan's ranking by |score|: [(minute, {symbol: (rank, lean)})], in time order.
+        Rank 1 is the strongest score either way; the lean is CE for a score above 0, PE below."""
+        out: list[tuple[int, dict[str, tuple[int, str]]]] = []
+        with self._db() as db:
+            rows = db.execute("SELECT ts, symbol, score FROM scores WHERE trading_date=? AND score IS NOT NULL "
+                              "AND score != 0 ORDER BY ts", (day.isoformat(),)).fetchall()
+        i = 0
+        while i < len(rows):
+            j = i
+            while j < len(rows) and rows[j][0] == rows[i][0]:
+                j += 1
+            out.append((mkey(datetime.fromisoformat(rows[i][0])), rank_scan([(s, sc) for _, s, sc in rows[i:j]])))
+            i = j
+        return out
 
     def pick_timeline(self, day: date, crit: PickCriteria | None = None):
         """({symbol: {direction: first pick minute}}, (symbol, minute) -> directions picked now).
@@ -701,7 +812,7 @@ class ScreenerStore:
         today = datetime.now(IST).date()
         cut = (today - timedelta(days=keep_days)).isoformat()
         with self._db() as db:
-            for table in ("scores", "universe", "picks", "oi_log", "st_trades"):
+            for table in ("scores", "universe", "picks", "oi_log", "st_trades", "st_stock_trades", "fno_ban"):
                 db.execute(f"DELETE FROM {table} WHERE trading_date<?", (cut,))
             for table in ("st_states", "st_bars", "st_meta"):
                 db.execute(f"DELETE FROM {table} WHERE trading_date<?", ((today - timedelta(days=keep_st_days)).isoformat(),))
@@ -722,7 +833,8 @@ def read_screener(path: Path, symbol: str | None = None, day: str | None = None,
     """
     path = Path(path)
     empty = {"ok": True, "available": False, "rows": [], "picks": [], "status": {}, "days": [], "timeline": [],
-             "st": {"rows": [], "trades": [], "summary": st_summary([]), "rules": ST_RULES}}
+             "st": {"rows": [], "trades": [], "summary": st_summary([]), "rules": ST_RULES,
+                    "stock": {"trades": [], "summary": st_summary([])}}}
     if day is not None:
         date.fromisoformat(day)                 # ValueError for a bad date
     if at is not None and not (len(at) == 5 and at[2] == ":" and at.replace(":", "").isdigit()
@@ -757,37 +869,347 @@ def read_screener(path: Path, symbol: str | None = None, day: str | None = None,
             "SELECT data FROM scores WHERE trading_date=? AND ts=? ORDER BY abs(score) DESC", (day, ts))] if ts else []
         picks = [dict(json.loads(d), first_at=f) for f, d in db.execute(
             "SELECT first_at, data FROM picks WHERE trading_date=? AND first_at<? ORDER BY first_at", (day, bound))]
+        if any(not r.get("sector") for r in rows):        # scans saved before sectors were recorded
+            fallback = load_sectors(path.parent)
+            for r in rows:
+                r["sector"] = r.get("sector") or fallback.get(r.get("symbol"), "Other")
+        banned = {s for (s,) in db.execute("SELECT symbol FROM fno_ban WHERE trading_date=?", (day,))} \
+            if db.execute("SELECT name FROM sqlite_master WHERE name='fno_ban'").fetchone() else set()
+        for r in rows:
+            r["ban"] = r.get("symbol") in banned
+        sectors, flow = ([], [])
+        if ts:                                # the day's flow changes only with a new scan: cached by it
+            key = (str(path), day, ts)
+            if _FLOW_CACHE.get("key") != key:
+                _FLOW_CACHE.update(key=key, value=day_flow(db, day, bound, rows))
+            sectors, flow = _FLOW_CACHE["value"]
         history = []
         if symbol:
             history = [dict(json.loads(d), ts=t) for t, d in db.execute(
                 "SELECT ts, data FROM scores WHERE trading_date=? AND symbol=? AND ts<? ORDER BY ts", (day, symbol, bound))]
-        st = {"rows": [], "trades": [], "at": None, "source": None}
+        st = {"rows": [], "trades": [], "at": None, "source": None, "stock": {"trades": [], "summary": st_summary([])}}
         if has_st:
             st_ts = db.execute("SELECT max(ts) FROM st_states WHERE trading_date=? AND ts<?", (day, bound)).fetchone()[0]
             st["at"] = st_ts
             st["rows"] = [json.loads(d) for (d,) in db.execute(
                 "SELECT data FROM st_states WHERE trading_date=? AND ts=? ORDER BY symbol", (day, st_ts))] if st_ts else []
             marks = {r["symbol"]: (r.get("pos") or {}).get("mark") for r in st["rows"]}
-            for source, d in db.execute("SELECT source, data FROM st_trades WHERE trading_date=? AND entry_at<? "
-                                        "ORDER BY entry_at", (day, bound)):
-                trade = json.loads(d)
-                st["source"] = source
-                if trade.get("exit_at") and trade["exit_at"] >= bound:        # still open at this minute
-                    trade = {k: v for k, v in trade.items() if k not in ("exit_at", "exit", "reason", "pts", "charges", "pnl")}
-                if not trade.get("exit_at"):
-                    trade["mark"] = marks.get(trade["symbol"])
-                st["trades"].append(trade)
+            prices = {r["symbol"]: r.get("price") for r in st["rows"]}       # a stock trade is marked at the stock
+            has_stock = db.execute("SELECT name FROM sqlite_master WHERE name='st_stock_trades'").fetchone() is not None
+            stock: list[dict] = []
+            stock_source = None
+            for table, out, mark_of in (("st_trades", st["trades"], marks),
+                                        ("st_stock_trades", stock, prices)):
+                if table == "st_stock_trades" and not has_stock:
+                    continue
+                for source, d in db.execute(f"SELECT source, data FROM {table} WHERE trading_date=? AND entry_at<? "
+                                            "ORDER BY entry_at", (day, bound)):
+                    trade = json.loads(d)
+                    if table == "st_trades":
+                        st["source"] = source
+                    else:
+                        stock_source = source
+                    if trade.get("exit_at") and trade["exit_at"] >= bound:        # still open at this minute
+                        trade = {k: v for k, v in trade.items()
+                                 if k not in ("exit_at", "exit", "reason", "pts", "charges", "pnl", "r_multiple", "exit_info")}
+                    if not trade.get("exit_at"):
+                        trade["mark"] = mark_of.get(trade["symbol"])
+                    out.append(trade)
+            st["stock"] = {"trades": stock, "summary": st_summary(stock), "source": stock_source}
             if st["source"] is None and st["rows"]:
                 st["source"] = st["rows"][0].get("source", "live")
         st["summary"] = st_summary(st["trades"])
         st["rules"] = ST_RULES
         return {"ok": True, "available": True, "trading_date": day, "scan_at": ts, "rows": rows,
                 "picks": picks, "status": status, "history": history, "days": days, "timeline": timeline,
+                "sectors": sectors, "flow": flow, "ban": sorted(banned),
                 "at": at, "live": live and day == days[0], "st": st,
                 "rules": {"weights": WEIGHTS, "pick_score": PICK_SCORE, "agree_min": AGREE_MIN,
                           "max_spread_pct": MAX_SPREAD_PCT, "min_option_lots": MIN_OPTION_LOTS,
                           "universe": UNIVERSE_SIZE or "all", "candidate_score": CANDIDATE_SCORE,
                           "scan_second": SCAN_SECOND}}
+    finally:
+        db.close()
+
+
+def parse_ban(text: str, today: date) -> set[str]:
+    """Symbols from NSE's fo_secban.csv ("Securities in Ban For Trade Date 26-NOV-2026:" then
+    "1,SYMBOL" lines). ValueError when the file is for another trade date or not that file."""
+    lines = [x.strip() for x in (text or "").splitlines() if x.strip()]
+    if not lines or "ban" not in lines[0].lower():
+        raise ValueError("not the F&O ban list")
+    head = lines[0].upper()
+    if today.strftime("%d-%b-%Y").upper() not in head:
+        raise ValueError(f"the list is not for {today.isoformat()}: {lines[0][:60]}")
+    out = set()
+    for line in lines[1:]:
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) >= 2 and parts[0].isdigit() and parts[1]:
+            out.add(parts[1].upper())
+    return out
+
+
+def parse_sectors(n500: str, banks: Iterable[str] = ()) -> dict[str, str]:
+    """{symbol: sector} from NSE's index constituent CSVs (Company Name, Industry, Symbol, ...)."""
+    out: dict[str, str] = {}
+    for row in csv.DictReader(io.StringIO(n500 or "")):
+        sym, industry = (row.get("Symbol") or "").strip().upper(), (row.get("Industry") or "").strip()
+        if sym and industry:
+            out[sym] = SECTOR_SHORT.get(industry, industry)
+    for text in banks:
+        for row in csv.DictReader(io.StringIO(text or "")):
+            sym = (row.get("Symbol") or "").strip().upper()
+            if sym:
+                out[sym] = "Banks"
+    return out
+
+
+def load_sectors(runtime: Path) -> dict[str, str]:
+    """The cached sector map (empty when there is none)."""
+    try:
+        return dict(json.loads((Path(runtime) / SECTORS_FILE).read_text(encoding="utf-8")).get("sectors") or {})
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def sector_ranks(rows: Iterable[tuple[str, float | None, str | None]]) -> dict[str, dict]:
+    """Sector strength today from one scan's (symbol, change %, sector): {sector: {n, chg (mean change %),
+    up, down, rank_up (1 = strongest), rank_down (1 = weakest)}}. Sectors with fewer than
+    ``SECTOR_MIN_STOCKS`` stocks with a change are listed but not ranked."""
+    groups: dict[str, list[float]] = {}
+    for _, chg, sector in rows:
+        if sector and chg is not None:
+            groups.setdefault(sector, []).append(float(chg))
+    out = {s: {"n": len(v), "chg": round(sum(v) / len(v), 2), "up": sum(1 for c in v if c > 0),
+               "down": sum(1 for c in v if c < 0), "rank_up": None, "rank_down": None} for s, v in groups.items()}
+    ranked = sorted((s for s, g in out.items() if g["n"] >= SECTOR_MIN_STOCKS), key=lambda s: (-out[s]["chg"], s))
+    for i, s in enumerate(ranked):
+        out[s]["rank_up"], out[s]["rank_down"] = i + 1, len(ranked) - i
+    return out
+
+
+def sector_info(sector: str | None, ranks: dict[str, dict]) -> dict | None:
+    if not sector:
+        return None
+    g = ranks.get(sector) or {}
+    return {"sector": sector, "rank_up": g.get("rank_up"), "rank_down": g.get("rank_down"), "chg": g.get("chg")}
+
+
+def rank_scan(scored: Iterable[tuple[str, float]]) -> dict[str, tuple[int, str]]:
+    """{symbol: (rank by |score|, lean)} for one scan's (symbol, score) pairs; zero scores are left out."""
+    ordered = sorted(((s, sc) for s, sc in scored if sc), key=lambda x: (-abs(x[1]), x[0]))
+    return {s: (i + 1, "CE" if sc > 0 else "PE") for i, (s, sc) in enumerate(ordered)}
+
+
+def rank_timeline(scans: list[tuple[int, dict[str, tuple[int, str]]]], n: int | None):
+    """The top ``n`` (None = every scored stock) as a pick timeline: ({symbol: {lean: first minute in
+    it}}, (symbol, minute) -> the leans it is in at the latest scan before the minute)."""
+    from bisect import bisect_right
+    first: dict[str, dict[str, int]] = {}
+    seen: dict[str, tuple[list[int], list[set]]] = {}
+    for minute, ranks in scans:
+        for sym, (rank, lean) in ranks.items():
+            inside = n is None or rank <= n
+            if inside:
+                first.setdefault(sym, {}).setdefault(lean, minute)
+            minutes, sides = seen.setdefault(sym, ([], []))
+            minutes.append(minute)
+            sides.append({lean} if inside else set())
+
+    def lookup(symbol: str, at: int) -> set[str]:
+        minutes, sides = seen.get(symbol, ([], []))
+        i = bisect_right(minutes, at - 1) - 1
+        return sides[i] if i >= 0 else set()
+    return first, lookup
+
+
+def universe_for(cfg: ExitConfig, picks, picked_now, scans):
+    """The stocks a book's entry rules run on, as (picks, picked_now): the smart-money picks, or a
+    ranking of every scan by score (``cfg.universe`` "top" / "all")."""
+    if cfg.universe == "picks":
+        return picks, picked_now
+    return rank_timeline(scans, cfg.top_n if cfg.universe == "top" else None)
+
+
+_FLOW_CACHE: dict[str, Any] = {}
+
+
+def day_flow(db, day: str, bound: str, rows: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Where smart money has flowed today, by stock and by sector, up to ``bound``.
+
+    A stock's day flow is its average score over every scan so far (the same six components:
+    futures OI build-up, relative volume, options flow, VWAP / opening range, strength against
+    Nifty, the futures order book); strong minutes are the scans at ±``CANDIDATE_SCORE`` or beyond.
+    A sector's strength is the mean change of its stocks today (``sector_ranks``), its flow the
+    mean day flow of its stocks.
+    """
+    agg = {s: (n, avg, bull, bear, pk) for s, n, avg, bull, bear, pk in db.execute(
+        "SELECT symbol, COUNT(*), AVG(score), SUM(score>=?), SUM(score<=?), MAX(pick) FROM scores "
+        "WHERE trading_date=? AND ts<? AND score IS NOT NULL GROUP BY symbol",
+        (CANDIDATE_SCORE, -CANDIDATE_SCORE, day, bound))}
+    flow = []
+    for r in rows:
+        a = agg.get(r.get("symbol"))
+        if r.get("error") or not a:
+            continue
+        n, avg, bull, bear, pk = a
+        notes = r.get("notes") or {}
+        flow.append({"symbol": r["symbol"], "sector": r.get("sector") or "Other", "avg": round(avg or 0.0, 1), "scans": n,
+                     "bull": bull or 0, "bear": bear or 0, "now": r.get("score"), "chg": r.get("change_pct"),
+                     "oi_label": notes.get("oi_label"), "oi_chg": notes.get("oi_chg_pct"), "rvol": notes.get("rvol"),
+                     "pick": bool(pk), "ban": bool(r.get("ban"))})
+    flow.sort(key=lambda f: (-abs(f["avg"]), f["symbol"]))
+    ranks = sector_ranks((r["symbol"], r.get("change_pct"), r.get("sector")) for r in rows if not r.get("error"))
+    by_sector: dict[str, list[dict]] = {}
+    for f in flow:
+        by_sector.setdefault(f["sector"], []).append(f)
+    sectors = []
+    for name, g in ranks.items():
+        members = by_sector.get(name, [])
+        sectors.append(dict(g, name=name, flow=round(sum(f["avg"] for f in members) / len(members), 1) if members else None,
+                            leaders=[f["symbol"] for f in members[:3]]))
+    sectors.sort(key=lambda x: (-(x["chg"] if x["chg"] is not None else -99), x["name"]))
+    return sectors, flow
+
+
+CHART_SYMBOL_CHARS = set("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789&-_.")
+
+
+def read_chart(path: Path, symbol: str, day: str | None = None, at: str | None = None) -> dict[str, Any]:
+    """Dashboard side (read-only): one picked stock's day for the pick card's chart.
+
+    The stock's 1-minute bars (the session only), its 3m / 5m / 15m Supertrend from the same
+    engine code and saved bars the strategy used (warm-up included), the bars of each option it
+    traded, and its trades in both paper books. Bars are saved only for picked stocks. ``at``
+    (HH:MM) cuts everything at that minute, as the replay does.
+    """
+    symbol = (symbol or "").strip().upper()
+    if not symbol or len(symbol) > 30 or not set(symbol) <= CHART_SYMBOL_CHARS:
+        raise ValueError("bad symbol")
+    if day is not None:
+        date.fromisoformat(day)
+    if at is not None and not (len(at) == 5 and at[2] == ":" and at.replace(":", "").isdigit()
+                               and int(at[:2]) < 24 and int(at[3:]) < 60):
+        raise ValueError("at must be HH:MM")
+    path = Path(path)
+    none = {"ok": True, "available": False, "symbol": symbol, "day": day}
+    if not path.exists():
+        return dict(none, reason="No screener data yet.")
+    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+    try:
+        tables = {n for (n,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "st_meta" not in tables:
+            return dict(none, reason="No saved bars yet.")
+        day = day or (db.execute("SELECT max(trading_date) FROM st_meta WHERE symbol=?", (symbol,)).fetchone() or [None])[0]
+        if not day:
+            return dict(none, reason=f"No saved bars for {symbol}. Bars are saved only for picked stocks.")
+        row = db.execute("SELECT data FROM st_meta WHERE trading_date=? AND symbol=?", (day, symbol)).fetchone()
+        if not row:
+            return dict(none, day=day, reason=f"No saved bars for {symbol} on {day}. Bars are saved only for picked stocks.")
+        meta = json.loads(row[0])
+        opens = mkey(datetime.combine(date.fromisoformat(day), time(9, 15), IST))
+        bound = mkey(datetime.combine(date.fromisoformat(day), time(int(at[:2]), int(at[3:])), IST)) + 1 if at else None
+        bound_iso = f"{day}T{_next_minute(at)}" if at else f"{day}T99"
+
+        def bars_of(key: str) -> list[tuple]:
+            return [r for r in db.execute("SELECT minute, o, h, l, c FROM st_bars WHERE trading_date=? AND key=? ORDER BY minute",
+                                          (day, key)) if bound is None or r[0] < bound]
+
+        def session(rows: list[tuple]) -> list[list]:
+            return [[m, round(o, 2), round(h, 2), round(l, 2), round(c, 2)] for m, o, h, l, c in rows
+                    if m >= opens and 0 <= session_offset(m) < SESSION_MINUTES]
+
+        rows = bars_of(meta["eq_key"])
+        held = Bars()
+        held.merge(rows)
+        trend: dict[str, list[list]] = {}
+        for tf in ALIGN_TFS:
+            starts, highs, lows, closes = aggregate(held, tf)
+            values, trends = st_series(highs, lows, closes)
+            trend[str(tf)] = [[starts[i], round(values[i], 2), trends[i]] for i in range(len(starts))
+                              if starts[i] >= opens and values[i] is not None]
+        stock_bars = session(rows)
+        trades: dict[str, list[dict]] = {"option": [], "stock": []}
+        for book, table in (("option", "st_trades"), ("stock", "st_stock_trades")):
+            if table not in tables:
+                continue
+            for source, d in db.execute(f"SELECT source, data FROM {table} WHERE trading_date=? AND symbol=? AND entry_at<? "
+                                        "ORDER BY entry_at", (day, symbol, bound_iso)):
+                trade = json.loads(d)
+                if trade.get("exit_at") and trade["exit_at"] >= bound_iso:        # still open at this minute
+                    trade = {k: v for k, v in trade.items()
+                             if k not in ("exit_at", "exit", "reason", "pts", "charges", "pnl", "r_multiple", "exit_info")}
+                trade["source"] = source
+                trades[book].append(trade)
+        options: dict[str, dict] = {}
+        for trade in trades["option"]:
+            sid = str(trade.get("security_id") or "")
+            if sid and sid not in options:
+                options[sid] = {"display": trade.get("display"), "side": trade.get("side"), "strike": trade.get("strike"),
+                                "bars": session(bars_of(f"FNO:{sid}"))}
+        last = stock_bars[-1][4] if stock_bars else None
+        for trade in trades["stock"]:
+            if not trade.get("exit_at"):
+                trade["mark"] = last
+        for trade in trades["option"]:
+            ob = options.get(str(trade.get("security_id") or ""), {}).get("bars")
+            if not trade.get("exit_at"):
+                trade["mark"] = ob[-1][4] if ob else None
+        picks = [{"direction": dr, "first_at": f, "score": sc} for dr, f, sc in db.execute(
+            "SELECT direction, first_at, score FROM picks WHERE trading_date=? AND symbol=? AND first_at<? ORDER BY first_at",
+            (day, symbol, bound_iso))] if "picks" in tables else []
+        return {"ok": True, "available": bool(stock_bars), "symbol": symbol, "day": day, "at": at,
+                "reason": None if stock_bars else f"No bars saved yet for {symbol} on {day}.",
+                "bars": stock_bars, "st": trend, "options": options, "trades": trades, "picks": picks,
+                "rules": {"period": PERIOD, "multiplier": MULTIPLIER, "align": list(ALIGN_TFS)}}
+    finally:
+        db.close()
+
+
+def stock_books_summary(path: Path, day: date | None = None) -> dict[str, Any]:
+    """Dashboard monitoring (read-only, light): today's two paper books, options and equity.
+
+    For each: closed trades, wins, booked net, open trades and their marked P&L. Options are
+    marked at the option's last price, equity trades at the stock's.
+    """
+    day = day or datetime.now(IST).date()
+    empty = {"trades": 0, "wins": 0, "net": 0.0, "open": 0, "open_pnl": 0.0, "charges": 0.0, "source": None}
+    out: dict[str, Any] = {"day": day.isoformat(), "option": dict(empty), "stock": dict(empty), "picks": 0}
+    path = Path(path)
+    if not path.exists():
+        return out
+    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+    try:
+        names = {n for (n,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "picks" in names:
+            out["picks"] = db.execute("SELECT COUNT(*) FROM picks WHERE trading_date=?", (day.isoformat(),)).fetchone()[0]
+        marks: dict[str, Any] = {}
+        prices: dict[str, Any] = {}
+        if "st_states" in names:
+            ts = db.execute("SELECT max(ts) FROM st_states WHERE trading_date=?", (day.isoformat(),)).fetchone()[0]
+            for sym, d in (db.execute("SELECT symbol, data FROM st_states WHERE trading_date=? AND ts=?",
+                                      (day.isoformat(), ts)) if ts else []):
+                row = json.loads(d)
+                marks[sym], prices[sym] = (row.get("pos") or {}).get("mark"), row.get("price")
+        for book, table, mark in (("option", "st_trades", marks), ("stock", "st_stock_trades", prices)):
+            if table not in names:
+                continue
+            b = out[book]
+            for source, d in db.execute(f"SELECT source, data FROM {table} WHERE trading_date=?", (day.isoformat(),)):
+                t = json.loads(d)
+                b["source"] = source
+                if t.get("exit_at"):
+                    b["trades"] += 1
+                    b["wins"] += 1 if (t.get("pnl") or 0) > 0 else 0
+                    b["net"] = round(b["net"] + (t.get("pnl") or 0), 2)
+                    b["charges"] = round(b["charges"] + (t.get("charges") or 0), 2)
+                else:
+                    b["open"] += 1
+                    m = mark.get(t["symbol"])
+                    if m is not None:
+                        units = (t.get("lot") or 1) * (t.get("open_lots") or t.get("lots") or 1)
+                        b["open_pnl"] = round(b["open_pnl"] + (m - t["entry"]) * (t.get("sign") or 1) * units, 2)
+        return out
     finally:
         db.close()
 
@@ -928,8 +1350,15 @@ class Screener:
         # Supertrend strategy (paper): 1m bars from the screener's own feed plus warm-up history
         self.book = TrendBook()
         self.trackers: dict[str, StockSt] = {}
+        self.stock_trackers: dict[str, StockSt] = {}     # the stock book: the same signals, traded in the stock
         self.picked: dict[str, dict[str, int]] = {}
         self.pick_now: dict[str, set[str]] = {}       # directions each stock passes the pick gates in, latest scan
+        self.fut_now: dict[str, dict] = {}             # each stock future's OI reading, latest scan
+        self.sectors: dict[str, str] = {}              # {symbol: sector}, from NSE's lists at prepare
+        self.sector_now: dict[str, dict] = {}          # each stock's sector rank, latest scan
+        self.banned: set[str] = set()                  # stocks in the F&O ban period today
+        self.rank_scans: list[tuple[int, dict]] = []    # today's scans ranked by |score| (universe top / all)
+        self._ranked: dict[tuple, tuple] = {}           # rank_timeline cache by (scans seen, n)
         self.sim_stocks: set[str] = set()              # candidates (near-picks) whose bars are saved
         self.sim_keys: dict[str, int] = {}             # picked stocks' bars saved for the simulator: key -> last minute
         self.skipped_today = 0
@@ -1000,8 +1429,8 @@ class Screener:
         data = body.get("data", {}) if isinstance(body, dict) else {}
         return {seg: {str(k): v for k, v in (rows or {}).items()} for seg, rows in data.items()}
 
-    def _config_path(self) -> Path:
-        return Path(self.settings.state_database).parent / ST_CONFIG_FILE
+    def _config_path(self, book: str = "option") -> Path:
+        return Path(self.settings.state_database).parent / ST_CONFIG_FILES[book]
 
     def _feed_url(self) -> str:
         from urllib.parse import quote as q
@@ -1050,6 +1479,50 @@ class Screener:
             pass
         return events, source
 
+    def fetch_ban(self, today: date) -> tuple[set[str], str]:
+        """Today's F&O ban list from NSE, plus any manual additions (``screener_ban.txt``). When NSE
+        cannot be reached, or its file is for another day, only the manual list applies and the
+        source says so (the prepare status shows it on the page)."""
+        manual = Path(self.settings.state_database).parent / BAN_FILE
+        banned: set[str] = set()
+        source = "NSE F&O ban list"
+        try:
+            resp = self.http.get(NSE_BAN_URL, headers={"User-Agent": BROWSER_HEADERS["User-Agent"]}, timeout=15)
+            if resp.status_code != 200:
+                raise RuntimeError(f"HTTP {resp.status_code}")
+            banned = parse_ban(resp.text, today)
+        except Exception as exc:
+            source = f"NSE F&O ban list unavailable ({exc}); manual list only"
+        try:
+            for line in manual.read_text(encoding="utf-8").splitlines():
+                word = line.strip().split("#", 1)[0].strip().upper()
+                if word:
+                    banned.add(word)
+        except OSError:
+            pass
+        return banned, source
+
+    def fetch_sectors(self) -> tuple[dict[str, str], str]:
+        """{symbol: sector} from NSE's Nifty 500, Nifty Bank and PSU Bank lists; the cached map when
+        they cannot be fetched."""
+        runtime = Path(self.settings.state_database).parent
+        try:
+            texts = {}
+            for name, url in SECTOR_URLS.items():
+                resp = self.http.get(url, headers={"User-Agent": BROWSER_HEADERS["User-Agent"]}, timeout=20)
+                if resp.status_code != 200:
+                    raise RuntimeError(f"{name}: HTTP {resp.status_code}")
+                texts[name] = resp.text
+            sectors = parse_sectors(texts["n500"], (texts["bank"], texts["psubank"]))
+            if len(sectors) < 300:
+                raise RuntimeError(f"only {len(sectors)} stocks in the lists")
+            (runtime / SECTORS_FILE).write_text(json.dumps({"updated": datetime.now(IST).isoformat(), "sectors": sectors}),
+                                                encoding="utf-8")
+            return sectors, "NSE index lists"
+        except Exception as exc:
+            cached = load_sectors(runtime)
+            return cached, f"NSE index lists unavailable ({exc}); {'cached map' if cached else 'no sectors'}"
+
     def prepare(self, now: datetime) -> None:
         today = now.date()
         text = self._dhan("GET", "/instrument/NSE_FNO", timeout=60)
@@ -1086,6 +1559,9 @@ class Screener:
                 st.curve = self._volume_curve(st.eq_id, now)
                 self.sleep(1.5)
         self.events, source = self.fetch_events(today)
+        self.sectors, self.sector_source = self.fetch_sectors()
+        self.banned, ban_source = self.fetch_ban(today)
+        self.store.save_ban(today, self.banned)
         self.stocks, self.prepared_for = stocks, today
         self.store.save_universe(today, rows_out)
         self.store.prune()
@@ -1093,8 +1569,10 @@ class Screener:
         self.store.set_status("prepare", {"ok": True, "at": now.isoformat(), "universe": len(stocks),
                                           "with_volume_baseline": sum(1 for s in stocks.values() if s.curve),
                                           "events": self.events, "events_source": source,
+                                          "ban": sorted(self.banned), "ban_source": ban_source,
                                           "fno_stocks": len(futures)})
-        LOG.info("screener prepared: %d stocks, %d events", len(stocks), len(self.events))
+        LOG.info("screener prepared: %d stocks, %d events, F&O ban %s (%s)", len(stocks), len(self.events),
+                 ",".join(sorted(self.banned)) or "none", ban_source)
 
     def _volume_curve(self, eq_id: str, now: datetime) -> list[float]:
         start = (now - timedelta(days=35)).strftime("%Y-%m-%d 09:00:00")
@@ -1118,9 +1596,13 @@ class Screener:
         self.warmed, self._warm_failures, self.last_st_minute = set(), {}, None
         self.trackers = {sym: StockSt(sym, f"EQ:{st.eq_id}", st.ladder, st.fut["lot"]) for sym, st in self.stocks.items()}
         self.picked = self.store.pick_minutes(today)            # the smart-money pick gates the Supertrend entries
-        for trade in self.store.open_st_trades(today):
-            if trade.get("symbol") in self.trackers:
-                self.trackers[trade["symbol"]].restore(trade)
+        self.rank_scans, self._ranked = self.store.rank_scans(today), {}
+        self.banned = self.banned or self.store.ban_list(today)
+        self.stock_trackers = {sym: StockSt(sym, f"EQ:{st.eq_id}", st.ladder, st.fut["lot"]) for sym, st in self.stocks.items()}
+        for book, trackers in (("option", self.trackers), ("stock", self.stock_trackers)):
+            for trade in self.store.open_st_trades(today, book):
+                if trade.get("symbol") in trackers:
+                    trackers[trade["symbol"]].restore(trade)
         self.sim_keys = {}
         self.sim_stocks = set()
         for sym in self.store.candidates(today, CANDIDATE_SCORE) | set(self.picked):   # after a restart
@@ -1133,6 +1615,9 @@ class Screener:
         for tracker in self.trackers.values():   # restored positions first
             if tracker.position:
                 queue.insert(0, ("FNO", tracker.position.security_id))
+        for tracker in self.stock_trackers.values():
+            if tracker.position:
+                queue.insert(0, ("EQ", tracker.eq_key.split(":", 1)[-1]))
         self.warm_queue = queue
         instruments = []
         for st in self.stocks.values():
@@ -1142,6 +1627,15 @@ class Screener:
             self.feed = self.feed_factory(self.ticks.append)
         self.feed.replace(instruments)
         self.feed.start()
+
+    def _universe(self, cfg: ExitConfig):
+        """(picks, picked_now) for a book's live entries, from its universe setting."""
+        if cfg.universe == "picks":
+            return self.picked, lambda s, a: self.pick_now.get(s, set())
+        key = (len(self.rank_scans), cfg.top_n if cfg.universe == "top" else None)
+        if key not in self._ranked:
+            self._ranked = {key: rank_timeline(self.rank_scans, key[1])}
+        return self._ranked[key]
 
     def _track_for_sim(self, day: date, symbol: str) -> None:
         """From now on, save a candidate stock's ladder and bars for the simulator (its earlier bars
@@ -1243,12 +1737,15 @@ class Screener:
         for sym, tracker in self.trackers.items():
             tracker.cfg = cfg                          # new entries use the latest saved settings
         booked = sum(t.get("pnl") or 0 for t in self.store.st_trades(now.date()) if t.get("exit_at"))
-        for tracker in step_order(list(self.trackers.values()), self.picked):
+        picks, now_in = self._universe(cfg)
+        for tracker in step_order(list(self.trackers.values()), picks):
             sym = tracker.symbol
             open_elsewhere = sum(1 for t in self.trackers.values() if t is not tracker and t.position is not None)
             free = capital_free(cfg.capital, booked, list(self.trackers.values()))
-            state, evs = tracker.step(at, self.book, self.ltp.get, self.events.get(sym), self.picked.get(sym, {}),
-                                      self.pick_now.get(sym, set()), open_elsewhere, free)
+            state, evs = tracker.step(at, self.book, self.ltp.get, self.events.get(sym), picks.get(sym, {}),
+                                      now_in(sym, at), open_elsewhere, free,
+                                      cfg.capital + booked if cfg.capital else None, self.fut_now.get(sym),
+                                      self.sector_now.get(sym), sym in self.banned)
             booked += sum(ev.get("pnl") or 0 for ev in evs if ev["type"] == "exit")
             states.append(state)
             events += evs
@@ -1258,18 +1755,43 @@ class Screener:
             for leg in (state.get("ce"), state.get("pe")):   # warm a newly chosen ATM pair first
                 if leg and f"FNO:{leg['security_id']}" not in self.warmed and ("FNO", leg["security_id"]) not in self.warm_queue:
                     self.warm_queue.insert(0, ("FNO", leg["security_id"]))
-        self.store.save_st(now.date(), now.isoformat(), states, events)
+        # the stock book: the same signals, its own settings, capital and trades (no states of its own)
+        stock_cfg = load_st_config(self._config_path("stock"), "stock")
+        for tracker in self.stock_trackers.values():
+            tracker.cfg = stock_cfg
+        stock_events: list[dict] = []
+        stock_booked = sum(t.get("pnl") or 0 for t in self.store.st_trades(now.date(), "stock") if t.get("exit_at"))
+        stock_list = list(self.stock_trackers.values())
+        stock_picks, stock_in = self._universe(stock_cfg)
+        for tracker in step_order(stock_list, stock_picks):
+            sym = tracker.symbol
+            open_elsewhere = sum(1 for t in stock_list if t is not tracker and t.position is not None)
+            free = capital_free(stock_cfg.capital, stock_booked, stock_list)
+            _, evs = tracker.step(at, self.book, self.ltp.get, self.events.get(sym), stock_picks.get(sym, {}),
+                                  stock_in(sym, at), open_elsewhere, free,
+                                  stock_cfg.capital + stock_booked if stock_cfg.capital else None, self.fut_now.get(sym),
+                                  self.sector_now.get(sym), sym in self.banned)
+            stock_booked += sum(ev.get("pnl") or 0 for ev in evs if ev["type"] == "exit")
+            stock_events += evs
+        self.store.save_st(now.date(), now.isoformat(), states, events, stock_events=stock_events)
         self._save_sim_bars(now.date(), at)
-        for ev in events:
-            LOG.info("screener ST %s %s %s %s at %.2f%s", ev["type"], ev["symbol"], ev["side"], ev["strike"],
-                     ev["exit"] if ev["type"] == "exit" else ev["entry"],
-                     f" ({ev['reason']})" if ev["type"] == "exit" else "")
+        for book, evs in (("option", events), ("stock", stock_events)):
+            for ev in evs:
+                if ev["type"] == "skipped":
+                    continue
+                LOG.info("screener ST %s %s %s %s %s at %.2f%s", book, ev["type"], ev["symbol"], ev["side"], ev["strike"],
+                         ev["exit"] if ev["type"] == "exit" else ev["entry"],
+                         f" ({ev['reason']})" if ev["type"] == "exit" else "")
         self.skipped_today += sum(1 for ev in events if ev["type"] == "skipped")
+        self.stock_skipped_today = getattr(self, "stock_skipped_today", 0) + sum(
+            1 for ev in stock_events if ev["type"] == "skipped")
         self.store.set_status("st", {"ok": True, "at": now.isoformat(), "market": "open", "feed": feed,
                                      "stocks_live": live, "warm_left": len(self.warm_queue),
                                      "open": sum(1 for t in self.trackers.values() if t.position),
                                      "max_open": cfg.max_open, "skipped": self.skipped_today, "config": cfg.to_dict(),
-                                     "signals": sum(1 for s in states if s["signal"])})
+                                     "signals": sum(1 for s in states if s["signal"]),
+                                     "stock": {"open": sum(1 for t in stock_list if t.position),
+                                               "skipped": self.stock_skipped_today, "config": stock_cfg.to_dict()}})
         return states
 
     def rebuild(self, day: date) -> dict:
@@ -1291,7 +1813,9 @@ class Screener:
         book, trackers, skipped_stocks = TrendBook(), [], []
         picks = self.store.pick_minutes(day)
         # near-picks (|score| >= CANDIDATE_SCORE at a scan) and picks get option history and simulator data
-        candidates = self.store.candidates(day, CANDIDATE_SCORE) | set(picks)
+        scans = self.store.rank_scans(day)
+        top = {sym for _, ranks in scans for sym, (rank, _) in ranks.items() if rank <= TOP_TRACKED}
+        candidates = self.store.candidates(day, CANDIDATE_SCORE) | set(picks) | top
 
         def fetch(segment: str, sid: str, start: datetime) -> list[tuple]:
             while not self.history_slot(self.clock()):
@@ -1328,12 +1852,22 @@ class Screener:
         cfg = load_st_config(self._config_path())
         for tracker in trackers:
             tracker.cfg = cfg
-        frames, trades, skipped = replay_day(day, trackers, book, picks=picks,
-                                             picked_now=self.store.picked_now_lookup(day))
+        opt_picks, opt_now = universe_for(cfg, picks, self.store.picked_now_lookup(day), scans)
+        sector_at = self.store.sector_lookup(day, load_sectors(Path(self.settings.state_database).parent))
+        frames, trades, skipped = replay_day(day, trackers, book, picks=opt_picks, picked_now=opt_now,
+                                             futures=self.store.futures_lookup(day), sector=sector_at,
+                                             banned=self.store.ban_list(day))
+        stock_cfg = load_st_config(self._config_path("stock"), "stock")
+        stock_trackers = [StockSt(t.symbol, t.eq_key, t.ladder, t.lot, stock_cfg) for t in trackers]
+        st_picks, st_now = universe_for(stock_cfg, picks, self.store.picked_now_lookup(day), scans)
+        _, stock_trades, stock_skipped = replay_day(day, stock_trackers, book, picks=st_picks, picked_now=st_now,
+                                                    keep_frames=False, futures=self.store.futures_lookup(day),
+                                                    sector=sector_at, banned=self.store.ban_list(day))
 
         def stamp(at: int) -> str:
             return (datetime.fromtimestamp(at * 60, IST) + timedelta(seconds=ST_SECOND)).isoformat()
-        self.store.replace_st_day(day, [(stamp(at), states) for at, states in frames], trades, source="history")
+        self.store.replace_st_day(day, [(stamp(at), states) for at, states in frames], trades, source="history",
+                                  stock_trades=stock_trades)
         close = mkey(end)
         for tracker in trackers:                  # the simulator's inputs, for the candidates
             if tracker.symbol not in candidates:
@@ -1344,7 +1878,7 @@ class Screener:
             self.store.save_st_bars_many(day, [(key, *row) for key in keys
                                                for row in bar_rows(book.bars.get(key), -1, close + 1)])
         result = dict(st_summary(trades, skipped, cfg.capital), day=day.isoformat(), universe_from=which, stocks=len(trackers),
-                      not_rebuilt=skipped_stocks)
+                      not_rebuilt=skipped_stocks, stock=st_summary(stock_trades, stock_skipped, stock_cfg.capital))
         LOG.info("screener rebuilt %s: %s", day, result)
         return result
 
@@ -1365,9 +1899,23 @@ class Screener:
                                            "detail": "Nifty is not trading (holiday or outside the session)"})
             return []
         results = [evaluate(st, quotes, nifty, now, self.events.get(st.symbol)) for st in self.stocks.values()]
+        if not self.sectors:                  # a restart after prepare: the cached map
+            self.sectors = load_sectors(Path(self.settings.state_database).parent)
+        for r in results:
+            r["sector"] = self.sectors.get(r.get("symbol"), "Other")
         new = self.store.save_scan(now.date(), now, results)
+        ranks = sector_ranks((r["symbol"], r.get("change_pct"), r["sector"]) for r in results if "symbol" in r and not r.get("error"))
+        self.sector_now = {r["symbol"]: sector_info(r["sector"], ranks) for r in results if "symbol" in r}
         self.pick_now = {r["symbol"]: ({r["direction"]} if r.get("pick") and r.get("direction") else set())
                          for r in results if "symbol" in r}
+        self.fut_now = {r["symbol"]: {"oi": (r.get("components") or {}).get("oi"), "label": (r.get("notes") or {}).get("oi_label")}
+                        for r in results if "symbol" in r and not r.get("error")}
+        ranks = rank_scan([(r["symbol"], r.get("score")) for r in results if "symbol" in r and not r.get("error")])
+        if ranks:
+            self.rank_scans.append((mkey(now), ranks))
+            tops = {sym for sym, (rank, _) in ranks.items() if rank <= TOP_TRACKED}
+            for sym in tops:                 # the best-ranked keep their bars for the simulator and the chart
+                self._track_for_sim(now.date(), sym)
         for pick in new:                     # the Supertrend strategy may trade it from the next minute
             self.picked.setdefault(pick["symbol"], {}).setdefault(pick["direction"], mkey(now))
         for r in results:                    # near-picks keep their bars, so the simulator can re-pick them
@@ -1432,16 +1980,61 @@ def main(config: str) -> None:
 def sim_meta(symbol: str, eq_key: str, lot: int, ladder: list[dict]) -> dict:
     """What the simulator needs to rebuild a stock's tracker: its keys, lot and strike ladder."""
     return {"symbol": symbol, "eq_key": eq_key, "lot": lot,
-            "ladder": [{"strike": r["strike"], **{s: {k: r[s].get(k) for k in ("security_id", "lot", "display")}
+            "ladder": [{"strike": r["strike"], **{s: {**{k: r[s].get(k) for k in ("security_id", "lot", "display")},
+                                                      "expiry": _iso(r[s].get("expiry"))}
                                                   for s in ("CE", "PE") if r.get(s)}} for r in ladder]}
 
 
-def load_st_config(path: Path) -> ExitConfig:
-    """The paper strategy's exit settings saved from the simulator (defaults when none or invalid)."""
+def _iso(value: Any) -> str | None:
+    return value.isoformat() if hasattr(value, "isoformat") else (str(value)[:10] if value else None)
+
+
+def load_st_config(path: Path, book: str = "option") -> ExitConfig:
+    """A paper book's settings saved from the simulator (defaults when none or invalid). The book
+    decides the instrument: the options book always buys options, the stock book trades the stock."""
+    base = dict(STOCK_DEFAULTS) if book == "stock" else {}
     try:
-        return ExitConfig.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+        saved = json.loads(Path(path).read_text(encoding="utf-8"))
+        return ExitConfig.from_dict({**base, **saved, "instrument": book})
     except (OSError, ValueError, TypeError):
-        return ExitConfig()
+        return ExitConfig.from_dict(base) if base else ExitConfig()
+
+
+def backfill_stock_book(store: ScreenerStore, day: date, cfg: ExitConfig) -> dict:
+    """Replay a day's stocks paper book from the simulator's saved bars (``st_meta`` / ``st_bars``).
+
+    For days before the stocks book existed, or to redo one with new settings. It replaces that
+    day's stock paper trades, marked ``source="simulated"``; the options book is untouched. Only
+    the day's picks trade, and every pick has saved bars, so this is what the simulator shows.
+    """
+    from .screener_sim import _replay, load
+    scans = store.rank_scans(day) if cfg.universe != "picks" else []
+    ranked = universe_for(cfg, {}, None, scans)[0] if scans else {}
+    book, metas, picks, picked_now = load(store, day, extra=set(ranked))
+    picks, picked_now = universe_for(cfg, picks, picked_now, scans)
+    trades, skipped = _replay(day, cfg, metas, book, picks, picked_now, futures=store.futures_lookup(day, set(picks)),
+                              sector=store.sector_lookup(day, load_sectors(Path(store.path).parent)),
+                              banned=store.ban_list(day))
+    with store._db() as db:
+        db.execute("DELETE FROM st_stock_trades WHERE trading_date=?", (day.isoformat(),))
+        for trade in trades:
+            store._put_trade(db, day, trade, "simulated", "stock")
+    missing = sorted(sym for sym in picks if sym not in metas)
+    return dict(st_summary(trades, skipped, cfg.capital), day=day.isoformat(), picks=len(picks), missing=missing)
+
+
+def stock_backfill_main(config: str, day_text: str) -> dict:
+    """``python -m quick_scalp_live screener-stock-backfill --day YYYY-MM-DD``: a past day's stocks
+    book from saved bars, with the stocks book's current settings (paper only, no API calls)."""
+    from .config import load_settings
+    now = datetime.now(IST)
+    day = now.date() if day_text in ("", "today") else date.fromisoformat(day_text)
+    if day > now.date() or (day == now.date() and now.time() < ST_UNTIL):
+        raise SystemExit("backfill a past day, or today only after 15:31 (the live run is still writing it)")
+    settings = load_settings(config, mode="paper")
+    runtime = Path(settings.state_database).parent
+    store = ScreenerStore(runtime / "screener.sqlite3")
+    return backfill_stock_book(store, day, load_st_config(runtime / ST_STOCK_CONFIG_FILE, "stock"))
 
 
 def rebuild_main(config: str, day_text: str) -> dict:

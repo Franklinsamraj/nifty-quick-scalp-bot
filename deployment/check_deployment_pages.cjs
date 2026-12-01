@@ -54,7 +54,7 @@ const until = async (page, fn, arg, timeout = 10000) => {
       await page.goto(`${BASE}/updated`);
       await page.evaluate(() => localStorage.removeItem("dash-view"));
       await page.reload();
-      await page.waitForSelector(".card .pnl .main");
+      await page.waitForSelector("#stRows tr.srow");
       assert(
         await page.evaluate(() => !!document.getElementById("app-nav")),
         "left navigation is mounted",
@@ -95,54 +95,31 @@ const until = async (page, fn, arg, timeout = 10000) => {
       await until(
         page,
         () =>
-          document.querySelectorAll("#positions .card, #waiting .card")
+          document.querySelectorAll("#stRows tr.srow.pos, #stRows tr.srow.wait")
             .length === 3,
       );
-      // three card-sized charts: index, CE and PE of the selected strategy
-      await until(
-        page,
-        () =>
-          ["INDEX", "CALL", "PUT"].every((side) =>
-            document.querySelector(`.chartcard[data-pane="${side}"] canvas`),
-          ),
-        null,
-        15000,
-      );
-      // desk layout: every open position on one row; awaiting / paused sit to the right
-      // when there is room and wrap under the positions when there is not; charts below
+      // one row per strategy (open positions first); on a desktop screen the table fits
+      // without scrolling. Rows start closed.
       const box = (id) =>
         page.evaluate((i) => {
           const r = document.getElementById(i).getBoundingClientRect();
-          return {
-            x: Math.round(r.left),
-            y: Math.round(r.top),
-            b: Math.round(r.bottom),
-          };
+          return { y: Math.round(r.top), b: Math.round(r.bottom) };
         }, id);
-      const [posB, waitB, chartB] = [
-        await box("posSec"),
-        await box("waitSec"),
-        await box("chartPane"),
-      ];
-      const tops = await page.$$eval("#positions .card", (els) =>
-        els.map((e) => Math.round(e.getBoundingClientRect().top)),
-      );
+      const stratB = await box("stratSec");
+      assert.equal(await page.locator("#chartPane, .chartcard").count(), 0, `${label}: no charts section`);
       if (viewport.width >= 1200)
-        assert(
-          new Set(tops).size === 1,
-          `${label}: open positions share one row ${tops}`,
-        );
-      assert(
-        (waitB.x > posB.x && Math.abs(waitB.y - posB.y) <= 2) ||
-          waitB.y >= posB.b,
-        `${label}: awaiting right of or under positions ${JSON.stringify([posB, waitB])}`,
-      );
-      assert(
-        (chartB.y >= posB.b && chartB.y >= waitB.b - 1) || chartB.y >= posB.b,
-        `${label}: charts below the positions`,
+        assert(stratB.b <= viewport.height, `${label}: strategy table fits the first screen ${stratB.b}`);
+      assert.equal(await page.locator("#stRows .card").count(), 0, `${label}: rows start closed`);
+      // open the in-trade and waiting rows: their full cards carry the controls checked below
+      await page.evaluate(() =>
+        document
+          .querySelectorAll(
+            "#stRows tr.srow.pos [data-a=toggle][aria-expanded=false], #stRows tr.srow.wait [data-a=toggle][aria-expanded=false]",
+          )
+          .forEach((b) => b.click()),
       );
       // clicking the held contract opens its own chart with entry / SL / target lines
-      await page.click("#positions .card .symbtn");
+      await page.click("#stRows tr.srow.pos .symbtn");
       await page.waitForSelector("#sm:not([hidden])");
       await until(
         page,
@@ -165,67 +142,58 @@ const until = async (page, fn, arg, timeout = 10000) => {
         /Open position/.test(await page.textContent("#smTitle")),
         "popup marks the held contract",
       );
+      // Supertrend on 1/3/5/15m for both charts; a chip draws its timeframe as a line
       await until(
         page,
-        () => /3m[\s\S]*5m/.test(document.getElementById("smSt").textContent),
+        () =>
+          document.querySelectorAll('#sm [data-sm="OPT"] [data-stl], #sm [data-sm="IDX"] [data-stl]').length === 8 &&
+          !/…/.test(document.querySelector('#sm [data-sm="IDX"] [data-stl="15"]').textContent),
         null,
         10000,
       );
+      await page.click('#sm [data-sm="OPT"] [data-stl="15"]');
+      await until(
+        page,
+        () => {
+          const s = window.__updated.strike.panes;
+          return s.OPT.stLines[15] && s.IDX.stLines[15];
+        },
+        null,
+        10000,
+      );
+      assert.equal(
+        await page.locator('#smManage form[data-form="tgt"]').count(),
+        1,
+        "the open trade's target and stop can be changed in the popup",
+      );
+      assert.equal(await page.locator('#smManage [data-smact="exit"]').count(), 1, "exit from the popup");
       await page.keyboard.press("Escape");
       assert(
         await page.evaluate(() => document.getElementById("sm").hidden),
         "Escape closes the strike popup",
       );
-      // N2 is charted with its own Supertrend (21,1), shown as a line plus a value badge
-      await until(
-        page,
-        () =>
-          /ST\(21,1\) [\d.]+ [▲▼]/.test(
-            document.querySelector('.chartcard[data-pane="INDEX"] [data-f=st]')
-              ?.textContent || "",
-          ),
-        null,
-        10000,
-      );
+      // an index tick in the top bar opens the index chart with a strike
+      await page.click("#idxTicks .itick");
+      await page.waitForSelector("#sm:not([hidden])");
       assert(
-        requests.some(
-          (u) => u.includes("st_period=21") && u.includes("st_mult=1"),
-        ),
-        "Supertrend requested with the candles",
+        await page.evaluate(() => document.getElementById("smGrid").classList.contains("idxfirst")),
+        "index first",
       );
-      assert(
-        /PE · 22500 PE · held/.test(
-          await page.textContent('.chartcard[data-pane="PUT"] h3'),
-        ),
-        "PE chart shows the held strike",
-      );
+      await page.keyboard.press("Escape");
       // no flicker: the open-position box is built once and updated in place across refreshes
       await page.evaluate(() => {
         document.querySelector(
-          "#positions .card .posbox [data-x=float]",
+          "#stRows .card.inpos .posbox [data-x=float]",
         ).__probe = 1;
       });
-      // the chart keeps the user's zoom through its own 5 s refresh
-      await page.evaluate(() =>
-        window.__updated.panes.INDEX.chart
-          .timeScale()
-          .setVisibleLogicalRange({ from: 10, to: 30 }),
-      );
       await page.waitForTimeout(6000);
       assert(
         await page.evaluate(
           () =>
-            document.querySelector("#positions .card .posbox [data-x=float]")
+            document.querySelector("#stRows .card.inpos .posbox [data-x=float]")
               .__probe === 1,
         ),
         "position box is not rebuilt",
-      );
-      const range = await page.evaluate(() =>
-        window.__updated.panes.INDEX.chart.timeScale().getVisibleLogicalRange(),
-      );
-      assert(
-        range && Math.round(range.from) === 10 && Math.round(range.to) === 30,
-        `chart zoom kept: ${JSON.stringify(range)}`,
       );
       assert.equal(
         await page.evaluate(() => typeof window.LightweightCharts),
@@ -233,13 +201,13 @@ const until = async (page, fn, arg, timeout = 10000) => {
         "vendored chart library loaded",
       );
       assert.deepEqual(
-        await page.$$eval("#positions .card h3", (els) =>
+        await page.$$eval("#stRows tr.srow.pos .sn b", (els) =>
           els.map((e) => e.textContent),
         ),
         ["N2 live · ladder T1/T2", "N2 live · fixed 10 pts"],
       );
       assert.deepEqual(
-        await page.$$eval("#waiting .card h3", (els) =>
+        await page.$$eval("#stRows tr.srow.wait .sn b", (els) =>
           els.map((e) => e.textContent),
         ),
         ["Nifty Quick Scalp"],
@@ -321,7 +289,7 @@ const until = async (page, fn, arg, timeout = 10000) => {
           /Next entry marginCE/.test(funds),
         funds,
       );
-      const live1 = page.locator("#positions .card").first();
+      const live1 = page.locator("#stRows .card.inpos").first();
       assert.equal(
         await page.locator(".lvl").count(),
         0,
@@ -433,7 +401,7 @@ const until = async (page, fn, arg, timeout = 10000) => {
       await until(page, () =>
         /saved|updated/i.test(
           document.querySelector(
-            "#positions .card form[data-form=tgt] [data-msg]",
+            "#stRows .card.inpos form[data-form=tgt] [data-msg]",
           )?.textContent || "",
         ),
       );
@@ -486,48 +454,7 @@ const until = async (page, fn, arg, timeout = 10000) => {
         await live1.locator("[data-a=exit]").textContent(),
         "Confirm exit",
       );
-      // the charts follow the first open position by default
-      assert.equal(
-        await page.inputValue("#chartPick"),
-        "NIFTY_N25_INDEX_CONSENSUS",
-      );
-
-      // clicking a card charts it; the timeframe applies to all three charts
-      const waiting = page.locator("#waiting .card").first();
-      await waiting.locator(".pnl").click();
-      assert.equal(await page.inputValue("#chartPick"), "EXISTING");
-      const before = requests.length;
-      await page.click('#chartTf [data-t="3"]');
-      await page.waitForTimeout(800);
-      for (const sid of ["13", "46001", "46002"])
-        assert(
-          requests
-            .slice(before)
-            .some(
-              (u) =>
-                u.includes("security_id=" + sid + "&") && u.includes("tf=3"),
-            ),
-          `3m candles requested for ${sid}`,
-        );
-      assert(
-        requests
-          .slice(before)
-          .some((u) => u.includes("st_period=10") && u.includes("st_mult=1")),
-        "Quick Scalp charts use its ST(10,1)",
-      );
-      await page.selectOption("#chartSt", "off");
-      await until(
-        page,
-        () =>
-          document.querySelector('.chartcard[data-pane="INDEX"] [data-f=st]')
-            .hidden,
-      );
-      await page.selectOption("#chartSt", "auto");
-      assert(
-        (await page.locator('#chartTf [data-t="3"]').getAttribute("class")) ===
-          "on",
-      );
-      await page.click('#chartTf [data-t="1"]');
+      const waiting = page.locator("#stRows .card:not(.inpos)").first();
       await waiting.locator("details.trades summary").click();
       assert(
         (await waiting.locator("tbody tr").count()) >= 2,
@@ -572,25 +499,33 @@ const until = async (page, fn, arg, timeout = 10000) => {
       await until(
         page,
         () =>
-          document.querySelectorAll("#positions .card, #waiting .card")
+          document.querySelectorAll("#stRows tr.srow.pos, #stRows tr.srow.wait")
             .length === 3,
       );
       assert.deepEqual(
-        await page.$$eval("#positions .card h3", (els) =>
+        await page.$$eval("#stRows tr.srow.pos .sn b", (els) =>
           els.map((e) => e.textContent),
         ),
         ["Nifty Supertrend (N2)"],
       );
       assert.deepEqual(
-        await page.$$eval("#waiting .card h3", (els) =>
+        await page.$$eval("#stRows tr.srow.wait .sn b", (els) =>
           els.map((e) => e.textContent),
         ),
         ["Nifty scalp · 2 lots", "Sensex slow chart"],
       );
       assert.deepEqual(
-        await page.$$eval("#idle .t", (els) => els.map((e) => e.textContent)),
+        await page.$$eval("#stRows tr.srow.idle .sn b", (els) => els.map((e) => e.textContent)),
         ["Sensex Quick Scalp", "N2 · 5m exit"],
-        "paused strategies are listed, not carded",
+        "paused strategies are rows after the others",
+      );
+      // open the in-trade and waiting rows: their full cards carry the controls checked below
+      await page.evaluate(() =>
+        document
+          .querySelectorAll(
+            "#stRows tr.srow.pos [data-a=toggle][aria-expanded=false], #stRows tr.srow.wait [data-a=toggle][aria-expanded=false]",
+          )
+          .forEach((b) => b.click()),
       );
       assert(/running · PAPER/.test(await page.textContent("#hero")));
       // no restart-pause banner: the Paused list already has a Start button per strategy
@@ -598,7 +533,7 @@ const until = async (page, fn, arg, timeout = 10000) => {
         !/paused since the last restart/.test(await page.textContent("#alerts")),
         "no restart-pause banner",
       );
-      const paperPos = page.locator("#positions .card").first();
+      const paperPos = page.locator("#stRows .card.inpos").first();
       assert(
         /NIFTY-22500-PE/.test(await paperPos.locator(".posbox").textContent()),
       );
@@ -655,18 +590,6 @@ const until = async (page, fn, arg, timeout = 10000) => {
           await paperPos.locator("details.trades tbody").textContent(),
         ),
         "closed trade shows option points captured",
-      );
-      // the pending (202) chart explains itself instead of looking broken
-      await page.locator("#waiting .card").nth(1).locator(".pnl").click();
-      await until(page, () =>
-        /Loading (candles|chart)/.test(
-          document.querySelector('.chartcard[data-pane="CALL"]').textContent,
-        ),
-      );
-      await until(page, () =>
-        /No PE contract yet/.test(
-          document.querySelector('.chartcard[data-pane="PUT"]').textContent,
-        ),
       );
       assert.equal(
         await page.evaluate(
@@ -736,36 +659,14 @@ const until = async (page, fn, arg, timeout = 10000) => {
         problems.push(`session strip pageerror: ${e.message}`),
       );
       await page.goto(`${BASE}/updated`);
-      await page.waitForSelector("#sessionHead .sbox");
-      assert.equal(
-        await page.locator("#sessionHead .sbox").count(),
-        5,
-        "open now, booked, day high, index, net today",
-      );
-      assert(
-        /Net today/i.test(await page.textContent("#sessionHead")),
-        "net today box",
-      );
+      await page.waitForSelector("#stRows tr.srow");
       await until(page, () =>
         /Market open · closes in 5h 2[78]m/.test(
           document.getElementById("sessClock").textContent,
         ),
       );
-      const cds = await page.$$eval(".chartcard [data-f=cd]", (els) =>
-        els.map((e) => e.textContent),
-      );
-      assert(
-        cds.length === 3 && cds.every((t) => /^1m · 0:[0-3]\d$/.test(t)),
-        "one-minute countdown on each chart: " + cds.join(" | "),
-      );
-      await page.click('#chartTf button[data-t="3"]');
-      await until(page, () =>
-        /^3m · 1:[0-3]\d$/.test(
-          document.querySelector(".chartcard [data-f=cd]").textContent,
-        ),
-      );
       await page.screenshot({
-        path: path.join(OUT, "session-strip.png"),
+        path: path.join(OUT, "market-clock.png"),
         clip: { x: 0, y: 0, width: 1366, height: 900 },
       });
       await ctx.close();
@@ -785,19 +686,11 @@ const until = async (page, fn, arg, timeout = 10000) => {
       });
       const page = await ctx.newPage();
       await page.goto(`${BASE}/updated`);
-      await page.waitForSelector("#sessionHead .sbox");
+      await page.waitForSelector("#stRows tr.srow");
       await until(page, () =>
         /Closed · opens Mon 09:15 \(in 1d 21h\)/.test(
           document.getElementById("sessClock").textContent,
         ),
-      );
-      assert.equal(
-        await page.$$eval(
-          ".chartcard [data-f=cd]",
-          (els) => els.filter((e) => e.textContent).length,
-        ),
-        0,
-        "no countdown when closed",
       );
       assert.equal(
         await page.evaluate(

@@ -104,3 +104,33 @@ def test_compact_instrument_master_normalizes_paise_tick_size():
     text = "SEM_SMST_SECURITY_ID,SEM_CUSTOM_SYMBOL,SEM_LOT_UNITS,SEM_TICK_SIZE\n123,NIFTY OPT,65,5\n"
     result = parse_instrument_csv(text, {"123"})
     assert result["123"]["tick_size"] == pytest.approx(0.05)
+
+
+def test_option_chain_spacing_wait_does_not_hold_the_data_lock(monkeypatch):
+    """A chain call waiting out its ~3 s spacing must not block candle fetches."""
+    import threading
+    import time
+    from quick_scalp_live import marketdata
+    from quick_scalp_live.marketdata import DhanRestClient
+
+    client = DhanRestClient("id", "token", "https://example.invalid")
+    calls = []
+    monkeypatch.setattr(client, "request", lambda method, path, **kw: calls.append(path) or {"data": {}})
+    client._last_option_call = time.monotonic()      # a chain call just happened
+    started, release = threading.Event(), threading.Event()
+
+    def sleep(seconds):                               # the spacing wait blocks until released
+        started.set()
+        release.wait(2)
+    monkeypatch.setattr(marketdata.time_module, "sleep", sleep)
+    chain = threading.Thread(target=client.data_post, args=("/optionchain", {}))
+    chain.start()
+    assert started.wait(2)
+    free = client._data_lock.acquire(timeout=0.3)     # free while the chain call waits
+    if free:
+        client._data_lock.release()
+    client._last_option_call = 0.0                    # let the waiting chain call go
+    release.set()
+    chain.join(2)
+    assert free
+    assert calls == ["/optionchain"]

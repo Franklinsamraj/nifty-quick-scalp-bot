@@ -266,6 +266,36 @@ class DashboardServer:
             except ValueError as exc:
                 return JSONResponse({"ok": False, "error": str(exc)}, status_code=422)
 
+        # The stock books' own pages: the same page, fixed to one book (it reads the path).
+        @self.app.get('/stock-options', response_class=HTMLResponse, dependencies=[auth])
+        def stock_options_page():
+            return page('screener.html')
+
+        @self.app.get('/equity', response_class=HTMLResponse, dependencies=[auth])
+        def equity_page():
+            return page('screener.html')
+
+        @self.app.get('/api/stock-books', dependencies=[auth])
+        def stock_books() -> JSONResponse:
+            """Main-dashboard monitoring: today's options and equity paper books and the Zerodha executor."""
+            from pathlib import Path
+            from .screener import stock_books_summary
+            from .stock_executor import DB_FILE, read_status
+            if self.store is None:
+                return JSONResponse({"ok": False, "error": "Store unavailable"}, status_code=503)
+            root = Path(self.store.path).parent
+            ex = read_status(root / DB_FILE, limit=5)
+            st = ex.get("status") or {}
+            live = [p for p in ex.get("positions") or [] if p.get("mode") == "live"]
+            return JSONResponse({"ok": True, **stock_books_summary(root / "screener.sqlite3"),
+                                 "executor": {"available": ex.get("available", False),
+                                              "mode": st.get("mode") or (ex.get("settings") or {}).get("mode"),
+                                              "at": st.get("at"), "paused": st.get("paused"), "locked": st.get("locked"),
+                                              "kite_session": st.get("kite_session"), "open": st.get("open"),
+                                              "realized": st.get("realized") or {}, "attention": st.get("attention") or [],
+                                              "note": st.get("note"), "live_trades": len(live),
+                                              "test_qty": (ex.get("settings") or {}).get("test_qty")}})
+
         @self.app.get('/screener', response_class=HTMLResponse, dependencies=[auth])
         def screener_page():
             return page('screener.html')
@@ -289,6 +319,22 @@ class DashboardServer:
                 return JSONResponse({"ok": False, "error": str(exc)}, status_code=422)
             except Exception as exc:  # a half-written or locked file must not break the page
                 return JSONResponse({"ok": False, "error": f"Screener data unavailable: {exc}"}, status_code=503)
+
+        @self.app.get('/api/screener/chart', dependencies=[auth])
+        def screener_chart(symbol: str, day: str | None = None, at: str | None = None) -> JSONResponse:
+            """A picked stock's chart for its pick card: 1m bars, the 3m / 5m / 15m Supertrend and
+            both paper books' trades (read-only, from runtime/screener.sqlite3, web thread)."""
+            from pathlib import Path
+            from .screener import read_chart
+            if self.store is None:
+                return JSONResponse({"ok": False, "error": "Store unavailable"}, status_code=503)
+            try:
+                return JSONResponse(read_chart(Path(self.store.path).parent / 'screener.sqlite3', symbol,
+                                               day=day or None, at=at or None))
+            except ValueError as exc:
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=422)
+            except Exception as exc:  # a half-written or locked file must not break the page
+                return JSONResponse({"ok": False, "error": f"Chart data unavailable: {exc}"}, status_code=503)
 
         @self.app.post('/api/screener/simulate', dependencies=[auth])
         def screener_simulate(request: Request, body: dict[str, Any] = Body(...)) -> JSONResponse:
@@ -323,8 +369,12 @@ class DashboardServer:
                 return JSONResponse({"ok": False, "error": "A simulation is already running; try again in a moment"},
                                     status_code=429)
             try:
+                # The capital-to-go-live re-run without the pool is asked for only on a single run,
+                # not on the target x stop grid, so a grid stays one replay per setting.
+                uncapped = bool(body.get("uncapped")) and len(configs) <= 2
                 request_json = json.dumps({"db": str(Path(self.store.path).parent / 'screener.sqlite3'),
-                                           "day": day.isoformat(), "configs": configs, "criteria": criteria})
+                                           "day": day.isoformat(), "configs": configs, "criteria": criteria,
+                                           "uncapped": uncapped})
                 done = subprocess.run([sys.executable, "-m", "quick_scalp_live.screener_sim"], input=request_json,
                                       capture_output=True, text=True, timeout=90,
                                       preexec_fn=(lambda: os.nice(15)) if hasattr(os, "nice") else None)
@@ -339,35 +389,90 @@ class DashboardServer:
                 self._screener_sim_lock.release()
 
         @self.app.get('/api/screener/st-config', dependencies=[auth])
-        def screener_st_config() -> JSONResponse:
-            """The screener paper strategy's exit settings (the simulator can apply new ones)."""
+        def screener_st_config(book: str = "option") -> JSONResponse:
+            """A screener paper book's settings, options or stocks (the simulator can apply new ones)."""
             from pathlib import Path
-            from .screener import ST_CONFIG_FILE, load_st_config
+            from .screener import ST_CONFIG_FILES, load_st_config
             if self.store is None:
                 return JSONResponse({"ok": False, "error": "Store unavailable"}, status_code=503)
-            return JSONResponse({"ok": True, "config": load_st_config(
-                Path(self.store.path).parent / ST_CONFIG_FILE).to_dict()})
+            if book not in ST_CONFIG_FILES:
+                return JSONResponse({"ok": False, "error": "book must be option or stock"}, status_code=422)
+            return JSONResponse({"ok": True, "book": book, "config": load_st_config(
+                Path(self.store.path).parent / ST_CONFIG_FILES[book], book).to_dict()})
 
         @self.app.put('/api/screener/st-config', dependencies=[auth])
-        def screener_st_config_save(request: Request, body: dict[str, Any] = Body(...)) -> JSONResponse:
-            """Apply exit settings to the screener paper strategy (new entries from its next minute; paper only)."""
+        def screener_st_config_save(request: Request, body: dict[str, Any] = Body(...),
+                                    book: str = "option") -> JSONResponse:
+            """Apply settings to a screener paper book (new entries from its next minute; paper only)."""
             self._require_control_header(request)
             import json
             from pathlib import Path
-            from .screener import ST_CONFIG_FILE
+            from .screener import ST_CONFIG_FILES
             from .screener_st import ExitConfig
             if self.store is None:
                 return JSONResponse({"ok": False, "error": "Store unavailable"}, status_code=503)
+            if book not in ST_CONFIG_FILES:
+                return JSONResponse({"ok": False, "error": "book must be option or stock"}, status_code=422)
             try:
-                cfg = ExitConfig.from_dict(body.get("config"))
+                cfg = ExitConfig.from_dict(dict(body.get("config") or {}, instrument=book))
             except (ValueError, TypeError) as exc:
                 return JSONResponse({"ok": False, "error": str(exc)}, status_code=422)
-            path = Path(self.store.path).parent / ST_CONFIG_FILE
+            path = Path(self.store.path).parent / ST_CONFIG_FILES[book]
             tmp = path.with_suffix(".tmp")
             tmp.write_text(json.dumps(cfg.to_dict()), encoding="utf-8")
             tmp.replace(path)
-            return JSONResponse({"ok": True, "config": cfg.to_dict(),
-                                 "message": "Saved: the screener paper strategy uses these settings for new entries"})
+            return JSONResponse({"ok": True, "book": book, "config": cfg.to_dict(),
+                                 "message": f"Saved: the {'stocks' if book == 'stock' else 'options'} paper book "
+                                            "uses these settings for new entries"})
+
+        # -- the Zerodha stock executor (its own service; these only read its database and leave it settings/commands)
+        def _exec_path():
+            from pathlib import Path
+            from .stock_executor import DB_FILE
+            return Path(self.store.path).parent / DB_FILE
+
+        @self.app.get('/api/stock-exec', dependencies=[auth])
+        def stock_exec_status() -> JSONResponse:
+            from .stock_executor import read_status
+            if self.store is None:
+                return JSONResponse({"ok": False, "error": "Store unavailable"}, status_code=503)
+            return JSONResponse(read_status(_exec_path()))
+
+        @self.app.put('/api/stock-exec/settings', dependencies=[auth])
+        def stock_exec_settings(request: Request, body: dict[str, Any] = Body(...)) -> JSONResponse:
+            """Executor settings. Turning live on needs ``confirm: "LIVE"`` here as well as the server's
+            STOCK_LIVE_CONFIRM; the executor applies new settings on its next pass (about a second)."""
+            self._require_control_header(request)
+            from .stock_executor import ExecSettings, ExecStore
+            if self.store is None:
+                return JSONResponse({"ok": False, "error": "Store unavailable"}, status_code=503)
+            store = ExecStore(_exec_path())
+            current = store.settings()
+            try:
+                new = ExecSettings.from_dict(dict(current.to_dict(), **(body.get("settings") or {})))
+            except (ValueError, TypeError) as exc:
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=422)
+            if new.mode == "live" and current.mode != "live" and body.get("confirm") != "LIVE":
+                return JSONResponse({"ok": False, "error": 'Turning live on needs confirm: "LIVE"'}, status_code=422)
+            store.save_settings(new)
+            store.event("WARNING" if new.mode == "live" else "INFO", "SETTINGS_SAVED", source="dashboard",
+                        **new.to_dict())
+            return JSONResponse({"ok": True, "settings": new.to_dict(),
+                                 "message": f"Saved: executor {new.mode.replace('_', '-')}; new entries stay paused until resumed"
+                                 if new.mode != current.mode else "Saved"})
+
+        @self.app.post('/api/stock-exec/command', dependencies=[auth])
+        def stock_exec_command(request: Request, body: dict[str, Any] = Body(...)) -> JSONResponse:
+            self._require_control_header(request)
+            from .stock_executor import ExecStore
+            if self.store is None:
+                return JSONResponse({"ok": False, "error": "Store unavailable"}, status_code=503)
+            command = str(body.get("command") or "")
+            if command not in ("pause", "resume", "flatten", "clear_attention"):
+                return JSONResponse({"ok": False, "error": "command must be pause, resume, flatten or clear_attention"},
+                                    status_code=422)
+            ExecStore(_exec_path()).command(command)
+            return JSONResponse({"ok": True, "message": f"Sent: {command.replace('_', ' ')} (applied within about a second)"})
 
         @self.app.get('/setups', response_class=HTMLResponse, dependencies=[auth])
         def setups_page():
@@ -560,11 +665,17 @@ class DashboardServer:
 
         @self.app.get('/api/candles', dependencies=[auth])
         def candles(security_id: str, tf: int = 1, st_period: int | None = None,
-                    st_mult: float | None = None):
+                    st_mult: float | None = None, st_tfs: str | None = None):
             if self.candles_provider is None:
                 raise HTTPException(status_code=503, detail='Candles are unavailable')
             if st_period is not None and st_mult is not None:
-                result = self.candles_provider(security_id, tf, st=(st_period, st_mult))
+                extra = {}
+                if st_tfs:
+                    try:
+                        extra['st_tfs'] = tuple(int(x) for x in st_tfs.split(',') if x.strip())
+                    except ValueError:
+                        raise HTTPException(status_code=422, detail='st_tfs must be minutes, e.g. 1,3,5,15')
+                result = self.candles_provider(security_id, tf, st=(st_period, st_mult), **extra)
             else:
                 result = self.candles_provider(security_id, tf)
             if result.get('ok'):
@@ -1153,6 +1264,15 @@ class DashboardServer:
             if not isinstance(value, dict):
                 raise HTTPException(status_code=400, detail="JSON object required")
             return JSONResponse(self._command("set_global_pnl_lock", value))
+
+        @self.app.put("/risk/trailing-floor", dependencies=[auth])
+        async def trailing_floor(request: Request) -> JSONResponse:
+            self._require_control_header(request)
+            value = await request.json()
+            if not isinstance(value, dict):
+                raise HTTPException(status_code=400, detail="JSON object required")
+            result = self._command("set_trailing_profit_floor", value)
+            return JSONResponse(result, status_code=result.get("status_code", 200))
 
         @self.app.put("/positions/pnl-lock", dependencies=[auth])
         async def position_pnl_lock(request: Request) -> JSONResponse:
