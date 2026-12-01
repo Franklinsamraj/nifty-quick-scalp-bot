@@ -90,7 +90,8 @@ def test_clone_runs_the_same_setup_in_paper(tmp_path):
     assert clone["ok"]
     copy = clone["deployment"]["deployment"]
     assert copy["mode"] == "paper" and copy["params"] == source["params"]
-    assert copy["source"] == source["id"] and copy["name"].endswith("(paper)")
+    # Same settings in the other book: same generated name (the LIVE / PAPER pill tells them apart).
+    assert copy["source"] == source["id"] and copy["name"] == source["name"]
     assert bot.deployments.deployed[copy["id"]].broker is bot.paper_broker
 
 

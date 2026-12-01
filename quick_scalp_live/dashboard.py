@@ -641,6 +641,37 @@ class DashboardServer:
                     'params': param_specs(), 'max_active': MAX_ACTIVE,
                     'max_live': MAX_LIVE_ACTIVE, 'max_live_lots': MAX_LIVE_LOTS}
 
+        @self.app.post('/api/builtins/{strategy_id}/{command}', dependencies=[auth])
+        def builtin_park(strategy_id: str, command: str, request: Request):
+            """Park (hide, no entries) or unpark (listed again, paused) a built-in strategy."""
+            self._require_control_header(request)
+            if command not in ('park', 'unpark'):
+                raise HTTPException(status_code=404, detail='Unknown built-in command')
+            return JSONResponse(self._command('builtin_park', {'strategy_id': strategy_id,
+                                                               'parked': command == 'park'}))
+
+        @self.app.post('/api/deployments/name-preview', dependencies=[auth])
+        def deployments_name_preview(value: dict[str, Any] = Body(...)):
+            """The name the system would give these settings (a pure function: no trading thread)."""
+            from .deployment_names import auto_name
+            from .deployments import TYPES
+            kind = str(value.get('type', '')).upper()
+            params = value.get('params') if isinstance(value.get('params'), dict) else {}
+            if kind not in TYPES:
+                raise HTTPException(status_code=422, detail='Unknown deployment type')
+            return {'ok': True, 'name': auto_name(kind, params)}
+
+        @self.app.get('/api/move-reference', dependencies=[auth])
+        def move_reference(index: str = 'NIFTY', family: str = 'ST', days: int = 30,
+                           execution_mode: str = 'live'):
+            """Best move after entry by days to expiry, from closed trades (read-only)."""
+            if self.store is None:
+                raise HTTPException(status_code=503, detail='Store unavailable')
+            if execution_mode not in ('live', 'paper'):
+                raise HTTPException(status_code=422, detail='execution_mode must be live or paper')
+            return self.store.move_reference(index=index, family=family, days=days,
+                                             execution_mode=execution_mode)
+
         @self.app.post('/api/deployments', dependencies=[auth])
         def deployments_create(request: Request, value: dict[str, Any] = Body(...)):
             self._require_control_header(request)

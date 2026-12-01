@@ -30,6 +30,7 @@ from zoneinfo import ZoneInfo
 from uuid import uuid4
 
 from .broker import BrokerError, round_to_tick
+from .deployment_names import auto_name, unique_name
 from .index_consensus_worker import IndexConsensusWorker
 from .models import Position
 from .nifty_st_worker import NiftyStWorker
@@ -42,8 +43,13 @@ IST = ZoneInfo("Asia/Kolkata")
 MARKET_OPEN = time(9, 15)
 
 REGISTRY_MODE, REGISTRY_KEY = "system", "DEPLOYMENTS"
-MAX_ACTIVE = 6
-MAX_LIVE_ACTIVE = 3        # live deployments running at once
+# Set in the registry once the typed names of existing deployments were replaced by generated ones.
+AUTO_NAMES_FLAG = "auto_names_v1"
+MAX_ACTIVE = 10
+# Live deployments running at once. 5 since 1 Dec 2026, when the built-in Quick Scalp and N2
+# workers were parked and the user's live set (Nifty / Sensex QS, Nifty N2, two ST variants)
+# moved to deployments.
+MAX_LIVE_ACTIVE = 5
 MAX_LIVE_LOTS = 10         # per live deployment, including funds-based sizing
 MAX_COMBINED_LOTS = 30     # one combined entry order
 RETRY_SECONDS = 10.0
@@ -285,16 +291,19 @@ class DeploymentManager:
         self._next = 1
         self._attempt_at: dict[str, float] = {}
         self._backfilled_generation: dict[str, int] = {}
+        self._auto_named = False
 
     # ------------------------------------------------------------ persistence
     def _save(self) -> None:
         self.bot.store.save_runtime_settings(
-            REGISTRY_MODE, {"next": self._next, "items": list(self.specs.values())}, REGISTRY_KEY)
+            REGISTRY_MODE, {"next": self._next, "items": list(self.specs.values()),
+                            AUTO_NAMES_FLAG: self._auto_named}, REGISTRY_KEY)
 
     def restore(self) -> None:
         """Rebuild saved deployments. They always come back paused (restart policy)."""
         doc = self.bot.store.load_runtime_settings(REGISTRY_MODE, REGISTRY_KEY) or {}
         self._next = max(1, int(doc.get("next", 1) or 1))
+        self._auto_named = bool(doc.get(AUTO_NAMES_FLAG))
         for spec in doc.get("items", []):
             if not isinstance(spec, dict) or not is_deployment_id(spec.get("id", "")):
                 continue
@@ -310,6 +319,39 @@ class DeploymentManager:
                 LOG.error("Could not restore deployment %s: %s", spec.get("id"), exc)
                 self.bot.store.event("ERROR", "DEPLOYMENT_RESTORE_FAILED",
                                      strategy_id=spec.get("id", "GLOBAL"), error=str(exc))
+        if not self._auto_named:
+            self._rename_all_once()
+
+    # ----------------------------------------------------------------- names
+    def _name_for(self, sid: str, kind: str, worker: Any, mode: str) -> str:
+        """The generated name, unique among the other active deployments in the same book."""
+        taken = [spec["name"] for other, spec in self.specs.items()
+                 if other != sid and spec.get("status") == "active" and spec.get("mode", "paper") == mode]
+        return unique_name(auto_name(kind, worker.trade_controls()), taken)
+
+    def _rename(self, sid: str, worker: Any, why: str) -> str | None:
+        """Regenerate a deployment's name from its settings; returns the old name if it changed."""
+        spec = self.specs[sid]
+        new = self._name_for(sid, spec["type"], worker, spec.get("mode", "paper"))
+        old = spec.get("name")
+        if new == old:
+            return None
+        history = list(spec.get("previous_names") or [])
+        history.append(dict(name=old, until=datetime.now(IST).isoformat(), why=why))
+        spec["previous_names"] = history[-10:]
+        spec["name"] = worker.strategy_name = new
+        self.bot.store.event("INFO", "DEPLOYMENT_RENAMED", strategy_id=sid, old=old, new=new, why=why)
+        return old
+
+    def _rename_all_once(self) -> None:
+        """Replace the typed names of active deployments by generated ones (once, 1 Dec 2026)."""
+        for sid, worker in self.deployed.items():
+            try:
+                self._rename(sid, worker, "generated names replace typed names")
+            except Exception as exc:     # a name must never stop the bot booting
+                LOG.error("Could not rename deployment %s: %s", sid, exc)
+        self._auto_named = True
+        self._save()
 
     # ---------------------------------------------------------------- queries
     def workers(self) -> tuple[Any, ...]:
@@ -551,9 +593,6 @@ class DeploymentManager:
         mode = str(payload.get("mode", "paper")).lower()
         if mode not in MODES:
             return _fail(422, "mode must be paper or live")
-        name = " ".join(str(payload.get("name", "")).split())
-        if not 1 <= len(name) <= 40:
-            return _fail(422, "name must be 1-40 characters")
         if self.active_count() >= MAX_ACTIVE:
             return _fail(409, f"At most {MAX_ACTIVE} active deployments; retire one first")
         if kind in SENSEX_TYPES and not getattr(self.bot.settings, "sensex_enabled", False):
@@ -566,7 +605,8 @@ class DeploymentManager:
 
         seq = self._next
         sid = f"{TYPES[kind]['prefix']}{seq}{TYPES[kind]['suffix']}"
-        spec = dict(id=sid, seq=seq, name=name, type=kind, params=params, mode=mode,
+        # Placeholder until the worker's validated controls give the generated name below.
+        spec = dict(id=sid, seq=seq, name=sid, type=kind, params=params, mode=mode,
                     status="active", created_at=datetime.now(IST).isoformat())
         if payload.get("source"):
             spec["source"] = str(payload["source"])
@@ -576,6 +616,8 @@ class DeploymentManager:
             if isinstance(result, dict) and result.get("ok") is False:
                 return result
         worker.load_trade_controls()
+        name = self._name_for(sid, kind, worker, mode)
+        spec["name"] = worker.strategy_name = name
         # Only now is anything registered or persisted.
         self._next = seq + 1
         self.specs[sid], self.deployed[sid] = spec, worker
@@ -613,19 +655,14 @@ class DeploymentManager:
         """Run the same setup in the other mode (or a copy in the same mode)."""
         spec = self.specs[sid]
         mode = str(payload.get("mode", "paper")).lower()
-        suffix = " (live)" if mode == "live" else " (paper)"
-        name = str(payload.get("name") or (spec["name"][:40 - len(suffix)] + suffix))
-        return self._create({"type": spec["type"], "mode": mode, "name": name,
+        return self._create({"type": spec["type"], "mode": mode,
                              "params": dict(spec.get("params", {})),
                              "confirm": payload.get("confirm"), "source": sid})
 
     def _update(self, sid: str, worker: Any, payload: dict[str, Any]) -> dict[str, Any]:
         spec = self.specs[sid]
-        if "name" in payload:
-            name = " ".join(str(payload["name"]).split())
-            if not 1 <= len(name) <= 40:
-                return _fail(422, "name must be 1-40 characters")
-            spec["name"] = worker.strategy_name = name
+        if "name" in payload and "params" not in payload:
+            return _fail(422, "Deployment names are generated from their settings; change the settings instead")
         if "params" in payload:
             params = self._clean_params(spec["type"], payload["params"])
             if worker.mode == "live":
@@ -636,10 +673,18 @@ class DeploymentManager:
                 result = worker.update_trade_controls(params)
                 if isinstance(result, dict) and result.get("ok") is False:
                     return result
-                merged = {**spec.get("params", {}), **params}
+                before = dict(spec.get("params", {}))
+                merged = {**before, **params}
                 if "entry_lots" not in params and float(params.get("funds_percent") or 0) > 0:
                     merged.pop("entry_lots", None)    # switched to funds-based sizing
                 spec["params"] = merged
+                changes = {key: [before.get(key), merged.get(key)]
+                           for key in sorted(set(before) | set(merged)) if before.get(key) != merged.get(key)}
+                old_name = self._rename(sid, worker, "settings changed")
+                # Reviews read this: which settings a deployment traded with, and when they changed.
+                self.bot.store.event("INFO", "DEPLOYMENT_UPDATED", strategy_id=sid, changes=changes,
+                                     name=spec["name"], previous_name=old_name,
+                                     execution_mode=spec.get("mode", "paper"))
         self._save()
         return {"ok": True, "message": "Saved for the next entry; an open position keeps its own exit plan",
                 "deployment": self.describe(sid, self.bot.latest_prices)}

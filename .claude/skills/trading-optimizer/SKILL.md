@@ -102,6 +102,15 @@ Some questions can't be answered from closed trades, notably "would a bigger tar
 wider stop have done better?", because the price path after the exit isn't stored. Say so,
 and propose a paper copy or a Simulator replay instead of guessing.
 
+**What a trade records** (from 2 Dec 2026): `trades.highest_price` gives the best move, so a
+*lower* target can be replayed exactly. `trades.lowest_price` gives the worst move before exit,
+so a *tighter* stop can be replayed exactly. `trades.entry_config_json` holds the settings the
+trade was opened with: name, lots, target or ladder, stop, trail, strike choice and exit plan.
+Group and compare by those settings, not by a deployment's name; names before 1 Dec 2026 were
+typed and can be wrong ("15pts" traded +10). Settings changes are in `events`
+(`DEPLOYMENT_UPDATED`, `POSITION_EXIT_EDITED`). Older trades have none of these, so say so when
+the window includes them.
+
 Offer to create the paper copies. Create them only after the user agrees, and never change a
 live deployment's parameters on your own.
 

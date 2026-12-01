@@ -13,6 +13,7 @@ import os
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from quick_scalp_live.dashboard import DashboardServer
 from quick_scalp_live.deployments import param_specs
+from quick_scalp_live.deployment_names import auto_name
 from quick_scalp_live.marketdata import aggregate_1m_to_3m, aggregate_1m_to_5m
 from quick_scalp_live.models import Candle
 
@@ -253,13 +254,13 @@ def control(action, payload):
         n = len(DEPLOYMENTS) + 4
         kind = payload["type"]
         row = dict(strategy_id=f"NIFTY_QS{n}_EXISTING", mode="paper", phase="PAUSED", manual_paused=True, realized_pnl=0,
-                   position=None, message="", deployment=dict(id=f"NIFTY_QS{n}_EXISTING", name=payload["name"], type=kind,
+                   position=None, message="", deployment=dict(id=f"NIFTY_QS{n}_EXISTING", name=auto_name(kind, payload.get("params", {})), type=kind,
                    label="Nifty Quick Scalp", mode="paper", created_at=iso(0), params=payload.get("params", {})),
                    trade_controls=payload.get("params", {}), contracts={})
         if payload.get("params", {}).get("entry_lots", 1) < 1:
             return {"ok": False, "status_code": 422, "error": "Lots must be between 1 and 100"}
         DEPLOYMENTS.append(row)
-        return {"ok": True, "message": f"{payload['name']} deployed to paper (paused). Press Start to run it."}
+        return {"ok": True, "message": f"{row['deployment']['name']} deployed to paper (paused). Press Start to run it."}
     row = next((r for r in DEPLOYMENTS if r["strategy_id"] == sid), None)
     if row is None:
         return {"ok": False, "status_code": 404, "error": "Unknown or retired deployment"}

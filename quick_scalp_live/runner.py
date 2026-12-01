@@ -115,6 +115,9 @@ class TradingBot:
             settings.request_timeout)
         self.store = StateStore(settings.state_database)
         self.store.market_context = self._trade_market_context
+        self.store.entry_config = self._trade_entry_config
+        self.store.price_extremes = lambda trade_id: self.__dict__.get('_extremes', {}).get(trade_id)
+        self._parked_builtins = self._load_parked_builtins()
         migrated = migrate_to_adaptive_exit(self.store)   # once; before any worker reads its controls
         if migrated:
             LOG.info("Exit rule default: switched to the 15m-adaptive trail: %s", ", ".join(migrated))
@@ -466,6 +469,8 @@ class TradingBot:
             return False, 'DHAN_TOKEN_EXPIRED'
         if requesting_strategy_id in getattr(self, "_restart_paused_strategy_ids", set()):
             return False, "PAUSED_AFTER_RESTART"
+        if requesting_strategy_id in getattr(self, "_parked_builtins", set()):
+            return False, "BUILTIN_PARKED"
         if not getattr(self, "feed_safe", True) or getattr(self, "needs_backfill", False):
             return False, "FEED_RECOVERY_OR_STALE_DATA"
         # An entry is a market order priced off the tick: never act on one that waited in the
@@ -2595,6 +2600,9 @@ class TradingBot:
                 return worker.update_trade_controls({k: v for k, v in payload.items() if k != "strategy"})
             except (ValueError, TypeError, KeyError) as exc:
                 return {"ok": False, "status_code": 422, "error": str(exc)}
+        if action == "builtin_park":
+            return self._set_builtin_parked(str(payload.get("strategy_id", "")),
+                                            bool(payload.get("parked", True)))
         if action == "update_access_token":
             return self._update_access_token(str(payload.get("access_token", "")))
         if action == "emergency_halt":
@@ -3533,6 +3541,53 @@ class TradingBot:
                 for sid, value in list(getattr(self, '_option_greeks', {}).items())
                 if mono - value['mono'] <= GREEKS_MAX_AGE_SECONDS}
 
+    def _trade_entry_config(self, strategy_id: str) -> dict[str, Any]:
+        """The settings snapshot stored with each new trade (name, type, mode and controls)."""
+        worker = next((w for w in self._all_workers() if w.strategy_id == strategy_id), None)
+        if worker is None:
+            return {}
+        manager = getattr(self, 'deployments', None)
+        spec = getattr(manager, 'specs', {}).get(strategy_id) if manager is not None else None
+        return {'name': getattr(worker, 'strategy_name', strategy_id),
+                'type': spec['type'] if spec else 'BUILTIN',
+                'mode': getattr(worker, 'mode', None),
+                'controls': worker.trade_controls()}
+
+    # The built-in Quick Scalp and N2 workers are templates since 1 Dec 2026: parked, they take
+    # no entries and leave the dashboard, and the user runs auto-named deployments instead. A
+    # parked worker keeps managing a position it already holds (and is listed until flat).
+    PARKABLE_BUILTINS = ('EXISTING', 'SENSEX_EXISTING', 'NIFTY_INDEX_CONSENSUS')
+    PARKED_KEY = 'PARKED_BUILTINS'
+
+    def _load_parked_builtins(self) -> set[str]:
+        saved = self.store.load_runtime_settings('system', self.PARKED_KEY)
+        if saved is None:                         # first start with this feature: park them all
+            parked = set(self.PARKABLE_BUILTINS)
+            self.store.save_runtime_settings('system', {'parked': sorted(parked)}, self.PARKED_KEY)
+            self.store.event('INFO', 'BUILTINS_PARKED', strategy_id='GLOBAL', parked=sorted(parked))
+            return parked
+        return {sid for sid in saved.get('parked', []) if sid in self.PARKABLE_BUILTINS}
+
+    def _set_builtin_parked(self, strategy_id: str, parked: bool) -> dict[str, Any]:
+        if strategy_id not in self.PARKABLE_BUILTINS:
+            return {'ok': False, 'status_code': 404, 'error': 'Only the built-in Quick Scalp and N2 can be parked'}
+        worker = next((w for w in self._all_workers() if w.strategy_id == strategy_id), None)
+        if parked:
+            self._parked_builtins.add(strategy_id)
+        else:
+            self._parked_builtins.discard(strategy_id)
+            if worker is not None:                # back on the dashboard paused, never trading
+                self._restart_paused_strategy_ids.add(strategy_id)
+                worker.manual_paused = True
+                strategy = getattr(worker, 'strategy', None)
+                if strategy is not None and hasattr(strategy, 'manual_paused'):
+                    strategy.manual_paused = True
+                self._save_worker_state(worker)
+        self.store.save_runtime_settings('system', {'parked': sorted(self._parked_builtins)}, self.PARKED_KEY)
+        self.store.event('INFO', 'BUILTIN_PARKED' if parked else 'BUILTIN_UNPARKED', strategy_id=strategy_id)
+        return {'ok': True, 'parked': sorted(self._parked_builtins),
+                'message': f"{strategy_id} {'parked' if parked else 'unparked (paused)'}"}
+
     def _trade_market_context(self, strategy_id: str, security_id: str) -> dict[str, Any]:
         """Index level and option delta recorded with each trade entry and exit."""
         index_id = (getattr(self.settings, 'sensex_security_id', '51')
@@ -4205,6 +4260,7 @@ class TradingBot:
             "index_consensus_strategy": consensus_status,
             "nifty_st_arm_strategy": st_arm_status,
             "deployments": self.deployments.status(self.latest_prices),
+            "parked_builtins": sorted(getattr(self, "_parked_builtins", set())),
             "option_greeks": self._greeks_snapshot(),
             "oi_profiles": self._oi_profiles_snapshot(),
             "position_edits": self._open_position_edits(),

@@ -313,3 +313,30 @@ def test_clone_and_ladder_commands_forward_their_body():
                                                "command": "ladder", "id": "NIFTY_N21_INDEX_CONSENSUS"})
     assert calls[1][1]["confirm"] == "LIVE" and calls[1][1]["command"] == "clone"
     assert calls[2][1] == {"command": "start", "id": "NIFTY_N21_INDEX_CONSENSUS"}
+
+
+def test_name_preview_move_reference_and_builtin_park_endpoints(tmp_path):
+    from quick_scalp_live.store import StateStore
+    calls = []
+
+    def control(action, payload):
+        calls.append((action, payload))
+        return {"ok": True, "message": "accepted"}
+
+    app = DashboardServer("127.0.0.1", 8787, AUTH[0], AUTH[1], lambda: {"ok": True}, control,
+                          store=StateStore(tmp_path / "s.sqlite3"))
+    client = TestClient(app.app)
+    params = {"entry_lots": 2, "exit_ladder": [{"trigger": "points", "value": 10, "qty": "lots", "amount": 2}],
+              "exit_rule": "INDEX_ST_3M"}
+    assert client.post("/api/deployments/name-preview", json={"type": "N2", "params": params}).status_code == 401
+    named = client.post("/api/deployments/name-preview", json={"type": "N2", "params": params}, auth=AUTH)
+    assert named.json()["name"] == "Nifty ST · 2L · T +10 all · trail 3m · no SL"
+    assert client.post("/api/deployments/name-preview", json={"type": "X"}, auth=AUTH).status_code == 422
+    ref = client.get("/api/move-reference?index=NIFTY&family=ST", auth=AUTH).json()
+    assert ref["ok"] and ref["legs"] == 0 and [b["key"] for b in ref["buckets"]] == ["0", "1", "2-3", "4+"]
+    assert client.get("/api/move-reference?execution_mode=x", auth=AUTH).status_code == 422
+    # Parking needs the control header (like every other control) and goes to the trading thread.
+    assert client.post("/api/builtins/EXISTING/unpark", auth=AUTH).status_code == 403
+    assert client.post("/api/builtins/EXISTING/unpark", auth=AUTH, headers=HEADERS).status_code == 200
+    assert calls[-1] == ("builtin_park", {"strategy_id": "EXISTING", "parked": False})
+    assert client.post("/api/builtins/EXISTING/nope", auth=AUTH, headers=HEADERS).status_code == 404

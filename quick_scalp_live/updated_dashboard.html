@@ -823,7 +823,9 @@ function modelOf(def,s,trades){
 }
 function collect(status){
   var trades=(status.recent&&status.recent.trades)||[], out=[];
-  BASE.forEach(function(d){var s=status[d.statusKey];if(s&&s.strategy_id)out.push(modelOf(d,s,trades))});
+  // A parked built-in (a template since 1 Dec 2026) is listed only while it still holds a position.
+  var parked=status.parked_builtins||[];
+  BASE.forEach(function(d){var s=status[d.statusKey];if(s&&s.strategy_id&&(parked.indexOf(d.key)<0||s.position))out.push(modelOf(d,s,trades))});
   (status.deployments||[]).forEach(function(row){
     if(row.retired||!row.deployment)return;
     var dep=row.deployment, sensex=dep.type==='QS_SENSEX'||dep.type==='ST_SENSEX';

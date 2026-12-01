@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A single-process Python service (`quick_scalp_live`) that trades Nifty and Sensex index options through DhanHQ (Zerodha/Kite is an opt-in alternative for execution only). It has a FastAPI dashboard on `127.0.0.1:8700`. In production it runs on AWS Lightsail as the systemd unit `nifty-quick-scalp`, with code in `/opt/nifty-quick-scalp`. The [README](README.md) has the strategy rules. The [operations runbook](docs/operations-runbook.md) has the deploy, token-update and recovery commands.
 
-**This code places real orders.** So does the Zerodha stock executor (`stock_executor.py`, unit `nifty-quick-scalp-stock-executor`), which copies the screener's stocks paper book to Kite; see [docs/stock-executor.md](docs/stock-executor.md). Do not change live order-path behaviour (entry/exit submission, stop orders, position recovery, sizing) without asking first. The strategies actually in use are Nifty Quick Scalp (`EXISTING`), Sensex Quick Scalp (`SENSEX_EXISTING`) and N2 Nifty Supertrend (`NIFTY_INDEX_CONSENSUS`), plus runtime "deployments" of these. The VWMA, MA, Supertrend, ST-arm and N4 workers still exist but are unused.
+**This code places real orders.** So does the Zerodha stock executor (`stock_executor.py`, unit `nifty-quick-scalp-stock-executor`), which copies the screener's stocks paper book to Kite; see [docs/stock-executor.md](docs/stock-executor.md). Do not change live order-path behaviour (entry/exit submission, stop orders, position recovery, sizing) without asking first. The strategies actually in use are Quick Scalp (Nifty and Sensex) and the ST-aligned N2 / Sensex ST, all run as runtime "deployments". Since 1 Dec 2026 the built-in `EXISTING`, `SENSEX_EXISTING` and `NIFTY_INDEX_CONSENSUS` workers are **parked templates**: they take no entries and stay off the dashboard (see Deployments below). The VWMA, MA, Supertrend, ST-arm and N4 workers still exist but are unused.
 
 ## Commands
 
@@ -52,7 +52,11 @@ Code branches on the format of `strategy_id`: S1 detection (`is_s1`), exchange s
 [deployments.py](quick_scalp_live/deployments.py) `DeploymentManager` builds extra workers at runtime, for example `NIFTY_QS3_EXISTING` or `NIFTY_N21_INDEX_CONSENSUS`. Their specs are saved under `runtime_settings` key `DEPLOYMENTS`. Rules:
 
 - Paper deployments get no live broker.
-- Live ones need `confirm: "LIVE"` and are capped at 3 live, 10 lots each, and 30 lots per combined order.
+- Live ones need `confirm: "LIVE"` and are capped at 5 live (10 active in all), 10 lots each, and 30 lots per combined order.
+- Names are generated, never typed: [deployment_names.py](quick_scalp_live/deployment_names.py) `auto_name()` builds them from the worker's effective `trade_controls()` on create, clone and every settings update (for example `Nifty ST · 3L · ITM3 · T +10 all · trail 5m · no SL`). The old name goes to the spec's `previous_names`, and each settings change logs a `DEPLOYMENT_UPDATED` event with before/after values.
+- Each trade stores the settings it was opened with (`trades.entry_config_json`: name, type, mode, controls, exit plan) and, at exit, its lowest premium since entry (`trades.lowest_price`, from the runner's `_extremes`). Reviews should read these rather than a deployment's name.
+- The built-ins are parked through `PARKED_BUILTINS` (`runtime_settings` key, `system` mode). `check_can_enter` refuses a parked id with `BUILTIN_PARKED`. A parked built-in that holds a position keeps managing it and stays listed until flat. Parked built-ins still run their 09:16 prepare, because other steps (the index spot subscription, backfill, `expiry`) read the built-in Quick Scalp worker. Unpark from the Strategies page (`/api/builtins/{id}/unpark`); it comes back paused.
+- The Strategies page shows a move reference (`/api/move-reference`, `StateStore.move_reference`): the best move after entry by days to expiry, with the hit rate of the typed target.
 - Live N2 deployments with the same entry signature share one entry order (`CombinedEntryBroker`). The fill is split into one position per deployment, and each keeps its own exits.
 - Deployments skip the cross-strategy direction policy.
 - The form schema comes from `param_specs()`. The workers' own `update_trade_controls()` validators remain the real gate.

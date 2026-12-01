@@ -69,7 +69,9 @@ def test_new_deployment_is_paper_paused_and_registered_with_the_engine(tmp_path)
     worker = bot.deployments.deployed["NIFTY_QS1_EXISTING"]
     assert isinstance(worker, ExistingStrategyWorker) and worker.is_s1
     assert worker.mode == "paper" and worker._live_broker is None   # cannot ever go live
-    assert worker.manual_paused and worker.strategy_name == "Scalp A"
+    # The typed name is ignored: the system names a deployment from its settings.
+    assert worker.manual_paused and worker.strategy_name == "Nifty QS · 2L · T +12 · trail VWAP 1m · SL 8"
+    assert bot.deployments.specs["NIFTY_QS1_EXISTING"]["name"] == worker.strategy_name
     assert worker.strategy_id in bot._restart_paused_strategy_ids
     assert worker in bot._all_workers()
     controls = worker.trade_controls()
@@ -80,8 +82,6 @@ def test_new_deployment_is_paper_paused_and_registered_with_the_engine(tmp_path)
 def test_invalid_input_registers_and_persists_nothing(tmp_path):
     bot = make_bot(tmp_path)
     for bad in (dict(type="NOPE", name="x"),
-                dict(type="QS_NIFTY", name=""),
-                dict(type="QS_NIFTY", name="x" * 41),
                 dict(type="QS_NIFTY", name="x", mode="live"),
                 dict(type="QS_NIFTY", name="x", params=dict(entry_lots=0)),
                 dict(type="QS_NIFTY", name="x", params=dict(not_a_setting=1)),
@@ -113,10 +113,25 @@ def test_update_changes_next_entry_settings_and_rejects_bad_values(tmp_path):
     bot = make_bot(tmp_path)
     create(bot, "QS_NIFTY", params=dict(entry_lots=1))
     sid = "NIFTY_QS1_EXISTING"
+    first = bot.deployments.deployed[sid].strategy_name
     assert bot.deployments.handle(dict(command="update", id=sid, name="Renamed",
                                        params=dict(entry_lots=3, sl_points=6)))["ok"]
     worker = bot.deployments.deployed[sid]
-    assert worker.strategy_name == "Renamed" and worker.trade_controls()["entry_lots"] == 3
+    # The name follows the new settings (a typed name is ignored); the old one is kept.
+    assert worker.strategy_name == "Nifty QS · 3L · T +10 · trail VWAP 1m · SL 6"
+    assert worker.trade_controls()["entry_lots"] == 3
+    spec = bot.deployments.specs[sid]
+    assert spec["previous_names"][-1]["name"] == first
+    # Every settings change is logged with its before / after values, for reviews.
+    with bot.store._connect() as db:
+        row = db.execute("SELECT payload_json FROM events WHERE event='DEPLOYMENT_UPDATED' "
+                         "AND strategy_id=?", (sid,)).fetchone()
+    import json
+    payload = json.loads(row["payload_json"])
+    assert payload["changes"]["entry_lots"] == [1, 3] and payload["changes"]["sl_points"] == [None, 6]
+    assert payload["name"] == worker.strategy_name and payload["previous_name"] == first
+    only_name = bot.deployments.handle(dict(command="update", id=sid, name="Mine"))
+    assert only_name["ok"] is False and only_name["status_code"] == 422
     bad = bot.deployments.handle(dict(command="update", id=sid, params=dict(entry_lots=-1)))
     assert bad["ok"] is False and bad["status_code"] == 422
     assert worker.trade_controls()["entry_lots"] == 3          # unchanged by the failed save
@@ -147,7 +162,7 @@ def test_restart_restores_deployments_paused_with_their_parameters(tmp_path):
     assert set(reborn.deployments.deployed) == {"NIFTY_QS1_EXISTING", "NIFTY_N22_INDEX_CONSENSUS"}
     qs = reborn.deployments.deployed["NIFTY_QS1_EXISTING"]
     assert (qs.runtime_lots, qs.runtime_target_points, qs.runtime_trailing_sl_points) == (4, 15, 7)
-    assert qs.strategy_name == "Keep me"
+    assert qs.strategy_name == "Nifty QS · 4L · T +15 · trail VWAP 1m · SL 7"
     n2 = reborn.deployments.deployed["NIFTY_N22_INDEX_CONSENSUS"]
     assert n2.trade_controls()["entry_lots"] == 3 and n2.trade_controls()["sl_points"] == 9
     # The next id never reuses an old one (trade history stays attributable).

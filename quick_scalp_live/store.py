@@ -28,6 +28,13 @@ class StateStore:
         # the engine, so each trade keeps the index level and option delta at entry and
         # exit for later analysis. It never blocks or fails a trade write.
         self.market_context = None
+        # Optional strategy_id -> {name, type, mode, controls} provider: each trade keeps the
+        # settings it was opened with, so reviews never depend on a deployment's name.
+        self.entry_config = None
+        # Optional trade_id -> {'low', 'high'} provider (the engine's tick and history-seeded
+        # extremes): each closed trade keeps its lowest premium since entry, so a review can
+        # test a stop without guessing.
+        self.price_extremes = None
         with self._connect() as db:
             db.executescript("""
                 PRAGMA journal_mode=WAL;
@@ -191,9 +198,11 @@ class StateStore:
             db.execute("ALTER TABLE trades ADD COLUMN entry_stage INTEGER NOT NULL DEFAULT 0")
         if "highest_price" not in trade_cols:
             db.execute("ALTER TABLE trades ADD COLUMN highest_price REAL")
-        for column in ("entry_index_price", "exit_index_price", "entry_delta", "exit_delta"):
+        for column in ("entry_index_price", "exit_index_price", "entry_delta", "exit_delta", "lowest_price"):
             if column not in trade_cols:
                 db.execute(f"ALTER TABLE trades ADD COLUMN {column} REAL")
+        if "entry_config_json" not in trade_cols:
+            db.execute("ALTER TABLE trades ADD COLUMN entry_config_json TEXT")
 
         # 2. order_intents table migration
         intent_cols = {row[1] for row in db.execute("PRAGMA table_info(order_intents)").fetchall()}
@@ -585,8 +594,30 @@ class StateStore:
         except Exception:      # analysis data must never block recording a trade
             return None, None
 
+    def _entry_config_json(self, position: Position) -> str | None:
+        """The settings snapshot stored with a new trade; never blocks or fails the write."""
+        try:
+            provider = self.entry_config
+            config = dict(provider(str(position.strategy_id)) or {}) if provider is not None else {}
+            if position.exit_plan:
+                config["exit_plan"] = position.exit_plan
+            config.setdefault("lots", position.lots)
+            return json.dumps(config, separators=(",", ":"), default=str)
+        except Exception:
+            return None
+
+    def _lowest_price(self, trade_id: str, exit_price: float | None) -> float | None:
+        try:
+            provider = self.price_extremes
+            low = (provider(str(trade_id)) or {}).get("low") if provider is not None else None
+            values = [float(v) for v in (low, exit_price) if v is not None and float(v) > 0]
+            return min(values) if values else None
+        except Exception:
+            return None
+
     def record_entry(self, position: Position, execution_mode: str) -> None:
         entry_index, entry_delta = self._context(position.strategy_id, position.security_id)
+        config_json = self._entry_config_json(position)
         with self._lock, self._connect() as db:
             db.execute("""
                 INSERT INTO trades
@@ -594,8 +625,9 @@ class StateStore:
                      lots, quantity, entry_time, entry_price, target_price,
                      hard_stop_price, tick_size, broker_order_id,
                      protective_order_id, status, strategy_id, product_type, remaining_quantity,
-                     entry_stage, highest_price, entry_index_price, entry_delta)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, ?)
+                     entry_stage, highest_price, entry_index_price, entry_delta, lowest_price,
+                     entry_config_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(trade_id) DO NOTHING
             """, (position.trade_id, position.opened_at.date().isoformat(), execution_mode,
                   position.side, position.security_id, position.symbol,
@@ -606,7 +638,7 @@ class StateStore:
                   position.strategy_id, position.product_type,
                   position.remaining_quantity or position.quantity,
                   position.entry_stage, position.highest_price or position.entry_price,
-                  entry_index, entry_delta))
+                  entry_index, entry_delta, position.entry_price, config_json))
 
     def record_exit(self, trade_id: str, result: TradeResult,
                     highest_price: float | None = None) -> None:
@@ -622,17 +654,20 @@ class StateStore:
                                  (trade_id,)).fetchone()
                 exit_index, exit_delta = (self._context(row["strategy_id"], row["security_id"])
                                           if row else (None, None))
+                lowest = self._lowest_price(trade_id, result.exit_fill.average_price)
                 db.execute("""
                     UPDATE trades SET exit_time=?, exit_price=?, exit_reason=?,
                         profit_loss=COALESCE(profit_loss, 0) + ?, status='CLOSED',
                         remaining_quantity=0,
                         highest_price=COALESCE(?, highest_price),
                         exit_index_price=COALESCE(?, exit_index_price),
-                        exit_delta=COALESCE(?, exit_delta)
+                        exit_delta=COALESCE(?, exit_delta),
+                        lowest_price=MIN(COALESCE(?, lowest_price, entry_price),
+                                         COALESCE(lowest_price, entry_price))
                     WHERE trade_id=? AND status='OPEN'
                 """, (result.exit_fill.timestamp.isoformat(),
                       result.exit_fill.average_price, result.reason,
-                      result.pnl, highest_price, exit_index, exit_delta, trade_id))
+                      result.pnl, highest_price, exit_index, exit_delta, lowest, trade_id))
 
     def clear_stale_trade(self, trade_id: str, strategy_id: str, *, reason: str) -> None:
         """Close only local state after an independently verified broker-flat exit."""
@@ -1001,6 +1036,79 @@ class StateStore:
             for row in rows:
                 row['exit_edits'] = edits.get(row['trade_id'], [])
         return rows
+
+    MOVE_BUCKETS = (("0", "Expiry day", 0, 0), ("1", "1 day", 1, 1), ("2-3", "2-3 days", 2, 3),
+                    ("4+", "4+ days", 4, 99))
+    _MONTHS = {m: i for i, m in enumerate(
+        "JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC".split(), 1)}
+
+    @classmethod
+    def days_to_expiry(cls, symbol: str, trading_date: str) -> int | None:
+        """Calendar days from the trade to its option's expiry, from a symbol such as
+        'NIFTY 01 DEC 26100 PUT' (the year comes from the trading date)."""
+        import re
+        match = re.search(r"\b(\d{1,2})[ -]([A-Z]{3})\b", str(symbol or "").upper())
+        if not match or match.group(2) not in cls._MONTHS:
+            return None
+        try:
+            traded = date.fromisoformat(str(trading_date)[:10])
+            expiry = date(traded.year, cls._MONTHS[match.group(2)], int(match.group(1)))
+        except ValueError:
+            return None
+        if expiry < traded - timedelta(days=200):        # a December trade on a January expiry
+            expiry = expiry.replace(year=expiry.year + 1)
+        days = (expiry - traded).days
+        return days if 0 <= days <= 60 else None
+
+    def move_reference(self, *, index: str, family: str, days: int = 30,
+                       execution_mode: str = "live", today: date | None = None) -> dict[str, Any]:
+        """How far past trades went in their favour, by days to expiry: a reference for
+        choosing a target. ``family`` is QS (Quick Scalp) or ST (the 5m + 3m Supertrend setups).
+
+        Best move = highest premium after entry minus the entry price, from closed trades.
+        Each bucket returns its sorted best moves so the page can show the hit rate of any
+        target the user types.
+        """
+        index = str(index or "NIFTY").upper()
+        family = str(family or "ST").upper()
+        suffix = "_EXISTING" if family == "QS" else "_INDEX_CONSENSUS"
+        days = max(5, min(int(days or 30), 120))
+        start = ((today or date.today()) - timedelta(days=days)).isoformat()
+        with self._connect() as db:
+            rows = db.execute("""
+                SELECT trading_date, symbol, entry_price, highest_price, exit_price
+                FROM trades
+                WHERE status='CLOSED' AND execution_mode=? AND trading_date>=?
+                  AND strategy_id LIKE ? AND strategy_id <> 'SENSEX_INDEX_CONSENSUS'
+                  AND symbol LIKE ? AND entry_price > 0 AND highest_price IS NOT NULL
+            """, (execution_mode, start, "%" + suffix, index + "%")).fetchall()
+        buckets = {key: dict(key=key, label=label, legs=0, premiums=[], moves=[])
+                   for key, label, _, _ in self.MOVE_BUCKETS}
+        for row in rows:
+            dte = self.days_to_expiry(row["symbol"], row["trading_date"])
+            if dte is None:
+                continue
+            key = next(k for k, _, lo, hi in self.MOVE_BUCKETS if lo <= dte <= hi)
+            bucket = buckets[key]
+            bucket["legs"] += 1
+            bucket["premiums"].append(float(row["entry_price"]))
+            bucket["moves"].append(round(max(0.0, float(row["highest_price"]) - float(row["entry_price"])), 1))
+
+        def median(values: list[float]) -> float | None:
+            ordered = sorted(values)
+            if not ordered:
+                return None
+            middle = len(ordered) // 2
+            return round(ordered[middle] if len(ordered) % 2 else (ordered[middle - 1] + ordered[middle]) / 2, 1)
+
+        out = []
+        for bucket in buckets.values():
+            out.append(dict(key=bucket["key"], label=bucket["label"], legs=bucket["legs"],
+                            median_move=median(bucket["moves"]),
+                            median_premium=median(bucket["premiums"]),
+                            moves=sorted(bucket["moves"])))
+        return dict(ok=True, index=index, family=family, execution_mode=execution_mode,
+                    since=start, days=days, legs=sum(b["legs"] for b in out), buckets=out)
 
     def performance_analytics(self, *, start: str | None = None,
                               end: str | None = None,

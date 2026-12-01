@@ -1387,31 +1387,25 @@ const until = async (page, fn, arg, timeout = 10000) => {
       await page.check("input[name=mode][value=paper]");
 
       // validation errors from the server are shown, not swallowed
-      await page.fill("#name", "Bad lots");
       await page.fill("#new_entry_lots", "0");
       await page.click("#deploy");
       await page.waitForSelector("#newErr.on");
       assert(/Lots must be between/.test(await page.textContent("#newErr")));
-      // empty name is caught client-side
-      await page.fill("#name", "");
-      await page.click("#deploy");
-      assert(
-        /Give the deployment a name/.test(await page.textContent("#newErr")),
-      );
+      // the name is generated from the settings, not typed
+      assert.equal(await page.locator("#name").count(), 0);
 
       // successful deploy -> appears paused in the list
-      await page.fill("#name", "My new scalp");
       await page.fill("#new_entry_lots", "2");
       await page.click("#deploy");
       await page.waitForSelector("#newOk.on");
       await until(page, () => document.querySelectorAll(".dep").length === 6);
-      const fresh = page.locator(".dep", { hasText: "My new scalp" });
+      const fresh = page.locator(".dep", { hasText: "Nifty QS · 2L" });
       assert(/PAUSED/.test(await fresh.textContent()));
       await fresh.locator("[data-a=start]").click();
       await until(page, () =>
         [...document.querySelectorAll(".dep")].some(
           (d) =>
-            /My new scalp/.test(d.textContent) &&
+            /Nifty QS · 2L/.test(d.textContent) &&
             d.querySelector("[data-a=pause]"),
         ),
       );
@@ -1423,7 +1417,7 @@ const until = async (page, fn, arg, timeout = 10000) => {
       await until(page, () =>
         [...document.querySelectorAll(".dep")].some(
           (d) =>
-            /My new scalp/.test(d.textContent) &&
+            /Nifty QS · 2L/.test(d.textContent) &&
             /Lots\s*5/.test(d.textContent),
         ),
       );

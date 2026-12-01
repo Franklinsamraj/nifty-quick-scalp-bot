@@ -78,6 +78,14 @@ The dashboard shows all six strategies, their entry checks, shared open
 positions, partial/trailing controls, trade history, order audit, global entry
 policy and connection controls. Settings are editable while flat; open
 positions have separate target, partial-exit and trailing controls.
+
+Since 1 Dec 2026 the two setups, Quick Scalp (09:15 high + VWAP) and ST aligned (index
+5m + 3m Supertrend), run as deployments created on the Strategies page. The built-in
+Quick Scalp and N2 are parked templates that take no entries. Up to 5 deployments can
+run live. A deployment's name is generated from its settings (for example `Nifty ST · 3L ·
+ITM3 · T +10 all · trail 5m · no SL`) and follows every settings change. Each trade stores
+the settings it was opened with and its lowest premium after entry. The create form shows
+the median best move after entry by days to expiry, with the hit rate of the target you type.
 Replay, the duplicate MA strategy and archived S5 have been removed.
 Historical trade records are retained.
 

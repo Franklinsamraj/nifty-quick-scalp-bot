@@ -62,6 +62,22 @@ details.retired div{padding:6px 0;font-size:13px}
 .phead h2{margin:0}
 #newToggle{display:none}
 .nm{display:block}
+.autoname{border:1px dashed var(--border);border-radius:10px;padding:8px 10px;font-weight:700;font-size:13px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;min-height:20px}
+.dim{color:var(--muted);font-weight:400}
+/* reference for choosing a target: how far past trades went in their favour, by days to expiry */
+.mref{border:1px solid var(--border);border-radius:12px;padding:8px 10px;margin:10px 0;font-size:12.5px}
+.mref[hidden]{display:none}
+.mref h4{margin:0 0 4px;font-size:12px;text-transform:uppercase;letter-spacing:.5px;color:var(--muted)}
+.mref table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.mref{overflow-x:auto}
+.mref th,.mref td{text-align:right;padding:3px 4px;border-bottom:1px solid var(--border);white-space:nowrap}
+.mref th{white-space:normal;vertical-align:bottom}
+.mref th:first-child,.mref td:first-child{text-align:left}
+.mref th{font-size:11px;color:var(--muted);font-weight:600}
+.mref td.lo{color:var(--down,#e5484d)}.mref td.hi{color:var(--up,#22c55e)}
+.mref p{margin:6px 0 0;color:var(--muted);font-size:11.5px}
+.bi{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;padding:6px 0}
+.bi .btn{padding:4px 10px;font-size:12px}
 body.landscape .top,body.landscape main{max-width:none}
 body.landscape main{grid-template-columns:minmax(330px,400px) minmax(0,1fr)}
 body.landscape main.form-collapsed{grid-template-columns:auto minmax(0,1fr)}
@@ -133,23 +149,24 @@ body.landscape .dep .actions .btn{padding:5px 9px;font-size:12.5px;border-radius
   </nav>
 </div>
 <main>
-  <div class="notice"><b>Paper</b> variations use live market data with simulated fills and never place orders. <b>Live</b> variations place real orders: they need a confirmation, start paused, count toward the live P&amp;L lock, and are capped (<span id="liveCaps">3 live · 10 lots each</span>). Live N2 variations with identical entry settings share <b>one combined entry order</b> to save brokerage; each still gets its own position, stop and exit plan. Entry windows follow each strategy's built-in rules.</div>
+  <div class="notice"><b>Paper</b> variations use live market data with simulated fills and never place orders. <b>Live</b> variations place real orders: they need a confirmation, start paused, count toward the live P&amp;L lock, and are capped (<span id="liveCaps">5 live · 10 lots each</span>). Live N2 variations with identical entry settings share <b>one combined entry order</b> to save brokerage; each still gets its own position, stop and exit plan. Entry windows follow each strategy's built-in rules.</div>
 
   <section class="panel" id="newPanel" aria-labelledby="new-h">
     <div class="phead"><h2 id="new-h">New deployment</h2><button class="btn" id="newToggle" type="button" aria-controls="newPanel" aria-expanded="true">Hide form</button></div>
-    <p class="hint">Pick a strategy, name it and set its parameters. It starts paused so you can check it first.</p>
+    <p class="hint">Pick a strategy and set its size, target and exits. The system names it from those settings, and every trade keeps a copy of them for reviews. It starts paused so you can check it first.</p>
     <div class="types" id="types" role="radiogroup" aria-label="Strategy type"></div>
-    <div class="nm"><div><label for="name">Name</label>
-    <input type="text" id="name" maxlength="40" placeholder="e.g. Nifty scalp · 2 lots · tight stop" autocomplete="off"></div>
+    <div class="nm"><div><label>Name <small class="dim">set from the settings</small></label>
+    <div class="autoname" id="autoName" aria-live="polite">—</div></div>
     <div><label>Mode</label>
     <div class="mode" id="modeBox"><label><input type="radio" name="mode" value="paper" checked> Paper</label><label><input type="radio" name="mode" value="live"> Live <span class="pill live">real orders</span></label></div></div></div>
+    <div class="mref" id="moveRef" hidden></div>
     <div class="fields" id="newFields"></div>
     <div class="err" id="newErr" role="alert"></div><div class="ok-msg" id="newOk" role="status"></div>
     <div class="actions"><button class="btn primary" id="deploy" type="button">Deploy to paper</button><button class="btn" id="reset" type="button">Reset form</button></div>
   </section>
 
   <section class="panel" aria-labelledby="list-h">
-    <div class="cap"><h2 id="list-h" style="margin:0">Deployments</h2><span class="pill" id="cap">0 of 6 active</span></div>
+    <div class="cap"><h2 id="list-h" style="margin:0">Deployments</h2><span class="pill" id="cap">0 of 10 active</span></div>
     <div class="dfilters" id="dfilters">
       <div class="drow"><div class="fchips" id="fBook" role="group" aria-label="Book"></div><div class="fchips" id="fState" role="group" aria-label="State"></div>
         <div class="vswitch" id="fView" role="group" aria-label="View"><button type="button" data-v="cards">Cards</button><button type="button" data-v="table">Table</button></div></div>
@@ -159,12 +176,13 @@ body.landscape .dep .actions .btn{padding:5px 9px;font-size:12.5px;border-radius
     </div>
     <div id="list"></div>
     <details class="retired" id="retiredBox" hidden><summary id="retiredSum">Retired</summary><div id="retired"></div></details>
+    <details class="retired" id="builtinBox" hidden><summary id="builtinSum">Built-in strategies</summary><p class="hint">The built-in Quick Scalp and N2 are templates: parked, they take no entries and stay off the dashboard. Run them as deployments instead. A parked one that still holds a position keeps managing it.</p><div id="builtins"></div></details>
   </section>
 </main>
 <script>
 (function(){
 'use strict';
-var DATA={types:{},params:{},deployments:[],max:6}, status=null, selected=null, editOpen={}, armed={}, busy=false;
+var DATA={types:{},params:{},deployments:[],max:10}, status=null, selected=null, editOpen={}, armed={}, busy=false;
 function $(id){return document.getElementById(id)}
 function esc(v){return String(v==null?'':v).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
 function num(v){var n=Number(v);return Number.isFinite(n)?n:null}
@@ -184,7 +202,7 @@ function applyLayout(){
   $('newToggle').setAttribute('aria-expanded',collapsed?'false':'true');
 }
 $('layout').addEventListener('click',function(e){var b=e.target.closest('button[data-l]');if(!b)return;layout=b.getAttribute('data-l');try{localStorage.setItem('strategy-layout',layout)}catch(x){}applyLayout()});
-$('newToggle').addEventListener('click',function(){newCollapsed=!newCollapsed;try{localStorage.setItem('strategy-new-collapsed',newCollapsed?'1':'0')}catch(x){}applyLayout();if(!newCollapsed)$('name').focus()});
+$('newToggle').addEventListener('click',function(){newCollapsed=!newCollapsed;try{localStorage.setItem('strategy-new-collapsed',newCollapsed?'1':'0')}catch(x){}applyLayout();if(!newCollapsed){var first=$('newFields').querySelector('input,select');if(first)first.focus()}});
 applyLayout();
 function getTheme(){try{return localStorage.getItem('algo-theme')}catch(e){return null}}
 function applyTheme(t){var r=document.documentElement;if(t==='light'||t==='dark'||t==='midnight')r.setAttribute('data-theme',t);else r.removeAttribute('data-theme')}
@@ -266,6 +284,46 @@ function renderNewFields(keepValues){
   var vals=keepValues?safeRead($('newFields')):defaults(selected);
   $('newFields').innerHTML=(DATA.params[selected]||[]).map(function(p){return fieldHtml('new',p,vals[p.key]!=null?vals[p.key]:p.default)}).join('');
   applyShowIf($('newFields'));
+  formChanged();loadMoveRef();
+}
+/* ---------- generated name + move reference for the new deployment ---------- */
+var nameTimer=null,nameSeq=0;
+function previewName(){
+  var params;try{params=readFields($('newFields'))}catch(e){return}
+  var seq=++nameSeq;
+  call('POST','/api/deployments/name-preview',{type:selected,params:params}).then(function(r){if(seq===nameSeq)$('autoName').textContent=r.name||'—'}).catch(function(){});
+}
+function formChanged(){clearTimeout(nameTimer);nameTimer=setTimeout(previewName,250);renderMoveRef()}
+$('newFields').addEventListener('input',formChanged);$('newFields').addEventListener('change',formChanged);
+var MOVE=null,moveKey='';
+function loadMoveRef(){
+  if(!selected)return;
+  var index=/SENSEX/.test(selected)?'SENSEX':'NIFTY',family=/^QS_/.test(selected)?'QS':'ST',key=index+'|'+family;
+  if(key===moveKey&&MOVE){renderMoveRef();return}
+  moveKey=key;MOVE=null;
+  fetch('/api/move-reference?index='+index+'&family='+family+'&days=30',{cache:'no-store'}).then(function(r){return r.ok?r.json():null})
+    .then(function(j){if(moveKey===key){MOVE=j;renderMoveRef()}}).catch(function(){});
+}
+// The target the form would book first, in points: the first points level of the ladder, else the final target.
+function formTarget(){
+  var root=$('newFields'),row=root.querySelector('[data-row]');
+  if(row){var trig=row.querySelector('[data-l="trigger"]').value,v=Number(row.querySelector('[data-l="value"]').value);if(trig==='points'&&v>0)return v}
+  var t=root.querySelector('[data-k="target_points"]'),pc=root.querySelector('[data-k="target_percent"]');
+  if(pc&&Number(pc.value)>0)return null;
+  return t&&Number(t.value)>0?Number(t.value):null;
+}
+function renderMoveRef(){
+  var box=$('moveRef');
+  if(!MOVE||!MOVE.ok||!MOVE.legs){box.hidden=!MOVE||!MOVE.ok;if(MOVE&&MOVE.ok)box.innerHTML='<h4>Best move after entry</h4><p>No closed '+esc(MOVE.index)+' '+(MOVE.family==='QS'?'Quick Scalp':'ST')+' trades in the last '+esc(MOVE.days)+' days yet.</p>';return}
+  var t=formTarget();
+  var rows=MOVE.buckets.filter(function(b){return b.legs}).map(function(b){
+    var hit=t!=null?Math.round(100*b.moves.filter(function(m){return m>=t}).length/b.legs):null;
+    return '<tr><td>'+esc(b.label)+'</td><td>'+b.legs+'</td><td>'+(b.median_premium!=null?'₹'+esc(b.median_premium):'—')+'</td><td><b>'+esc(b.median_move)+'</b> pts</td>'+
+      (t!=null?'<td class="'+(hit<60?'lo':hit>=80?'hi':'')+'">'+hit+'%</td>':'')+'</tr>'}).join('');
+  box.innerHTML='<h4>Best move after entry · '+esc(MOVE.index)+' '+(MOVE.family==='QS'?'Quick Scalp':'ST aligned')+' · live, last '+esc(MOVE.days)+' days</h4>'+
+    '<table><thead><tr><th>Days to expiry</th><th>Trades</th><th>Premium</th><th>Median best move</th>'+(t!=null?'<th>Reached +'+esc(t)+'</th>':'')+'</tr></thead><tbody>'+rows+'</tbody></table>'+
+    '<p>Best move = highest premium after entry − entry price. A target the market reaches less often turns more trades into trail or stop exits. '+(t==null?'Enter a points target to see how often it was reached.':'')+'</p>';
+  box.hidden=false;
 }
 ['change','input'].forEach(function(t){document.addEventListener(t,function(e){var root=e.target.closest&&e.target.closest('.fields');if(root)applyShowIf(root)})});
 document.addEventListener('change',function(e){var sel=e.target;if(!sel.matches||!sel.matches('[data-l="trigger"]'))return;
@@ -278,18 +336,17 @@ function syncMode(){var live=currentMode()==='live';$('deploy').textContent=live
 $('modeBox').addEventListener('change',syncMode);
 function safeRead(root){try{return readFields(root)}catch(e){return defaults(selected)}}
 $('types').addEventListener('change',function(e){if(e.target.name==='type'){selected=e.target.value;renderTypes()}});
-$('reset').addEventListener('click',function(){$('name').value='';renderNewFields(false);msg('newErr','');msg('newOk','')});
+$('reset').addEventListener('click',function(){renderNewFields(false);msg('newErr','');msg('newOk','')});
 function msg(id,text){var el=$(id);el.textContent=text||'';el.className=(id==='newOk'?'ok-msg':'err')+(text?' on':'')}
 $('deploy').addEventListener('click',function(){
   msg('newErr','');msg('newOk','');
-  var params,name=$('name').value.trim();
-  if(!name){msg('newErr','Give the deployment a name');return}
+  var params,name=$('autoName').textContent;
   try{params=readFields($('newFields'))}catch(e){msg('newErr',e.message);return}
-  var mode=currentMode(),body={type:selected,name:name,mode:mode,params:params};
+  var mode=currentMode(),body={type:selected,mode:mode,params:params};
   if(mode==='live'){if(!window.confirm('Deploy "'+name+'" to LIVE? It places real orders once you press Start.'))return;body.confirm='LIVE'}
   var b=$('deploy');b.disabled=true;
   call('POST','/api/deployments',body).then(function(r){
-    msg('newOk',r.message||'Deployed');$('name').value='';return load();
+    msg('newOk',r.message||'Deployed');return load();
   }).catch(function(e){msg('newErr',e.message)}).then(function(){b.disabled=false});
 });
 
@@ -459,6 +516,27 @@ function alert2(art,text){
   if(art.tagName==='TR'){var tr=document.createElement('tr'),td=document.createElement('td');td.colSpan=11;td.innerHTML='<div class="err on"></div>';td.firstChild.textContent=text;tr.appendChild(td);art.parentNode.insertBefore(tr,art.nextSibling);setTimeout(function(){tr.remove()},6000);return}
   var el=art.querySelector('[data-err]');if(el){el.textContent=text;el.className='err on';art.querySelector('[data-edit]').className='edit on'}else{var n=document.createElement('div');n.className='err on';n.textContent=text;art.appendChild(n);setTimeout(function(){n.remove()},6000)}}
 
+/* ---------- built-in strategies: parked templates, or listed again on request ---------- */
+var BUILTINS=[['EXISTING','existing_strategy','Nifty Quick Scalp'],['SENSEX_EXISTING','sensex_existing_strategy','Sensex Quick Scalp'],
+  ['NIFTY_INDEX_CONSENSUS','index_consensus_strategy','Nifty Supertrend (N2)']];
+function renderBuiltins(){
+  if(!status||!status.parked_builtins){$('builtinBox').hidden=true;return}
+  var parked=status.parked_builtins,n=0;
+  $('builtins').innerHTML=BUILTINS.map(function(b){
+    var s=status[b[1]]||{},isParked=parked.indexOf(b[0])>=0;if(isParked)n++;
+    return '<div class="bi" data-bid="'+esc(b[0])+'"><b>'+esc(b[2])+'</b><span class="pill">'+(isParked?'parked':'listed')+'</span>'+
+      (s.position?'<span class="pill warn">holds a position</span>':'')+
+      '<button class="btn" type="button" data-b="'+(isParked?'unpark':'park')+'">'+(isParked?'Unpark (comes back paused)':'Park')+'</button></div>'}).join('');
+  $('builtinSum').textContent='Built-in strategies ('+n+' of '+BUILTINS.length+' parked)';
+  $('builtinBox').hidden=false;
+}
+$('builtins').addEventListener('click',function(e){
+  var b=e.target.closest('button[data-b]');if(!b)return;
+  var id=b.closest('[data-bid]').getAttribute('data-bid'),cmd=b.getAttribute('data-b');
+  b.disabled=true;
+  call('POST','/api/builtins/'+encodeURIComponent(id)+'/'+cmd).then(load).catch(function(x){window.alert(x.message)});
+});
+
 /* ---------- data ---------- */
 function load(){
   return Promise.all([fetch('/api/deployments',{cache:'no-store'}).then(function(r){if(!r.ok)throw new Error(r.status);return r.json()}),
@@ -468,6 +546,7 @@ function load(){
     if(!$('types').children.length){renderTypes();syncMode()}
     openFromHash();
     renderList();
+    renderBuiltins();
     focusHashTarget();
   }).catch(function(){});
 }

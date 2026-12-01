@@ -394,3 +394,32 @@ Since then the following rules apply:
   share that clock). A Quick Scalp step that would wait for that gap is skipped until a later
   timer pass instead of sleeping on the trading thread. It logs "Prepare of ... waits N s for
   Dhan's option-chain spacing".
+
+## Deployments: generated names and parked built-ins (1 Dec 2026)
+
+The trader runs two setups: Quick Scalp (09:15 high + VWAP) and ST aligned (index 5m + 3m
+Supertrend), for Nifty and Sensex. They now all run as deployments.
+
+- **Built-ins parked.** `EXISTING`, `SENSEX_EXISTING` and `NIFTY_INDEX_CONSENSUS` are parked
+  templates. The first start with this code parks all three and saves the choice in
+  `runtime_settings` (`system`, `PARKED_BUILTINS`). A parked built-in takes no entries
+  (`check_can_enter` returns `BUILTIN_PARKED`) and is hidden on `/updated`, unless it still holds
+  a position. A parked built-in with a position keeps managing it until flat. To bring one back,
+  use Strategies → Built-in strategies → Unpark. It comes back paused.
+- **Live cap 5** (was 3), 10 active in all. The 10 lots per deployment and 30 lots per combined
+  order caps are unchanged.
+- **After the first deploy with this change**, create the Quick Scalp and N2 setups you want as
+  deployments (paper first, then a live copy). Then press Start: deployments, like everything
+  else, start paused after a restart.
+- **Names are generated** from the settings and follow every change. The first start renames
+  existing deployments once, and the typed name is kept in the spec's `previous_names`. Every
+  settings save logs `DEPLOYMENT_UPDATED` with before/after values. Every rename logs
+  `DEPLOYMENT_RENAMED`.
+- **Per-trade review data:** `trades.entry_config_json` (the settings at entry) and
+  `trades.lowest_price` (the lowest premium since entry, written at exit).
+
+```bash
+# settings each trade was opened with, today
+sqlite3 -readonly /opt/nifty-quick-scalp/runtime/quick_scalp_live.sqlite3 \
+  "select strategy_id, substr(entry_time,12,8), json_extract(entry_config_json,'$.name') from trades where trading_date=date('now','localtime')"
+```
