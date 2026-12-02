@@ -549,7 +549,30 @@ details.today>summary h2::after{content:' ▾';font-size:11px}details.today:not(
 .tp-acts{display:flex;flex-wrap:wrap;gap:6px;align-items:center;border-top:1px dashed var(--border);padding-top:7px}
 .tp-acts .grow{flex:1}
 .tp-acts .btn.danger{font-weight:800}
-.tpcard{grid-column:1/-1;min-width:0}
+/* An expanded open trade is one full-width block: its panel | entry conditions | nearest exit and next
+   profit booking, then controls, exit forms, OI and today's trades. The card's table wrappers and the card
+   itself are display:contents, so its parts are items of this grid. Its own P&L line, held-strike chart and
+   position box repeat the panel, so they are not shown (and the chart is not drawn). */
+#tradeGrid .tpexp{grid-column:1/-1;min-width:0;display:grid;gap:10px 14px;align-items:start;
+  grid-template-columns:minmax(380px,1fr) minmax(0,1.1fr) minmax(0,1fr);
+  grid-template-areas:"panel conds mon" "acts acts acts" "xedit xedit xedit" "oi oi oi" "trades trades trades";
+  border:1px solid color-mix(in srgb,var(--accent) 35%,var(--border));border-radius:16px;padding:10px;background:var(--bg)}
+#tradeGrid .tpexp>.tpanel{grid-area:panel;max-width:none}
+#tradeGrid .tpexp .stwrap,#tradeGrid .tpexp .stbl,#tradeGrid .tpexp tbody,#tradeGrid .tpexp tr.sxrow,
+#tradeGrid .tpexp tr.sxrow>td,#tradeGrid .tpexp .stbl tr.sxrow .card.inpos{display:contents}
+#tradeGrid .tpexp .stbl tr.sxrow .card.inpos>.bar,#tradeGrid .tpexp .stbl tr.sxrow .card.inpos>.ch,
+#tradeGrid .tpexp .stbl tr.sxrow .card.inpos>.pnl,#tradeGrid .tpexp .stbl tr.sxrow .card.inpos>.mini,
+#tradeGrid .tpexp .stbl tr.sxrow .card.inpos>.posbox{display:none}
+#tradeGrid .tpexp .stbl tr.sxrow .card.inpos>.conds{margin:0!important;min-width:0}
+#tradeGrid .tpexp .stbl tr.sxrow .card.inpos>.mon{padding:0;min-width:0}
+#tradeGrid .tpexp .stbl tr.sxrow .card.inpos>.acts{padding:8px 2px 0}
+#tradeGrid .tpexp .stbl tr.sxrow .card.inpos>.xedit{padding:0 2px}
+#tradeGrid .tpexp .stbl tr.sxrow .card.inpos>.oiw{margin:0 2px}
+#tradeGrid .tpexp .stbl tr.sxrow .card.inpos>.trades{margin:0 2px}
+@media (max-width:1400px){#tradeGrid .tpexp{grid-template-columns:minmax(340px,1fr) minmax(0,1fr);
+  grid-template-areas:"panel mon" "panel conds" "acts acts" "xedit xedit" "oi oi" "trades trades"}}
+@media (max-width:900px){#tradeGrid .tpexp{grid-template-columns:minmax(0,1fr);
+  grid-template-areas:"panel" "mon" "conds" "acts" "xedit" "oi" "trades"}}
 .tpanel{container-type:inline-size}
 @container (max-width:600px){.tp-kv{grid-template-columns:repeat(3,minmax(0,1fr))}}
 .stwrap{overflow-x:auto}
@@ -1250,6 +1273,8 @@ function renderOi(c,m){
 function dropMini(c){if(c.mini){try{c.mini.chart.remove()}catch(e){}c.mini=null}}
 function renderMini(c,m){
   var host=f(c,'mini'),p=m.pos;
+  // An expanded open trade shows its panel instead of this chart: don't draw (or keep) it.
+  if(c.el.closest&&c.el.closest('.tpexp')){if(c.mini)dropMini(c);if(!host.hidden){host.innerHTML='';host.hidden=true}return}
   if(!p||!p.security_id||!window.LightweightCharts){if(c.mini||!host.hidden){dropMini(c);host.innerHTML='';host.hidden=true}return}
   if(!c.el.isConnected)return;                 // drawn once the row is expanded
   var sec=String(p.security_id),st=stParams(m),stKey=st?st.join(','):'';
@@ -1879,21 +1904,27 @@ function renderTradePanel(m){
 }
 function renderOpenTrades(list){
   tradeModels=list;TRADE_KEYS={};
-  var sec=$('tradeSec'),grid=$('tradeGrid'),seq=[],cardEls=[],lots=0,fl=0;
+  var sec=$('tradeSec'),grid=$('tradeGrid'),seq=[],expanded=[],lots=0,fl=0;
   sec.hidden=!list.length;
   list.forEach(function(m){
-    var id=m.def.key,t=renderTradePanel(m);TRADE_KEYS[id]=1;seq.push(t.el);
+    var id=m.def.key,t=renderTradePanel(m);TRADE_KEYS[id]=1;
     lots+=openLots(m.pos);fl+=num(m.floating)||0;
     if(OPEN_ROWS[id]){
-      updateCard(m);
-      if(!t.x){t.x=document.createElement('div');t.x.className='tpcard';
+      // Expanded: the panel and the card share one full-width block (first, above the other panels).
+      if(!t.x){t.x=document.createElement('div');t.x.className='tpexp';t.x.setAttribute('data-key',id);
         t.x.innerHTML='<div class="stwrap"><table class="stbl"><tbody><tr class="sxrow"><td></td></tr></tbody></table></div>'}
+      if(t.el.parentNode!==t.x)t.x.insertBefore(t.el,t.x.firstChild);
+      updateCard(m);
       var cell=t.x.querySelector('td'),el=cards[id].el;if(el.parentNode!==cell)cell.appendChild(el);
-      cardEls.push(t.x);                 // under all the panels, so they stay side by side
-    }else if(t.x){if(cards[id]&&t.x.contains(cards[id].el)){cards[id].el.remove();delete cards[id]}t.x.remove();t.x=null}
+      expanded.push(t.x);
+    }else{
+      if(t.x){if(cards[id]&&t.x.contains(cards[id].el)){cards[id].el.remove();delete cards[id]}
+        if(t.el.parentNode===t.x)grid.appendChild(t.el);t.x.remove();t.x=null}
+      seq.push(t.el);                    // collapsed panels sit side by side
+    }
   });
   Object.keys(tpanels).forEach(function(k){if(!TRADE_KEYS[k]){tpanels[k].el.remove();if(tpanels[k].x)tpanels[k].x.remove();delete tpanels[k]}});
-  seq=seq.concat(cardEls);seq.forEach(function(el,i){placeAt(grid,el,i)});
+  seq=expanded.concat(seq);seq.forEach(function(el,i){placeAt(grid,el,i)});
   setCls(sec,'dcol'+(fl>0?' pwin':fl<0?' ploss':''));
   setText($('tradeCount'),String(list.length));
   setHtml($('tradeSum'),list.length?esc(lots+' lot'+(lots===1?'':'s'))+' · floating <b class="'+cls(fl)+'">'+esc(sgn(fl))+'</b>':'');
