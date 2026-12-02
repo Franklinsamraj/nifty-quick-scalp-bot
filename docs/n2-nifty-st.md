@@ -145,6 +145,15 @@ refuse the +3 s attempt, so orders went at +6 s, and when the estimate was still
 pending, not at all that minute (45 refusals on 18 Nov 2026). Dhan's RMS still
 rejects an order the account cannot fund.
 
+When premium × quantity is more than the balance, no order is sent. Since 2 Dec 2026
+that signal is skipped and the deployment may enter again from the next minute. It no
+longer pauses until Resume (`FUNDS_ENTRY_SKIPPED`; first skip alerted, then at most
+once per 15 min). A target re-entry right after an exit waits for a balance read
+taken after its sell. Within 5 s of the sell, a still-short balance is retried on the
+next read, because Dhan credits the sale a moment after the fill. On 2 Dec those
+re-entries had paused (12:38:20, ₹5,649 shown available) and needed a manual Resume.
+A Dhan RMS rejection still pauses.
+
 After a partial exit, percentage mode restores at most the original filled lot
 count. Each add is capped by the selected percentage of funds currently
 available. A full-close reentry sizes a new position from current funds. Fixed

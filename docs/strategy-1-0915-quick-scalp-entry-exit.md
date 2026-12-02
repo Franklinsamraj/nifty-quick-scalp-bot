@@ -11,7 +11,16 @@ Canonical entry/exit specification. Nifty and Sensex cards keep independent sett
   candles usually load in the background, so the first attempt can fail; it
   is retried every second (for up to 30 s) and Quick Scalp's finished prepare
   is kept between attempts. Before 19 Nov 2026 the retry was every 10 s, which
-  held Quick Scalp entries until about 09:16:33 on most mornings.
+  held Quick Scalp entries until about 09:16:33 on most mornings. Until 2 Dec 2026
+  the shared entry gate also refused these early signals (`FEED_RECOVERY_OR_STALE_DATA`)
+  until the whole prepare and its backfill finished. The built-in Quick Scalp now
+  passes that check on a connected feed while the rest of the prepare runs. Quick
+  Scalp deployments are prepared after the full 09:16 setup.
+- A live entry whose estimated premium is more than the available balance is skipped,
+  not paused: no order is sent and the side may enter again from the next minute.
+  Within 5 s of one of the bot's own sells it retries on the next balance read
+  instead, because Dhan credits the sale a moment after the fill. A Dhan RMS
+  rejection still pauses the card until Resume.
 - The worker must be prepared, resumed, and supplied by healthy/backfilled feeds. Emergency halt, global entry policy, P/L locks, position-conflict policy, and live funds checks must permit entry.
 - A selected strike is not changed while its position is open. A new entry is not allowed in the same clock minute as the preceding exit.
 

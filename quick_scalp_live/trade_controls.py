@@ -2,7 +2,11 @@
 from __future__ import annotations
 
 import math
-from datetime import timedelta
+import time as time_module
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+IST = ZoneInfo("Asia/Kolkata")
 
 from .indicators import calculate_supertrend
 
@@ -20,6 +24,7 @@ def _qs_st_rule(value, label):
     return rule
 from .session_exits import late_session, option_pair_exit, LATE_EXIT_RULE
 from . import exit_ladder, tick_age
+from .broker import is_local_funds_shortfall
 
 
 def integer(value, label, minimum=0, maximum=100):
@@ -174,11 +179,18 @@ class TradeControls:
         state['target_exit'] = target_hit
         self._save_entry_cycle(state)
 
+    FUNDS_SKIP_ALERT_SECONDS = 15 * 60
+
     def pause_for_funds(self, error):
+        """Handle a live entry refused for funds. Returns True when the caller should
+        not send another Telegram alert (a repeat skip within 15 minutes)."""
         message = str(error).lower()
         if self.mode != 'live' or not any(term in message for term in
                 ('insufficient fund', 'insufficient balance', 'funds unavailable')):
-            return
+            return False
+        if is_local_funds_shortfall(error):
+            return self._skip_for_funds(error)
+        # Dhan refused an order it was sent, or the balance could not be read: pause.
         self.manual_paused = True
         strategy = getattr(self, 'strategy', None)
         if strategy is not None and hasattr(strategy, 'manual_paused'):
@@ -187,6 +199,29 @@ class TradeControls:
             self.persist_runtime()
         self.store.event('WARNING', 'FUNDS_ENTRY_PAUSED', strategy_id=self.strategy_id,
                          error=str(error), resume='Explicit Resume required after checking funds')
+        return False
+
+    def _skip_for_funds(self, error):
+        """The bot's own premium check found the balance short; no order was sent.
+        Skip this signal and allow entries again from the next minute, without a pause."""
+        now = datetime.now(IST)
+        retry_at = now.replace(second=0, microsecond=0) + timedelta(minutes=1)
+        self.funds_retry_at = retry_at
+        if self.is_s1 and getattr(self, 'entry_resume_at', None) is not None:
+            # Quick Scalp checks every tick; this keeps it quiet until the next minute.
+            self.entry_resume_at = max(self.entry_resume_at, retry_at)
+        stamp = time_module.monotonic()
+        last_alert = self.__dict__.get('_funds_skip_alerted_at')
+        quiet = last_alert is not None and stamp - last_alert < self.FUNDS_SKIP_ALERT_SECONDS
+        if not quiet:
+            self._funds_skip_alerted_at = stamp
+        self.store.event('WARNING', 'FUNDS_ENTRY_SKIPPED', strategy_id=self.strategy_id,
+                         error=str(error), retry_at=retry_at.isoformat())
+        return quiet
+
+    def funds_retry_pending(self, now=None):
+        retry_at = self.__dict__.get('funds_retry_at')
+        return retry_at is not None and (now or datetime.now(IST)) < retry_at
 
     @property
     def is_s1(self):

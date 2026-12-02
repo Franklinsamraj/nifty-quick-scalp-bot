@@ -89,6 +89,12 @@ the median best move after entry by days to expiry, with the hit rate of the tar
 Replay, the duplicate MA strategy and archived S5 have been removed.
 Historical trade records are retained.
 
+Since 2 Dec 2026, a live entry whose premium is more than the available balance is skipped
+and may enter again from the next minute. No order is sent, and it no longer pauses until
+Resume. Within 5 s of one of the bot's own sells, the entry instead retries on the next
+balance read, because Dhan credits the sale a moment after the fill. A Dhan RMS rejection
+still pauses. Resume and Pause commands are logged (`STRATEGY_RESUMED` / `STRATEGY_PAUSED`).
+
 The dashboard daily and position P/L locks are trailing floors, not profit
 targets. A new floor must be below the current running P/L. For example, at
 ₹6,000 a ₹5,000 floor is valid and exits if P/L falls back to ₹5,000; at

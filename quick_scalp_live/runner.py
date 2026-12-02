@@ -460,7 +460,21 @@ class TradingBot:
             LOG.warning("[%s] Restoring live mode for saved open position",
                         worker.strategy_id)
 
-    def check_can_enter(self, requesting_strategy_id: str, side: Side) -> tuple[bool, str]:
+    def _check_can_enter_before_prepare(self, requesting_strategy_id: str,
+                                        side: Side) -> tuple[bool, str]:
+        """The entry gate for built-in Quick Scalp's 09:16 fast path (see _handle_tick)."""
+        return self.check_can_enter(requesting_strategy_id, side, qs_fast_path=True)
+
+    def _qs_fast_path_feed_ok(self) -> bool:
+        """Before the 09:16 prepare finishes, the bot-wide feed flags stay unsafe until the
+        backfill that follows it. Quick Scalp's own prepare already loaded its candles from
+        Dhan, so it may trade on a connected feed. Its worker still waits out a reconnect
+        (entry_resume_at), and every other gate below still applies."""
+        return (not getattr(self, "prepared", False)
+                and bool(getattr(getattr(self, "market_feed", None), "connected", False)))
+
+    def check_can_enter(self, requesting_strategy_id: str, side: Side, *,
+                        qs_fast_path: bool = False) -> tuple[bool, str]:
         """Cross-strategy validation: global risk and directional conflicts."""
         if getattr(self, "operational_halted", False):
             return False, "OPERATIONAL_HALT_ACTIVE"
@@ -471,7 +485,8 @@ class TradingBot:
             return False, "PAUSED_AFTER_RESTART"
         if requesting_strategy_id in getattr(self, "_parked_builtins", set()):
             return False, "BUILTIN_PARKED"
-        if not getattr(self, "feed_safe", True) or getattr(self, "needs_backfill", False):
+        if ((not getattr(self, "feed_safe", True) or getattr(self, "needs_backfill", False))
+                and not (qs_fast_path and self._qs_fast_path_feed_ok())):
             return False, "FEED_RECOVERY_OR_STALE_DATA"
         # An entry is a market order priced off the tick: never act on one that waited in the
         # queue longer than FRESH_TICK_SECONDS (the policy may set a lower limit, not a higher one).
@@ -487,6 +502,10 @@ class TradingBot:
         requesting_mode = getattr(requesting_worker, "mode", self.settings.mode)
         if requesting_mode == 'live' and self.store.has_unknown_execution(requesting_strategy_id):
             return False, 'PREVIOUS_ORDER_OUTCOME_UNCONFIRMED'
+        funds_retry = getattr(requesting_worker, 'funds_retry_pending', None)
+        if requesting_mode == 'live' and callable(funds_retry) and funds_retry():
+            # The last signal found the balance short (no order sent): wait for the next minute.
+            return False, 'FUNDS_SHORT_RETRY_NEXT_MINUTE'
         if (requesting_worker is not None
                 and hasattr(requesting_worker, 'pause_after_alternating_losses')
                 and requesting_worker.pause_after_alternating_losses()):
@@ -2201,9 +2220,11 @@ class TradingBot:
             try:
                 try:
                     before = self._exit_settings_snapshot()
+                    paused_before = self._paused_snapshot()
                     result = self._handle_control(action, payload)
                     if result.get('ok', True) is not False:
                         self._record_exit_edits(before, action, payload)
+                    self._record_pause_changes(paused_before, action, payload)
                     if result.get('ok'):
                         self.store.save_runtime_settings('system', {
                             worker.strategy_id: worker.mode for worker in self._all_workers()
@@ -3250,6 +3271,37 @@ class TradingBot:
             LOG.warning('Exit settings snapshot skipped: %s', exc)
         return out
 
+    def _paused_snapshot(self) -> dict[str, bool]:
+        """Whether each strategy is held from new entries (its own pause or the restart pause)."""
+        try:
+            restart = getattr(self, '_restart_paused_strategy_ids', set())
+            return {worker.strategy_id: bool(getattr(worker, 'manual_paused', False)
+                                             or worker.strategy_id in restart)
+                    for worker in self._all_workers()}
+        except Exception as exc:          # auditing must never block a command
+            LOG.warning('Pause snapshot skipped: %s', exc)
+            return {}
+
+    def _record_pause_changes(self, before: dict[str, bool], action: str,
+                              payload: dict[str, Any]) -> None:
+        """Log STRATEGY_RESUMED / STRATEGY_PAUSED for strategies a dashboard or Telegram
+        command started or stopped, so reviews can time how long an entry was held."""
+        try:
+            if not before:
+                return
+            detail = payload.get('command') or payload.get('action')
+            label = f'{action}:{detail}' if detail else action
+            for strategy_id, paused in self._paused_snapshot().items():
+                was = before.get(strategy_id)
+                if was is None or was == paused:
+                    continue
+                worker = next((w for w in self._all_workers() if w.strategy_id == strategy_id), None)
+                self.store.event('INFO', 'STRATEGY_PAUSED' if paused else 'STRATEGY_RESUMED',
+                                 strategy_id=strategy_id, action=label,
+                                 execution_mode=getattr(worker, 'mode', None))
+        except Exception as exc:
+            LOG.warning('Pause audit skipped: %s', exc)
+
     def _record_exit_edits(self, before: dict[str, tuple[str, dict[str, Any]]], action: str,
                            payload: dict[str, Any]) -> None:
         """Log POSITION_EXIT_EDITED (old -> new) for open positions a command changed."""
@@ -4026,7 +4078,8 @@ class TradingBot:
                 if worker.prepared:
                     worker.on_tick(
                         tick, running_candle=running, feed_safe=True,
-                        needs_backfill=False, check_can_enter=self.check_can_enter,
+                        needs_backfill=False,
+                        check_can_enter=self._check_can_enter_before_prepare,
                         received_ns=tick_received_ns)
             return
 

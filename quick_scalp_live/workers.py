@@ -342,7 +342,7 @@ class ExistingStrategyWorker(TradeControls):
             self.strategy.day_locked = False
 
     def _pause_after_live_entry_failure(self, side: Side, error: str, correlation: str | None = None) -> None:
-        self.pause_for_funds(error)
+        quiet = self.pause_for_funds(error)
         if self.mode != "live":
             return
         self.strategy.day_locked = False
@@ -352,6 +352,8 @@ class ExistingStrategyWorker(TradeControls):
         self.store.event(
             "ERROR", "LIVE_ENTRY_FAILED",
             side=side, error=error, strategy_id=self.strategy_id)
+        if quiet:
+            return
         self.telegram.notify_alert(
             "Live Entry Failed",
             f"09:15 Quick Scalp {side}; entry order reference {correlation or 'unknown'}; "

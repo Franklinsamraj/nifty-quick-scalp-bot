@@ -28,6 +28,22 @@ class PositionSyncPending(BrokerError):
     """Entry was not submitted; broker and tracked positions must converge."""
 
 
+# Dhan credits the money from a sell a moment after the fill (positions update first).
+# An entry that finds the balance short this soon after one of our own sells is retried
+# on a fresher balance instead of being treated as a real shortfall.
+FUNDS_SETTLE_SECONDS = 5.0
+
+
+class FundsSettling(PositionSyncPending):
+    """The balance is short only because a just-filled sell is not credited yet.
+    No order was sent; the entry retries on the next balance (no pause)."""
+
+
+def is_local_funds_shortfall(error: Any) -> bool:
+    """The bot's own premium-vs-balance check refused the entry: no order was sent."""
+    return str(error).lower().startswith('insufficient funds: estimated premium')
+
+
 def serialized_execution(method):
     @wraps(method)
     def wrapped(self, *args, **kwargs):
@@ -228,6 +244,10 @@ class DhanLiveBroker:
         self._entry_snapshot_error: str | None = None
         self.execution_budget = None
         self._orders_snapshot = None
+        # Entry reads refuse a snapshot whose request started at or before this
+        # (monotonic): our own last fill, or a snapshot already seen short of funds.
+        self._entry_snapshot_not_before = 0.0
+        self._last_sell_fill_at = float("-inf")
 
     def start_entry_snapshot_refresh(self, rest: DhanRestClient, *, interval: float = 0.5,
                                      on_snapshot: Callable[[dict[str, Any]], None] | None = None) -> None:
@@ -278,13 +298,23 @@ class DhanLiveBroker:
         with self._entry_snapshot_lock:
             self._entry_snapshot = None
 
-    def entry_snapshot(self, *, max_age: float = 1.0) -> dict[str, Any]:
+    def entry_snapshot(self, *, max_age: float = 1.0, after_own_fills: bool = True) -> dict[str, Any]:
         with self._entry_snapshot_lock:
             snapshot = self._entry_snapshot
             error = self._entry_snapshot_error
         if snapshot is None or time_module.monotonic() - snapshot["captured_at"] > max_age:
             raise BrokerError("entry safety snapshot is stale" + (f": {error}" if error else ""))
+        # A balance/positions read that began before our own last fill cannot show it:
+        # right after an exit it still lists the sold lots and not the money they freed.
+        if (after_own_fills and self._snapshot_started(snapshot)
+                <= getattr(self, "_entry_snapshot_not_before", 0.0)):
+            raise BrokerError("entry safety snapshot is stale: waiting for a balance read "
+                              "after the last fill")
         return snapshot
+
+    @staticmethod
+    def _snapshot_started(snapshot: dict[str, Any]) -> float:
+        return float(snapshot.get("request_started_at", snapshot["captured_at"]))
 
     def available_entry_funds(self):
         snapshot = self.entry_snapshot()
@@ -294,7 +324,7 @@ class DhanLiveBroker:
         return float(funds.get('availabelBalance', funds.get('availableBalance')))
 
     def account_snapshot(self):
-        snapshot = dict(self.entry_snapshot(max_age=3))
+        snapshot = dict(self.entry_snapshot(max_age=3, after_own_fills=False))
         orders = self._orders_snapshot
         if orders is None or time_module.monotonic() - orders['captured_at'] > 15:
             raise BrokerError('Account order snapshot is stale')
@@ -550,6 +580,11 @@ class DhanLiveBroker:
         if status != "TRADED" or filled != requested or average <= 0:
             detail = order.get("omsErrorDescription") or order.get("omsErrorCode") or status
             raise BrokerError(f"order did not fill completely ({filled}/{requested}): {detail}")
+        filled_at = time_module.monotonic()
+        self._entry_snapshot_not_before = max(
+            getattr(self, "_entry_snapshot_not_before", 0.0), filled_at)
+        if str(payload.get("transactionType", "")).upper() == "SELL":
+            self._last_sell_fill_at = filled_at
         return Fill(order_id, correlation_id, str(payload["securityId"]),
                     filled, average, _timestamp(order), status,
                     product_type=str(payload.get("productType", "INTRADAY")))
@@ -713,9 +748,13 @@ class DhanLiveBroker:
         self.assert_flat(instrument.security_id, product_type)
         quantity = lots * instrument.lot_size
         # Long-option premium estimate; check a fresh balance before sending a BUY.
+        snapshot = None
         try:
-            funds = (self.entry_snapshot()["funds"] if self._entry_snapshot_thread is not None
-                     else self.rest.fund_limits())
+            if self._entry_snapshot_thread is not None:
+                snapshot = self.entry_snapshot()
+                funds = snapshot["funds"]
+            else:
+                funds = self.rest.fund_limits()
             available = float(funds.get('availabelBalance', funds.get('availableBalance')))
             required = float(signal.trigger_price) * quantity
             if not math.isfinite(available) or not math.isfinite(required) or required <= 0:
@@ -723,8 +762,20 @@ class DhanLiveBroker:
         except Exception as exc:
             raise BrokerError('Funds unavailable; entry paused until funds can be verified') from exc
         if available < required:
+            if (time_module.monotonic() - getattr(self, "_last_sell_fill_at", float("-inf"))
+                    < FUNDS_SETTLE_SECONDS):
+                if snapshot is not None:
+                    # Retry only on a newer balance read, not once per tick on this one.
+                    self._entry_snapshot_not_before = max(
+                        getattr(self, "_entry_snapshot_not_before", 0.0),
+                        self._snapshot_started(snapshot))
+                raise FundsSettling(
+                    f'Funds still settling after an exit: estimated premium Rs.{required:.2f}; '
+                    f'available Rs.{available:.2f}; no order sent, retrying on the next balance')
+            # No order was sent. The worker skips this signal and retries from the next
+            # minute; it does not pause (see TradeControls.pause_for_funds).
             raise BrokerError(f'Insufficient funds: estimated premium Rs.{required:.2f}; '
-                              f'available Rs.{available:.2f}. Check funds and explicitly resume.')
+                              f'available Rs.{available:.2f}. Entry skipped; retrying next minute.')
         limit = getattr(signal, 'limit_price', None)
         if limit is not None:
             if not math.isfinite(float(limit)) or float(limit) < instrument.tick_size:

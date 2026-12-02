@@ -423,3 +423,42 @@ Supertrend), for Nifty and Sensex. They now all run as deployments.
 sqlite3 -readonly /opt/nifty-quick-scalp/runtime/quick_scalp_live.sqlite3 \
   "select strategy_id, substr(entry_time,12,8), json_extract(entry_config_json,'$.name') from trades where trading_date=date('now','localtime')"
 ```
+
+## Entry delays: 09:16 fast path, funds after an exit, Resume log (2 Dec 2026)
+
+A review of 2 Dec 2026 found no feed problem in market hours. All three disconnects were before
+09:00. Entries were held back by the bot itself:
+
+- **Quick Scalp 09:16 fast path.** Built-in Quick Scalp prepares first so it can trade the first
+  tick after 09:16 while the other strategies finish. Until then, the shared entry gate refused it
+  with `FEED_RECOVERY_OR_STALE_DATA`, because the bot-wide feed flags stay unsafe until the full
+  prepare and its backfill finish. That happened most mornings (19, 25, 27, 30 Nov; 1 and 2 Dec),
+  for 5–15 s. The fast path now passes that one check when the feed is connected and the bot is
+  not yet prepared (`_check_can_enter_before_prepare`). Every other gate still applies: halt,
+  token, tick age, funds, positions. A reconnect still waits for the next minute
+  (`entry_resume_at`). Quick Scalp *deployments* are prepared after the full 09:16 setup, as
+  before.
+- **Funds right after an exit.** A target re-entry fires within half a second of its exit. Dhan
+  updates the positions first and credits the money a moment later. The re-entry saw the old
+  balance (₹5,649 at 12:38:20), failed "Insufficient funds", and paused until a manual Resume.
+  Now:
+  - An entry never reads a balance whose request started before the bot's own last fill
+    (`ENTRY_SAFETY_SNAPSHOT_STALE`, about 0.5 s).
+  - If the balance is still short within 5 s of one of the bot's own sells, the entry retries on
+    the next balance read with no order sent and no pause. It is logged "Funds still settling
+    after an exit".
+- **A real shortfall skips; it does not pause.** When the bot's own premium-vs-balance check
+  finds funds short (no order sent), that signal is skipped. The strategy may enter again from
+  the next minute (`FUNDS_ENTRY_SKIPPED`, gate reason `FUNDS_SHORT_RETRY_NEXT_MINUTE`). Telegram
+  alerts the first skip and then at most once per 15 minutes. A Dhan RMS rejection of an order
+  actually sent, or a balance that cannot be read, still pauses with `FUNDS_ENTRY_PAUSED`.
+  Fix those by lowering lots or adding funds, then press Resume.
+- **Resume and Pause are logged.** Every dashboard or Telegram command that starts or stops a
+  strategy logs `STRATEGY_RESUMED` / `STRATEGY_PAUSED` with the command. Reviews can now time
+  how long an entry waited for a person.
+
+```bash
+# today's funds skips, settling retries and resumes
+sqlite3 -readonly /opt/nifty-quick-scalp/runtime/quick_scalp_live.sqlite3 \
+  "select substr(timestamp,12,8), event, strategy_id from events where timestamp >= date('now','localtime') and event in ('FUNDS_ENTRY_SKIPPED','FUNDS_ENTRY_PAUSED','STRATEGY_RESUMED','STRATEGY_PAUSED')"
+```

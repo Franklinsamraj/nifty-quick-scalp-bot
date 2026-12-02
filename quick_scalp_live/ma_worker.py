@@ -118,13 +118,15 @@ class MaCrossoverWorker(TradeControls):
     def lock_day(self, reason: str = "") -> None:
         self.day_locked = False
     def _pause_after_live_entry_failure(self, side: Side, error: str, correlation: str | None = None) -> None:
-        self.pause_for_funds(error)
+        quiet = self.pause_for_funds(error)
         if self.mode != "live":
             return
         self.day_locked = False
         self.save_day()
         self.store.event("ERROR", "LIVE_ENTRY_FAILED",
                          side=side, error=error, strategy_id=self.strategy_id)
+        if quiet:
+            return
         self.telegram.notify_alert(
             "Live Entry Failed",
             f"{self.strategy_name} {side}; entry order reference {correlation or 'unknown'}; "

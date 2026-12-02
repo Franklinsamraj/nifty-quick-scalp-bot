@@ -44,6 +44,7 @@ _POLICY_LABELS = {
     "DATA_DEGRADED_REQUIRED_INSTRUMENT_STALE": "Required instrument stale",
     "PREVIOUS_ORDER_OUTCOME_UNCONFIRMED": "Previous order unconfirmed",
     "ALTERNATING_LOSS_PAUSED": "Alternating-loss pause",
+    "FUNDS_SHORT_RETRY_NEXT_MINUTE": "Not enough funds (bot check)",
 }
 
 
@@ -61,6 +62,8 @@ def leak_label(text: Any) -> str:
         return "Margin estimate unavailable"
     if low.startswith("rms") and "insufficient funds" in low:
         return "Broker: insufficient funds"
+    if "funds still settling" in low:
+        return "Funds settling after an exit"
     if "insufficient" in low and "fund" in low:
         return "Not enough funds (bot check)"
     if "tracked bot quantity" in low:
