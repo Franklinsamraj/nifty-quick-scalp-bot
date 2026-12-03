@@ -369,6 +369,17 @@ keeper takes over when it closes. `deployment\install_dashboard_tunnel.ps1` adds
 shortcut so the keeper runs hidden at every logon, and starts it now. `-Remove` takes it out
 and stops it. The log is in `%LOCALAPPDATA%\nifty-quick-scalp\dashboard_tunnel.log`.
 
+**Desktop icon.** `deployment\install_dashboard_shortcut.ps1` puts an "AWS Bot Dashboard" icon on
+the desktop and draws its icon file into `%LOCALAPPDATA%\nifty-quick-scalp\`. Double-clicking it
+runs `dashboard_connect.ps1`:
+
+- If the dashboard does not answer, it restarts the keeper (so there's no wait for its retry
+  back-off of up to 60 s) and opens `http://127.0.0.1:8700/updated` once it answers.
+- If the dashboard is already up, a small window offers Open dashboard, Disconnect or Close.
+  Disconnect also stops a tunnel opened by hand.
+- "Connected" means the dashboard answered through the tunnel, not only that the port is open.
+- `-Remove` takes the icon away.
+
 ## Fresh ticks for entries and targets
 
 Ticks wait in the trading thread's queue, so after the thread is busy they can be seconds old.
