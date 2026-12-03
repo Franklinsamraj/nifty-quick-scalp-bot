@@ -512,7 +512,7 @@ details.today>summary h2::after{content:' ▾';font-size:11px}details.today:not(
 .sbk .ml{display:flex;gap:6px;align-items:baseline;font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
 .sbk .ml a{color:var(--text);font-weight:600}.sbk .ml b.pos{color:var(--up)}.sbk .ml b.neg{color:var(--down)}.sbk .ml .warnc{color:var(--warn)}
 .top nav .sclock{font:11.5px var(--mono);color:var(--muted)}.top nav .sclock b{color:var(--text)}.top nav .sclock.open b{color:var(--up)}
-/* ---------- strategies: one row each, with the full card always shown below it ---------- */
+/* ---------- strategies: one compact row each; only open positions get a full card (In trade) ---------- */
 #stratSec{flex:1 1 100%;min-width:0}
 /* ---------- in trade: every open position in its own highlighted panel, above the strategy table ---------- */
 #tradeSec{flex:1 1 100%;min-width:0;border-color:color-mix(in srgb,var(--accent) 45%,var(--border));
@@ -747,7 +747,7 @@ details.today>summary h2::after{content:' ▾';font-size:11px}details.today:not(
       <div class="tpgrid" id="tradeGrid"></div>
     </section>
     <section class="dcol" id="stratSec" aria-labelledby="stratTitle">
-      <div class="sechead"><h2 id="stratTitle">Strategies</h2><span class="count" id="stratCount">0</span><span class="viewnote" id="stratSum"></span><span class="viewnote">Click a row for its full card: exit plan, entry checks and today's trades. Click any strike or index price for its chart, Supertrend and trade controls.</span></div>
+      <div class="sechead"><h2 id="stratTitle">Strategies</h2><span class="count" id="stratCount">0</span><span class="viewnote" id="stratSum"></span><span class="viewnote">One row per strategy; hover the CE / PE counts for each entry check. Open positions show their full card under In trade. Click any strike or index price for its chart, Supertrend and trade controls.</span></div>
       <div class="stwrap"><table class="stbl"><thead><tr><th>Strategy</th><th>State</th><th class="r">Today</th><th>Now</th><th></th></tr></thead><tbody id="stRows"></tbody></table></div>
     </section>
     </div>
@@ -764,7 +764,7 @@ details.today>summary h2::after{content:' ▾';font-size:11px}details.today:not(
   </div>
 </main>
 <footer>
-  <span>Every strategy is one row: open positions first, then those waiting for a signal, then paused ones. Click a row for its full card; click any strike or index price for the contract and index charts with the Supertrend on 1m, 3m, 5m and 15m, the trades taken, and the open trade's target, stop and exits to change. Charts and Supertrend values come from the bot's own feed and indicator.</span>
+  <span>Open positions are full cards under In trade. Every other strategy is one row: those waiting for a signal first, then paused ones. Click any strike or index price for the contract and index charts with the Supertrend on 1m, 3m, 5m and 15m, the trades taken, and the open trade's target, stop and exits to change. Charts and Supertrend values come from the bot's own feed and indicator.</span>
   <span>Charts by <a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">TradingView Lightweight Charts™</a></span>
 </footer>
 <script src="/assets/lightweight-charts.js"></script>
@@ -1756,7 +1756,7 @@ function renderTrades(c,m){
     '<tr><td colspan="12" class="dim">No trades today</td></tr>';
 }
 
-/* ---------- strategy table: one row per strategy, its full card always shown below it ---------- */
+/* ---------- strategy table: one compact row per strategy not in a trade (no card) ---------- */
 try{localStorage.removeItem('dash-open-rows')}catch(e){}    // the old expand/collapse choice
 var srows={},tableModels=[];
 function posNow(m){
@@ -1813,13 +1813,10 @@ function renderTable(list){
     setHtml(r.td[3],m.pos?posNow(m):checkNow(m));
     setHtml(r.td[4],rowActs(m));
     seq.push(r.tr);
-    updateCard(m);
-    if(!r.x){r.x=document.createElement('tr');r.x.className='sxrow';var xc=document.createElement('td');xc.colSpan=5;r.x.appendChild(xc)}
-    var cell=r.x.firstChild,el=cards[id].el;if(el.parentNode!==cell)cell.appendChild(el);
-    seq.push(r.x);
   });
   Object.keys(srows).forEach(function(k){if(!keep[k]){srows[k].tr.remove();if(srows[k].x)srows[k].x.remove();delete srows[k]}});
-  Object.keys(cards).forEach(function(k){if(!keep[k]&&!TRADE_KEYS[k]){cards[k].el.remove();delete cards[k]}});
+  // Full cards belong to open positions only (renderOpenTrades); drop the rest.
+  Object.keys(cards).forEach(function(k){if(!TRADE_KEYS[k]){cards[k].el.remove();delete cards[k]}});
   seq.forEach(function(el,i){placeAt(host,el,i)});
   var extra=host.querySelector(':scope > tr.none');
   if(!list.length){if(!extra){extra=document.createElement('tr');extra.className='none';var nc=document.createElement('td');nc.colSpan=5;extra.appendChild(nc)}
