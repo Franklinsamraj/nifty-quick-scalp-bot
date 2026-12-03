@@ -512,7 +512,7 @@ details.today>summary h2::after{content:' ▾';font-size:11px}details.today:not(
 .sbk .ml{display:flex;gap:6px;align-items:baseline;font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
 .sbk .ml a{color:var(--text);font-weight:600}.sbk .ml b.pos{color:var(--up)}.sbk .ml b.neg{color:var(--down)}.sbk .ml .warnc{color:var(--warn)}
 .top nav .sclock{font:11.5px var(--mono);color:var(--muted)}.top nav .sclock b{color:var(--text)}.top nav .sclock.open b{color:var(--up)}
-/* ---------- strategies: one row each; a row expands to the full card ---------- */
+/* ---------- strategies: one row each, with the full card always shown below it ---------- */
 #stratSec{flex:1 1 100%;min-width:0}
 /* ---------- in trade: every open position in its own highlighted panel, above the strategy table ---------- */
 #tradeSec{flex:1 1 100%;min-width:0;border-color:color-mix(in srgb,var(--accent) 45%,var(--border));
@@ -549,7 +549,7 @@ details.today>summary h2::after{content:' ▾';font-size:11px}details.today:not(
 .tp-acts{display:flex;flex-wrap:wrap;gap:6px;align-items:center;border-top:1px dashed var(--border);padding-top:7px}
 .tp-acts .grow{flex:1}
 .tp-acts .btn.danger{font-weight:800}
-/* An expanded open trade is one full-width block: its panel | entry conditions | nearest exit and next
+/* An open trade is one full-width block: its panel | entry conditions | nearest exit and next
    profit booking, then controls, exit forms, OI and today's trades. The card's table wrappers and the card
    itself are display:contents, so its parts are items of this grid. Its own P&L line, held-strike chart and
    position box repeat the panel, so they are not shown (and the chart is not drawn). */
@@ -579,16 +579,13 @@ details.today>summary h2::after{content:' ▾';font-size:11px}details.today:not(
 .stbl{width:100%;border-collapse:separate;border-spacing:0;font-size:13px}
 .stbl th{text-align:left;font:700 10px var(--mono);letter-spacing:.8px;text-transform:uppercase;color:var(--muted);padding:3px 10px 5px;border-bottom:1px solid var(--border);white-space:nowrap}
 .stbl th.r,.stbl td.r{text-align:right}
-.stbl tr.srow>td{padding:6px 10px;border-bottom:1px solid var(--border);vertical-align:middle;cursor:pointer}
-.stbl tr.srow:hover>td{background:var(--soft)}
+.stbl tr.srow>td{padding:6px 10px;border-bottom:1px solid var(--border);vertical-align:middle}
 .stbl tr.srow>td:first-child{border-left:3px solid var(--accent)}
 .stbl tr.srow.nifty>td:first-child{border-left-color:var(--nifty)}.stbl tr.srow.sensex>td:first-child{border-left-color:var(--sensex)}.stbl tr.srow.dep>td:first-child{border-left-color:var(--dep)}
 .stbl tr.srow.inpos>td{background:color-mix(in srgb,var(--up) 7%,var(--panel))}
 /* open trade in profit: green row; open trade losing: red row (closed / waiting rows stay plain) */
 .stbl tr.srow.inpos.pwin>td{background:color-mix(in srgb,var(--up) 15%,var(--panel));border-bottom-color:color-mix(in srgb,var(--up) 30%,var(--border))}
 .stbl tr.srow.inpos.ploss>td{background:color-mix(in srgb,var(--down) 15%,var(--panel));border-bottom-color:color-mix(in srgb,var(--down) 30%,var(--border))}
-.stbl tr.srow.inpos.pwin:hover>td,.stbl tr.srow.inpos.pwin.sel>td{background:color-mix(in srgb,var(--up) 21%,var(--panel))}
-.stbl tr.srow.inpos.ploss:hover>td,.stbl tr.srow.inpos.ploss.sel>td{background:color-mix(in srgb,var(--down) 21%,var(--panel))}
 /* on a tinted row, green / red figures are blended toward the text colour so they keep their contrast */
 .stbl tr.srow.pwin .pos,.stbl tr.srow.ploss .pos{color:color-mix(in srgb,var(--up) 72%,var(--text))}
 .stbl tr.srow.pwin .neg,.stbl tr.srow.ploss .neg{color:color-mix(in srgb,var(--down) 72%,var(--text))}
@@ -612,7 +609,6 @@ details.today>summary h2::after{content:' ▾';font-size:11px}details.today:not(
 .stbl .why{color:var(--muted);font-size:11.5px;max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block;vertical-align:middle}
 .stbl .c-act{white-space:nowrap;text-align:right}
 .stbl .c-act .btn{padding:4px 10px;font-size:12px;margin-left:4px}
-.stbl .c-act .xbtn{padding:4px 8px;min-width:30px;justify-content:center}
 .stbl tr.sxrow>td{padding:8px 10px 14px;border-bottom:1px solid var(--border);background:var(--bg);white-space:normal}
 .stbl tr.sxrow .card{cursor:default;display:block;column-width:380px;column-gap:16px;padding-bottom:8px}
 .stbl tr.sxrow .card>*{break-inside:avoid}
@@ -627,7 +623,7 @@ details.today>summary h2::after{content:' ▾';font-size:11px}details.today:not(
 .stbl tr.sxrow .card:not(.inpos)>.mon{grid-area:mon}.stbl tr.sxrow .card:not(.inpos)>.acts{grid-area:acts;padding-top:0}
 .stbl tr.sxrow .card:not(.inpos)>.conds{grid-area:conds;margin:0}.stbl tr.sxrow .card:not(.inpos)>.trades{grid-area:trades}
 .stbl tr.sxrow .card:not(.inpos) .cgrid{grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px 20px}}
-/* In a trade the expanded card is P&L + entry checks | held strike chart | position | exit watch,
+/* In a trade the card is P&L + entry checks | held strike chart | position | exit watch,
    then a full-width controls bar and, below it, the exit forms at full width. The forms used to sit
    in a narrow fifth column: an open ladder spilled past the card edge and stretched the whole row. */
 .stbl tr.sxrow .card.inpos{display:grid;columns:auto;gap:8px 12px;align-items:start;
@@ -664,7 +660,7 @@ details.today>summary h2::after{content:' ▾';font-size:11px}details.today:not(
   grid-template-areas:"bar bar" "pnl pos" "mini mon" "conds conds" "acts acts" "xedit xedit" "oi oi" "trades trades"}}
 @media (max-width:760px){.stbl tr.sxrow .card.inpos{display:block}}
 .stbl tbody tr.none td{padding:10px;color:var(--muted)}
-/* phones: each strategy stacks as a block, so an expanded card fits the screen */
+/* phones: each strategy stacks as a block, so its card fits the screen */
 @media (max-width:760px){.stbl thead{display:none}.stbl,.stbl tbody,.stbl tr,.stbl td{display:block;width:auto;min-width:0}.stbl tr.srow{border-bottom:1px solid var(--border);border-left:3px solid var(--accent);padding:4px 0}.stbl tr.srow.nifty{border-left-color:var(--nifty)}.stbl tr.srow.sensex{border-left-color:var(--sensex)}.stbl tr.srow.dep{border-left-color:var(--dep)}.stbl tr.srow>td{border:0!important;padding:2px 10px;width:auto!important;min-width:0!important}.stbl td.r{text-align:left}.stbl .c-pnl b{display:inline;margin-right:8px}.stbl .c-act{text-align:left}.stbl .c-act .btn{margin:2px 4px 2px 0}.stbl .stags,.stbl .why{max-width:100%}.stbl tr.sxrow>td{padding:6px 0 12px}.stbl tr.sxrow .card{column-width:auto}}
 .sidechip{font:700 10px var(--mono);border:1px solid var(--border);border-radius:5px;padding:0 5px;margin-left:5px}
 .sidechip.ce{color:var(--up);border-color:color-mix(in srgb,var(--up) 45%,var(--border))}.sidechip.pe{color:var(--down);border-color:color-mix(in srgb,var(--down) 45%,var(--border))}
@@ -1273,10 +1269,10 @@ function renderOi(c,m){
 function dropMini(c){if(c.mini){try{c.mini.chart.remove()}catch(e){}c.mini=null}}
 function renderMini(c,m){
   var host=f(c,'mini'),p=m.pos;
-  // An expanded open trade shows its panel instead of this chart: don't draw (or keep) it.
+  // An open trade's block shows its panel instead of this chart: don't draw (or keep) it.
   if(c.el.closest&&c.el.closest('.tpexp')){if(c.mini)dropMini(c);if(!host.hidden){host.innerHTML='';host.hidden=true}return}
   if(!p||!p.security_id||!window.LightweightCharts){if(c.mini||!host.hidden){dropMini(c);host.innerHTML='';host.hidden=true}return}
-  if(!c.el.isConnected)return;                 // drawn once the row is expanded
+  if(!c.el.isConnected)return;                 // drawn once the card is on the page
   var sec=String(p.security_id),st=stParams(m),stKey=st?st.join(','):'';
   if(!c.mini||c.mini.sec!==sec||c.mini.stKey!==stKey){
     dropMini(c);host.hidden=false;
@@ -1760,10 +1756,8 @@ function renderTrades(c,m){
     '<tr><td colspan="12" class="dim">No trades today</td></tr>';
 }
 
-/* ---------- strategy table: one row per strategy; a row expands to its full card ---------- */
-// One expanded row at a time, so several open trades still fit on a screen.
-var OPEN_ROWS=(function(){try{var o=JSON.parse(localStorage.getItem('dash-open-rows')||'{}')||{},k=Object.keys(o);return k.length?(function(r){r[k[k.length-1]]=1;return r})({}):{}}catch(e){return {}}})();
-function saveOpenRows(){try{localStorage.setItem('dash-open-rows',JSON.stringify(OPEN_ROWS))}catch(e){}}
+/* ---------- strategy table: one row per strategy, its full card always shown below it ---------- */
+try{localStorage.removeItem('dash-open-rows')}catch(e){}    // the old expand/collapse choice
 var srows={},tableModels=[];
 function posNow(m){
   var p=m.pos,side=String(p.side||'').toUpperCase(),entry=num(p.entry_price),ltp=num(p.last_price),pts=entry!==null&&ltp!==null?ltp-entry:null;
@@ -1793,11 +1787,10 @@ function checkNow(m){
     strikeLine(m);
 }
 function rowActs(m){
-  var id=m.def.key,open=!!OPEN_ROWS[id],dis=busy[id]?' disabled':'';
+  var id=m.def.key,dis=busy[id]?' disabled':'';
   return (m.pos?'<button class="btn danger'+(armed[id]?' armed':'')+'" data-a="exit" type="button"'+dis+'>'+(armed[id]?'Confirm exit':'Exit')+'</button>':'')+
     (m.s.manual_paused?'<button class="btn primary" data-a="start" type="button"'+dis+'>Start</button>'
-                      :'<button class="btn" data-a="pause" type="button" title="Stop new entries; an open position keeps its exits"'+dis+'>Pause</button>')+
-    '<button class="btn xbtn" data-a="toggle" type="button" aria-expanded="'+open+'" title="'+(open?'Hide':'Show')+' the full card">'+(open?'▴':'▾')+'</button>';
+                      :'<button class="btn" data-a="pause" type="button" title="Stop new entries; an open position keeps its exits"'+dis+'>Pause</button>');
 }
 function ensureRow(m){
   var r=srows[m.def.key];if(r)return r;
@@ -1820,15 +1813,10 @@ function renderTable(list){
     setHtml(r.td[3],m.pos?posNow(m):checkNow(m));
     setHtml(r.td[4],rowActs(m));
     seq.push(r.tr);
-    if(OPEN_ROWS[id]){
-      updateCard(m);
-      if(!r.x){r.x=document.createElement('tr');r.x.className='sxrow';var xc=document.createElement('td');xc.colSpan=5;r.x.appendChild(xc)}
-      var cell=r.x.firstChild,el=cards[id].el;if(el.parentNode!==cell)cell.appendChild(el);
-      seq.push(r.x);
-    }else{
-      if(cards[id]){cards[id].el.remove();delete cards[id]}
-      if(r.x){r.x.remove();r.x=null}
-    }
+    updateCard(m);
+    if(!r.x){r.x=document.createElement('tr');r.x.className='sxrow';var xc=document.createElement('td');xc.colSpan=5;r.x.appendChild(xc)}
+    var cell=r.x.firstChild,el=cards[id].el;if(el.parentNode!==cell)cell.appendChild(el);
+    seq.push(r.x);
   });
   Object.keys(srows).forEach(function(k){if(!keep[k]){srows[k].tr.remove();if(srows[k].x)srows[k].x.remove();delete srows[k]}});
   Object.keys(cards).forEach(function(k){if(!keep[k]&&!TRADE_KEYS[k]){cards[k].el.remove();delete cards[k]}});
@@ -1855,13 +1843,11 @@ function tradePanelHtml(){
     '<div class="tp-acts" data-x="acts"></div>';
 }
 function tradeActs(m){
-  var id=m.def.key,open=!!OPEN_ROWS[id],dis=busy[id]?' disabled':'';
+  var id=m.def.key,dis=busy[id]?' disabled':'';
   return '<button class="btn danger'+(armed[id]?' armed':'')+'" data-a="exit" type="button"'+dis+' title="Market exit of the whole position; asks twice">'+(armed[id]?'Confirm exit':'Exit position')+'</button>'+
     (m.s.manual_paused?'<button class="btn primary" data-a="start" type="button"'+dis+' title="Allow new entries after this trade">Start</button>'
                       :'<button class="btn" data-a="pause" type="button"'+dis+' title="Stop new entries; this position keeps its exits">Pause entries</button>')+
-    '<button class="btn" data-a="manage" type="button" title="Contract chart with target, stop, trail, retrace and ladder controls">Manage exit</button>'+
-    '<span class="grow"></span>'+
-    '<button class="btn xbtn" data-a="toggle" type="button" aria-expanded="'+open+'" title="'+(open?'Hide':'Show')+' the full card">'+(open?'▴ Card':'▾ Card')+'</button>';
+    '<button class="btn" data-a="manage" type="button" title="Contract chart with target, stop, trail, retrace and ladder controls">Manage exit</button>';
 }
 function tradeExtras(p){
   var plan=p.exit_plan||{},bits=[];
@@ -1898,33 +1884,27 @@ function renderTradePanel(m){
   updateRangeBar(q,p,x,sl,tg);
   setHtml(q('rule'),'<span>Exit rule: <b>'+esc(exitTags(m).join(' · ')||'—')+'</b></span>'+tradeExtras(p));
   setHtml(q('ladder'),ladderChips(p));
-  var asig=[!!m.s.manual_paused,armed[id],!!busy[id],!!OPEN_ROWS[id]].join('|');
+  var asig=[!!m.s.manual_paused,armed[id],!!busy[id]].join('|');
   if(asig!==t.actSig){t.actSig=asig;setHtml(q('acts'),tradeActs(m))}
   return t;
 }
 function renderOpenTrades(list){
   tradeModels=list;TRADE_KEYS={};
-  var sec=$('tradeSec'),grid=$('tradeGrid'),seq=[],expanded=[],lots=0,fl=0;
+  var sec=$('tradeSec'),grid=$('tradeGrid'),seq=[],lots=0,fl=0;
   sec.hidden=!list.length;
   list.forEach(function(m){
     var id=m.def.key,t=renderTradePanel(m);TRADE_KEYS[id]=1;
     lots+=openLots(m.pos);fl+=num(m.floating)||0;
-    if(OPEN_ROWS[id]){
-      // Expanded: the panel and the card share one full-width block (first, above the other panels).
-      if(!t.x){t.x=document.createElement('div');t.x.className='tpexp';t.x.setAttribute('data-key',id);
-        t.x.innerHTML='<div class="stwrap"><table class="stbl"><tbody><tr class="sxrow"><td></td></tr></tbody></table></div>'}
-      if(t.el.parentNode!==t.x)t.x.insertBefore(t.el,t.x.firstChild);
-      updateCard(m);
-      var cell=t.x.querySelector('td'),el=cards[id].el;if(el.parentNode!==cell)cell.appendChild(el);
-      expanded.push(t.x);
-    }else{
-      if(t.x){if(cards[id]&&t.x.contains(cards[id].el)){cards[id].el.remove();delete cards[id]}
-        if(t.el.parentNode===t.x)grid.appendChild(t.el);t.x.remove();t.x=null}
-      seq.push(t.el);                    // collapsed panels sit side by side
-    }
+    // Each open trade is one full-width block: its panel with the strategy's full card.
+    if(!t.x){t.x=document.createElement('div');t.x.className='tpexp';t.x.setAttribute('data-key',id);
+      t.x.innerHTML='<div class="stwrap"><table class="stbl"><tbody><tr class="sxrow"><td></td></tr></tbody></table></div>'}
+    if(t.el.parentNode!==t.x)t.x.insertBefore(t.el,t.x.firstChild);
+    updateCard(m);
+    var cell=t.x.querySelector('td'),el=cards[id].el;if(el.parentNode!==cell)cell.appendChild(el);
+    seq.push(t.x);
   });
   Object.keys(tpanels).forEach(function(k){if(!TRADE_KEYS[k]){tpanels[k].el.remove();if(tpanels[k].x)tpanels[k].x.remove();delete tpanels[k]}});
-  seq=expanded.concat(seq);seq.forEach(function(el,i){placeAt(grid,el,i)});
+  seq.forEach(function(el,i){placeAt(grid,el,i)});
   setCls(sec,'dcol'+(fl>0?' pwin':fl<0?' ploss':''));
   setText($('tradeCount'),String(list.length));
   setHtml($('tradeSum'),list.length?esc(lots+' lot'+(lots===1?'':'s'))+' · floating <b class="'+cls(fl)+'">'+esc(sgn(fl))+'</b>':'');
@@ -1934,20 +1914,14 @@ $('tradeGrid').addEventListener('click',function(e){
   var panel=e.target.closest('.tpanel');if(!panel)return;
   var id=panel.getAttribute('data-key'),m=byKey[id];if(!m)return;
   var a=b.getAttribute('data-a');
-  if(a==='toggle'){toggleRow(id);return}
   if(a==='manage'){openStrike(id,m.pos&&m.pos.security_id);return}
   act(m,a,b,null);
 });
-function toggleRow(id){if(OPEN_ROWS[id])delete OPEN_ROWS[id];else{OPEN_ROWS={};OPEN_ROWS[id]=1}saveOpenRows();if(lastStatus)render(lastStatus)}
 $('stRows').addEventListener('click',function(e){
   var tr=e.target.closest('tr.srow');if(!tr)return;
   var id=tr.getAttribute('data-key'),m=byKey[id];if(!m)return;
   var b=e.target.closest('button[data-a]');
-  if(b){var a=b.getAttribute('data-a');
-    if(a==='toggle'){toggleRow(id);return}
-    act(m,a,b,null);return}
-  if(e.target.closest('a'))return;
-  toggleRow(id);
+  if(b)act(m,b.getAttribute('data-a'),b,null);
 });
 
 /* ---------- paused models: rows in the strategy table (the old paused cards are gone) ---------- */
