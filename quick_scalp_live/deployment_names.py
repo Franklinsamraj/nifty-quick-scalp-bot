@@ -12,7 +12,8 @@ from __future__ import annotations
 
 from typing import Any, Iterable
 
-PREFIX = {"QS_NIFTY": "Nifty QS", "QS_SENSEX": "Sensex QS", "N2": "Nifty ST", "ST_SENSEX": "Sensex ST"}
+PREFIX = {"QS_NIFTY": "Nifty QS", "QS_SENSEX": "Sensex QS", "N2": "Nifty ST", "ST_SENSEX": "Sensex ST",
+          "ST3_NIFTY": "Nifty ST 3m"}
 SEP = " · "
 MAX_LENGTH = 90
 

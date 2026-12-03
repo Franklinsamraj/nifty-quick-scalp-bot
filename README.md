@@ -32,6 +32,9 @@ index security ID 51, BSE_FNO option contracts and exchange-provided lot sizes.
   entry check. A target exit (the fixed target, or a ladder level that sells the last lots)
   re-enters as soon as the exit fill is confirmed, checked on every tick for the rest of
   that minute. Other exits wait for the next minute. See [N2](docs/n2-nifty-st.md).
+- **Nifty ST 3m** (deployment type `ST3_NIFTY`, ids `NIFTY_ST3M<n>_INDEX_CONSENSUS`,
+  3 Dec 2026): N2 without the 5m gate. Completed Nifty 3m Supertrend (21,1) arm, then the
+  same option 1m pair. Exits, strikes, sizing and re-entries are N2's.
 
 For a call entry, the index and call charts must be bullish and the put charts
 bearish; reverse those directions for a put entry. These six chart checks plus

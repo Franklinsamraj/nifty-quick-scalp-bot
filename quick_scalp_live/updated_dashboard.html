@@ -954,7 +954,7 @@ var EXIT_SHORT={INDEX_ST_ADAPTIVE_15M:'exit adaptive 15m',INDEX_ST_3M:'exit ST 3
 var TRAIL_SHORT={VWAP_1M:'trail VWAP 1m',SUPERTREND_1M:'trail ST 1m',SUPERTREND_3M:'trail ST 3m',OFF:''};
 // Strategy type from the load-bearing id format: *_EXISTING = Quick Scalp, *_INDEX_CONSENSUS = N2 / Sensex ST.
 function isQuickScalp(d){return d.key==='EXISTING'||/_EXISTING$/.test(d.key)}
-function kindChip(d){return isQuickScalp(d)?'QS':/_INDEX_CONSENSUS$/.test(d.key)?(/^SENSEX_/.test(d.key)?'Sensex ST':'N2'):d.kind}
+function kindChip(d){return isQuickScalp(d)?'QS':/_INDEX_CONSENSUS$/.test(d.key)?(/^SENSEX_/.test(d.key)?'Sensex ST':/^NIFTY_ST3M/.test(d.key)?'ST 3m':'N2'):d.kind}
 // In a trade: the exit setup only, saying plainly when there is no target or stop.
 function exitTags(m){
   var p=m.pos,plan=p.exit_plan||{},t=m.tc||{},out=[],qs=isQuickScalp(m.def);
@@ -1424,7 +1424,7 @@ function trailNote(p){
 }
 
 /* ---------- open-position target / stop editor ---------- */
-function isN2(m){return m.def.type==='N2'||m.def.type==='ST_SENSEX'||m.def.key.indexOf('INDEX_CONSENSUS')>=0}
+function isN2(m){return m.def.type==='N2'||m.def.type==='ST_SENSEX'||m.def.type==='ST3_NIFTY'||m.def.key.indexOf('INDEX_CONSENSUS')>=0}
 function tick(v){return Math.round(v/0.05)*0.05}
 var N2_RULES=[['INDEX_ST','index'],['HELD_ST','held strike'],['OPPOSITE_ST','opposite strike']];
 // 5m index ST exit while the index 15m ST agrees with the position, else 3m.

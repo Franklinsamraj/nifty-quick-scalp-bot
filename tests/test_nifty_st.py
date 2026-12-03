@@ -5,12 +5,12 @@ import pytest
 
 from quick_scalp_live.models import Candle, Tick
 from quick_scalp_live.marketdata import aggregate_1m_to_5m
-from quick_scalp_live.nifty_st_worker import NiftyStWorker
+from quick_scalp_live.nifty_st_worker import NiftySt3mWorker, NiftyStWorker
 from test_trade_controls import make_worker, NOW
 
 
-def setup_worker(tmp_path, monkeypatch, direction='UP'):
-    w = make_worker(NiftyStWorker, tmp_path, monkeypatch)
+def setup_worker(tmp_path, monkeypatch, direction='UP', cls=NiftyStWorker):
+    w = make_worker(cls, tmp_path, monkeypatch)
     # Exit-unit tests below exercise deterministic in-memory candles. Tests
     # that need REST explicitly attach their own finalized-candle client.
     w._rest = None
@@ -576,3 +576,53 @@ def test_picked_strikes_step_itm_past_stale_strikes(tmp_path, monkeypatch):
     added = []
     w._premium_maintain(NOW, rest, added.extend)
     assert {side: c.strike for side, c in w._trade_contracts.items()} == {'CALL': 82400.0, 'PUT': 82000.0}
+
+
+# ------------------------------------------------- Nifty ST 3m (ST3_NIFTY): no 5m gate
+
+def _index_trends(w, monkeypatch, five, three, side):
+    """Nifty 5m / 3m trends by bar spacing; the option pair agrees with ``side``."""
+    def st(bars, period, multiplier):
+        sid = bars[-1].security_id
+        if sid == w.nifty.security_id:
+            gap = (bars[-1].timestamp-bars[-2].timestamp).total_seconds()
+            trend = five if gap == 300 else three
+        else:
+            trend = 'UP' if (sid == w.call.security_id) == (side == 'CALL') else 'DOWN'
+        return SimpleNamespace(trend=trend, supertrend=99 if trend == 'UP' else 101)
+    monkeypatch.setattr('quick_scalp_live.index_consensus_worker.calculate_supertrend', st)
+
+
+@pytest.mark.parametrize('three,side', [('UP', 'CALL'), ('DOWN', 'PUT')])
+def test_nifty_st_3m_enters_on_the_3m_alone_when_5m_disagrees(tmp_path, monkeypatch, three, side):
+    five = 'DOWN' if three == 'UP' else 'UP'
+    w = setup_worker(tmp_path, monkeypatch, cls=NiftySt3mWorker)
+    _index_trends(w, monkeypatch, five, three, side)
+    signal = w._signal(NOW)
+    assert set(signal.checks[side]) == {'NIFTY_3M'} and signal.required_count == 1
+    assert 'NIFTY_5M' not in signal.values
+    assert signal.entry_side == side and signal.blocking_reason == 'ENTRY_READY'
+    w.evaluate_entry(NOW, lambda *args: (True, 'OK'))
+    assert w.position and w.position.side == side
+
+
+def test_n2_still_needs_the_5m_where_nifty_st_3m_does_not(tmp_path, monkeypatch):
+    w = setup_worker(tmp_path, monkeypatch)
+    _index_trends(w, monkeypatch, 'DOWN', 'UP', 'CALL')
+    signal = w._signal(NOW)
+    assert set(signal.checks['CALL']) == {'NIFTY_5M', 'NIFTY_3M'}
+    assert signal.entry_side is None and signal.blocking_reason == 'WAITING_FOR_NIFTY_5M_3M_ALIGNMENT'
+
+
+def test_nifty_st_3m_waits_for_3m_and_the_option_pair(tmp_path, monkeypatch):
+    w = setup_worker(tmp_path, monkeypatch, cls=NiftySt3mWorker)
+    _index_trends(w, monkeypatch, 'UP', 'DOWN', 'CALL')           # 3m against the CALL pair
+    signal = w._signal(NOW)
+    assert signal.entry_side == 'PUT' and signal.blocking_reason == 'ENTRY_READY'
+    w.evaluate_entry(NOW, lambda *args: (True, 'OK'))
+    assert w.position is None                                     # PUT pair is not green/red
+    assert w.strategy_name == 'Nifty ST 3m'
+    status = w.status({})
+    assert status['index_signals']['index_timeframes_minutes'] == [3]
+    assert status['index_signals']['entry_timeframe'] == 'INDEX_3M_ARM_OPTION_1M_ENTRY'
+    assert w.entry_signature() != setup_worker(tmp_path / 'n2', monkeypatch).entry_signature()

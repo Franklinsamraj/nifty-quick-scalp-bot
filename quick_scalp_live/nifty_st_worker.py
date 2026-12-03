@@ -61,7 +61,7 @@ def migrate_to_adaptive_exit(store) -> list[str]:
         touched = False
         for spec in registry['items']:
             params = spec.get('params') or {}
-            if (spec.get('status') != 'retired' and spec.get('type') in ('N2', 'ST_SENSEX')
+            if (spec.get('status') != 'retired' and spec.get('type') in ('N2', 'ST_SENSEX', 'ST3_NIFTY')
                     and params.get('exit_rule') in simple):
                 params['exit_rule'], touched = DEFAULT_EXIT_RULE, True
         if touched:
@@ -107,6 +107,9 @@ class NiftyStWorker(IndexConsensusWorker):
     retrace_after_1515 = True
     lock_strikes_while_armed = False
     entry_timeframe_minutes = 5
+    # Own-index ST(21,1) timeframes that must all agree before the option 1m pair is
+    # checked. N2 / Sensex ST: 5m direction + 3m arm. NiftySt3mWorker drops the 5m.
+    index_entry_timeframes = (5, 3)
     entry_window_start = time(9, 15)
     entry_window_end = time(15, 0)
     partial_reentry_minimum_points = 0
@@ -608,12 +611,14 @@ class NiftyStWorker(IndexConsensusWorker):
             return super()._signal(now, include_running=include_running,
                                    timeframe_minutes=timeframe_minutes)
         key = self.index_key
-        # (index, minutes) gates that must all agree: own index 5m + 3m, plus the
-        # 3m of each confirm index (Nifty 50 for Sensex ST).
-        required = [(key, 5), (key, 3)] + [(name, 3) for name in self.confirm_index_names]
+        # (index, minutes) gates that must all agree: own index 5m + 3m (3m only on
+        # NiftySt3mWorker), plus the 3m of each confirm index (Nifty 50 for Sensex ST).
+        own = tuple(self.index_entry_timeframes)
+        required = [(key, minutes) for minutes in own] + [(name, 3) for name in self.confirm_index_names]
+        timeframes = sorted({minutes for _, minutes in required}, reverse=True)
         readings = {minutes: super(NiftyStWorker, self)._signal(
             now, timeframe_minutes=minutes,
-            names=tuple(name for name, m in required if m == minutes)) for minutes in (5, 3)}
+            names=tuple(name for name, m in required if m == minutes)) for minutes in timeframes}
         trends = {(name, minutes): readings[minutes].values.get(name, {}).get('trend')
                   for name, minutes in required}
         valid = all(trend in {'UP', 'DOWN'} for trend in trends.values())
@@ -623,12 +628,13 @@ class NiftyStWorker(IndexConsensusWorker):
         counts = {side: sum(row.values()) for side, row in checks.items()}
         armed = next((side for side, count in counts.items()
                       if valid and count == len(required)), None)
-        gates = f'{key}_5M_3M' + ''.join(f'_{name}_3M' for name in self.confirm_index_names)
+        gates = (f'{key}_' + '_'.join(f'{minutes}M' for minutes in own)
+                 + ''.join(f'_{name}_3M' for name in self.confirm_index_names))
         reason = (f'WAITING_FOR_COMPLETED_{gates}' if not valid else
                   'ENTRY_READY' if armed else f'WAITING_FOR_{gates}_ALIGNMENT')
         return SimpleNamespace(valid=valid, entry_side=armed, armed_side=armed,
                                blocking_reason=reason, checks=checks, counts=counts,
-                               required_count=len(required), timeframe_minutes=5,
+                               required_count=len(required), timeframe_minutes=own[0],
                                values={f'{name}_{minutes}M': {**readings[minutes].values[name],
                                        'fresh': readings[minutes].valid, 'timeframe_minutes': minutes}
                                        for name, minutes in required})
@@ -705,10 +711,29 @@ class NiftyStWorker(IndexConsensusWorker):
             index=self.index_key, trend=trend, value=getattr(reading, 'supertrend', None),
             candle_start=bar.timestamp.isoformat() if bar else None,
             candle_close=bar.close if bar else None)
-        result['index_signals']['index_timeframes_minutes'] = [5, 3]
-        result['index_signals']['entry_timeframe'] = 'INDEX_5M_3M_ARM_OPTION_1M_ENTRY'
+        own = list(self.index_entry_timeframes)
+        result['index_signals']['index_timeframes_minutes'] = own
+        result['index_signals']['entry_timeframe'] = (
+            'INDEX_5M_3M_ARM_OPTION_1M_ENTRY' if own == [5, 3] else
+            'INDEX_' + '_'.join(f'{m}M' for m in own) + '_ARM_OPTION_1M_ENTRY')
         if result.get('position'):
             plan = result['position']['exit_plan']
             if plan.get('exit_rule') in self.LEGACY_RULES:
                 plan['exit_rule'] = 'INDEX_ST_3M'
         return result
+
+
+class NiftySt3mWorker(NiftyStWorker):
+    """Nifty ST 3m (deployment type ST3_NIFTY): N2 without the 5m direction gate.
+
+    Entry needs the completed Nifty 3m ST(21,1) plus the option 1m pair (selected
+    option green, opposite red). Exits, strikes, sizing and re-entries are N2's.
+    The class name is part of entry_signature(), so it never shares a combined
+    entry order with N2.
+    """
+    index_entry_timeframes = (3,)
+    entry_timeframe_minutes = 3
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.strategy_name = 'Nifty ST 3m'

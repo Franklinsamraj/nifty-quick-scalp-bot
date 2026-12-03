@@ -33,7 +33,7 @@ from .broker import BrokerError, round_to_tick
 from .deployment_names import auto_name, unique_name
 from .index_consensus_worker import IndexConsensusWorker
 from .models import Position
-from .nifty_st_worker import NiftyStWorker
+from .nifty_st_worker import NiftySt3mWorker, NiftyStWorker
 from .exit_ladder import ST_RULES as LADDER_ST_RULES
 from .trade_controls import QS_ST_RULES, QS_STRIKE_RANKS
 from .workers import ExistingStrategyWorker
@@ -66,10 +66,12 @@ TYPES: dict[str, dict[str, str]] = {
     "N2": dict(label="Nifty Supertrend (N2)", prefix="NIFTY_N2", suffix="_INDEX_CONSENSUS"),
     # N2's rules on Sensex: Sensex 5m+3m ST(21,1) arm, option 1m confirmation, weekly expiry.
     "ST_SENSEX": dict(label="Sensex ST", prefix="SENSEX_ST", suffix="_INDEX_CONSENSUS"),
+    # N2 without the 5m gate: Nifty 3m ST(21,1) arm, option 1m confirmation.
+    "ST3_NIFTY": dict(label="Nifty ST 3m (no 5m gate)", prefix="NIFTY_ST3M", suffix="_INDEX_CONSENSUS"),
 }
-ST_TYPES = ("N2", "ST_SENSEX")             # NiftyStWorker deployments (combined entries allowed)
+ST_TYPES = ("N2", "ST_SENSEX", "ST3_NIFTY")   # NiftyStWorker deployments (combined entries allowed)
 SENSEX_TYPES = ("QS_SENSEX", "ST_SENSEX")  # built on the Sensex settings
-ID_PATTERN = re.compile(r"^(NIFTY_QS|SENSEX_QS|NIFTY_N2|SENSEX_ST)\d{1,5}(_EXISTING|_INDEX_CONSENSUS)$")
+ID_PATTERN = re.compile(r"^(NIFTY_QS|SENSEX_QS|NIFTY_N2|SENSEX_ST|NIFTY_ST3M)\d{1,5}(_EXISTING|_INDEX_CONSENSUS)$")
 
 # Parameters accepted from the UI. Values are validated by the workers' own
 # update_trade_controls(), the single source of truth for ranges and rules.
@@ -81,7 +83,8 @@ N2_PARAMS = ("entry_lots", "target_points", "target_percent", "sl_points", "exit
              "exit_ladder", "partial_exit_lots", "partial_exit_price", "partial_exit_rule",
              "retrace_points", "retrace_percent", "funds_percent", "strike_mode",
              "call_strike_offset", "put_strike_offset", "target_premium", "target_delta", "premium_use")
-ALLOWED_PARAMS = {"QS_NIFTY": QS_PARAMS, "QS_SENSEX": QS_PARAMS, "N2": N2_PARAMS, "ST_SENSEX": N2_PARAMS}
+ALLOWED_PARAMS = {"QS_NIFTY": QS_PARAMS, "QS_SENSEX": QS_PARAMS, "N2": N2_PARAMS, "ST_SENSEX": N2_PARAMS,
+                  "ST3_NIFTY": N2_PARAMS}
 
 
 def param_specs() -> dict[str, list[dict[str, Any]]]:
@@ -176,7 +179,8 @@ def param_specs() -> dict[str, list[dict[str, Any]]]:
              help="TRADE = ATM/ITM gives the signal, the order buys the picked strike; "
                   "BOTH = the picked strike gives the signal and is traded"),
       ]
-    return {"QS_NIFTY": qs, "QS_SENSEX": qs, "N2": st_specs("Nifty"), "ST_SENSEX": st_specs("Sensex")}
+    return {"QS_NIFTY": qs, "QS_SENSEX": qs, "N2": st_specs("Nifty"), "ST_SENSEX": st_specs("Sensex"),
+            "ST3_NIFTY": st_specs("Nifty")}
 
 
 def _fail(status: int, message: str) -> dict[str, Any]:
@@ -421,7 +425,8 @@ class DeploymentManager:
                 settings, bot.store, bot.paper_broker, bot.telegram,
                 live_broker=live_broker, paper_broker=bot.paper_broker, strategy_id=sid)
         else:
-            worker = NiftyStWorker(
+            worker_class = NiftySt3mWorker if kind == "ST3_NIFTY" else NiftyStWorker
+            worker = worker_class(
                 settings, bot.store, bot.paper_broker, bot.telegram,
                 live_broker=live_broker, paper_broker=bot.paper_broker, strategy_id=sid)
             worker.history_executor = bot._history_executor

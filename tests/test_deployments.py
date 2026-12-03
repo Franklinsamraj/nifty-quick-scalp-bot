@@ -359,3 +359,23 @@ def test_deployment_status_reports_monitored_strikes_with_ltp_and_security_id(tm
                                             lot_size=65, ltp=151.5)
     assert row["contracts"]["PUT"]["ltp"] == 98.0
     assert "checks" in row["index_signals"] and "option_signals" in row["index_signals"]
+
+
+def test_nifty_st_3m_deployment_builds_the_3m_only_worker(tmp_path):
+    from quick_scalp_live.deployment_names import auto_name
+    from quick_scalp_live.nifty_st_worker import NiftySt3mWorker
+    bot = make_bot(tmp_path)
+    result = create(bot, "ST3_NIFTY", params=dict(entry_lots=2, target_points=9))
+    assert result["ok"], result
+    sid = result["deployment"]["strategy_id"]
+    assert sid == "NIFTY_ST3M1_INDEX_CONSENSUS" and ID_PATTERN.match(sid)
+    assert sid.endswith("_INDEX_CONSENSUS") and not sid.startswith("SENSEX_")
+    worker = bot.deployments.deployed[sid]
+    assert isinstance(worker, NiftySt3mWorker) and worker.index_entry_timeframes == (3,)
+    assert worker.manual_paused and worker.mode == "paper"
+    assert worker.strategy_name.startswith("Nifty ST 3m · 2L")
+    assert auto_name("ST3_NIFTY", worker.trade_controls()).startswith("Nifty ST 3m")
+    # It survives a restart as the same 3m-only worker.
+    reborn = make_bot(tmp_path, bot.store)
+    reborn.deployments.restore()
+    assert isinstance(reborn.deployments.deployed[sid], NiftySt3mWorker)

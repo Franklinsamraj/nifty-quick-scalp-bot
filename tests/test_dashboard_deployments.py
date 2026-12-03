@@ -104,7 +104,7 @@ def test_deployment_list_comes_from_status_and_carries_the_form_schema():
     client, calls = server(status=lambda: {"ok": True, "deployments": rows})
     body = client.get("/api/deployments", auth=AUTH).json()
     assert body["deployments"] == rows and body["max_active"] == MAX_ACTIVE
-    assert set(body["types"]) == {"QS_NIFTY", "QS_SENSEX", "N2", "ST_SENSEX"} == set(body["params"])
+    assert set(body["types"]) == {"QS_NIFTY", "QS_SENSEX", "N2", "ST_SENSEX", "ST3_NIFTY"} == set(body["params"])
     assert calls == []                                       # reads never touch the trading queue
     keys = {p["key"] for p in param_specs()["N2"]}
     assert {"entry_lots", "target_points", "sl_points", "exit_rule", "funds_percent"} <= keys

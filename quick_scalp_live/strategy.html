@@ -213,9 +213,10 @@ function call(method,url,body){
   return fetch(url,{method:method,cache:'no-store',headers:{'X-Requested-With':'quick-scalp-dashboard','Content-Type':'application/json'},body:body?JSON.stringify(body):undefined})
    .then(function(r){return r.json().catch(function(){return {}}).then(function(j){if(!r.ok||j.ok===false)throw new Error(j.detail||j.error||('Request failed ('+r.status+')'));return j})});
 }
-var BASE_KEY={QS_NIFTY:'existing_strategy',QS_SENSEX:'sensex_existing_strategy',N2:'index_consensus_strategy'};  // Sensex ST starts from its own defaults
+var BASE_KEY={QS_NIFTY:'existing_strategy',QS_SENSEX:'sensex_existing_strategy',N2:'index_consensus_strategy',ST3_NIFTY:'index_consensus_strategy'};  // Sensex ST starts from its own defaults
 var DESC={QS_NIFTY:'Buys the strike that clears the 09:15 high and VWAP on Nifty options.',QS_SENSEX:'The same Quick Scalp rules on Sensex options.',N2:'Enters Nifty options on completed-candle Supertrend alignment; exits by your chosen Supertrend rule.',
-  ST_SENSEX:'N2\'s rules on Sensex weekly options: Sensex 5m + 3m and Nifty 50 3m Supertrend (21,1) arm, option 1m confirmation; strike by ATM ± offset, premium or delta.'};
+  ST_SENSEX:'N2\'s rules on Sensex weekly options: Sensex 5m + 3m and Nifty 50 3m Supertrend (21,1) arm, option 1m confirmation; strike by ATM ± offset, premium or delta.',
+  ST3_NIFTY:'N2 without the 5m gate: Nifty 3m Supertrend (21,1) arm plus the option 1m pair (selected green, opposite red). Exits, strikes and sizing as N2.'};
 
 /* ---------- form generation from the server schema ---------- */
 function defaults(kind){
@@ -471,7 +472,7 @@ var GROUPS={},NAMES={};
 function renderList(){
   var live=DATA.deployments.filter(function(r){return !r.retired}),gone=DATA.deployments.filter(function(r){return r.retired});
   var bySig={};GROUPS={};NAMES={};
-  live.forEach(function(r){NAMES[r.strategy_id]=r.deployment.name;if(r.entry_signature&&String(r.mode)==='live'&&(r.deployment.type==='N2'||r.deployment.type==='ST_SENSEX')){var k=JSON.stringify(r.entry_signature);(bySig[k]=bySig[k]||[]).push(r.strategy_id)}});
+  live.forEach(function(r){NAMES[r.strategy_id]=r.deployment.name;if(r.entry_signature&&String(r.mode)==='live'&&(r.deployment.type==='N2'||r.deployment.type==='ST_SENSEX'||r.deployment.type==='ST3_NIFTY')){var k=JSON.stringify(r.entry_signature);(bySig[k]=bySig[k]||[]).push(r.strategy_id)}});
   Object.keys(bySig).forEach(function(k){bySig[k].forEach(function(id){GROUPS[id]=bySig[k]})});
   var liveCount=live.filter(function(r){return String(r.mode)==='live'}).length;
   $('cap').textContent=live.length+' of '+DATA.max+' active · '+liveCount+' of '+(DATA.maxLive||3)+' live';$('cap').className='pill '+(live.length>=DATA.max?'warn':'ok');

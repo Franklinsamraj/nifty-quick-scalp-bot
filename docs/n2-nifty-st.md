@@ -59,6 +59,20 @@ saved settings and risk state.
   window can join a combined entry. Before this, only "Fixed Target Hit" tried once, on
   the exit tick, and most target exits waited 30–120 s for the next candle.
 
+## Nifty ST 3m (no 5m gate)
+
+Added 3 Dec 2026 as its own deployment type, `ST3_NIFTY` ("Nifty ST 3m (no 5m gate)" on
+the Strategies page). Ids are `NIFTY_ST3M<n>_INDEX_CONSENSUS` and names start "Nifty ST 3m".
+It is N2 with one change: **the Nifty 5m direction is not an entry check**. An entry needs
+the completed Nifty 3m Supertrend (21,1) in the trade's direction (green for CALL, red for
+PUT), then the selected option green and the opposite option red on completed 1m candles.
+The entry table shows three checks per side instead of four.
+
+Everything else is N2's: the exit rules (the 15m-adaptive default still trails the index 5m
+ST while 15m agrees), the target and reversal re-entries, partial-exit re-entries (already
+3m only), strike selection, funds sizing and the shared entry gate. Live ST 3m deployments
+never share a combined entry order with N2, because their entry signature differs.
+
 ## Adaptive 15m trailing exit (opt-in)
 
 Exit rule `INDEX_ST_ADAPTIVE_15M` ("Adaptive: 5m ST while 15m agrees, else 3m")
