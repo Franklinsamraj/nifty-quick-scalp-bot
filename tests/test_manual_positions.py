@@ -734,3 +734,25 @@ def test_manual_control_api_is_authenticated_and_requires_control_header():
                            headers={'X-Requested-With': 'quick-scalp-dashboard'})
     assert response.status_code == 200
     assert calls == [('manual_position', payload)]
+
+
+def test_exit_candles_still_loading_after_a_restart_are_retried_and_the_notice_clears(tmp_path):
+    """3 Dec 2026: after a restart the index candles were still loading; the card kept
+    'Automatic exit candle recovery pending' for minutes with no sign of recovery."""
+    from quick_scalp_live.marketdata import DhanApiError
+    m, rest, _ = manager(tmp_path)
+    original, loading = rest.intraday, [True]
+    def intraday(inst, start, end):
+        if loading[0]:
+            raise DhanApiError('Finalized candles are refreshing in background')
+        return original(inst, start, end)
+    rest.intraday = intraday
+    restored = ManualPositions(rest, m.broker, m.store, lambda: [], lambda i: None, m.indices)
+    restored.refresh(force=True)
+    record = next(iter(restored.records.values()))
+    assert record['warm_pending'] and 'recovery pending' in record['notice']
+    assert not restored._trail_signal(record, datetime.now(IST))       # no exit decisions yet
+    loading[0] = False
+    restored.refresh(force=True)
+    assert not record['warm_pending'] and restored.candles['13']
+    assert 'recovery pending' not in (record.get('notice') or '')

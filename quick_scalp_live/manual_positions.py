@@ -44,6 +44,7 @@ INDEX_3M_MODES = {'NIFTY_INDEX_3M': 0, 'BANK_NIFTY_INDEX_3M': 1,
 INDEX_MODES = {**INDEX_3M_MODES, 'NIFTY_INDEX_1M': 0,
                'BANK_NIFTY_INDEX_1M': 1, 'SENSEX_INDEX_1M': 2}
 INDEX_NAMES = {0: 'NIFTY', 1: 'BANK NIFTY', 2: 'SENSEX'}
+RECOVERY_PENDING = 'Automatic exit candle recovery pending: '
 
 
 class ExitCancellationPending(ValueError):
@@ -107,7 +108,7 @@ class ManualPositions:
                         self._warm(record, datetime.now(IST))
                     except Exception as exc:
                         record['warm_pending'] = True
-                        record['notice'] = 'Automatic exit candle recovery pending: ' + str(exc)
+                        record['notice'] = RECOVERY_PENDING + str(exc)
             self._save()
 
     @staticmethod
@@ -445,14 +446,19 @@ class ManualPositions:
                             try:
                                 self._warm(record, datetime.now(IST))
                             except Exception as exc:
-                                record['notice'] = 'Automatic exit candle recovery pending: ' + str(exc)
+                                record['notice'] = RECOVERY_PENDING + str(exc)
                     if late_session(datetime.now(IST)):
                         self._prepare_session_exit(record, datetime.now(IST))
                     if record.get('warm_pending'):
+                        # Retried on every refresh until the candles load. The notice
+                        # must follow: a stale "pending" read as a dead exit (3 Dec 2026).
                         try:
                             self._warm(record, datetime.now(IST))
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            record['notice'] = RECOVERY_PENDING + str(exc)
+                        else:
+                            if str(record.get('notice') or '').startswith(RECOVERY_PENDING):
+                                record['notice'] = 'Automatic exit active: candles recovered'
                 for key in list(self.records):
                     if key not in seen:
                         record = self.records[key]
