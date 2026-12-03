@@ -473,3 +473,34 @@ A review of 2 Dec 2026 found no feed problem in market hours. All three disconne
 sqlite3 -readonly /opt/nifty-quick-scalp/runtime/quick_scalp_live.sqlite3 \
   "select substr(timestamp,12,8), event, strategy_id from events where timestamp >= date('now','localtime') and event in ('FUNDS_ENTRY_SKIPPED','FUNDS_ENTRY_PAUSED','STRATEGY_RESUMED','STRATEGY_PAUSED')"
 ```
+
+## Re-entry delays: contract refresh after an exit (3 Dec 2026)
+
+On 3 Dec, N2 re-entries on the same strike pair went out 0.3–0.8 s after the exit. Re-entries on
+a new pair took 2–8 s, for example N230 at 10:03:58 → 10:04:06. The dashboard showed
+`WAITING_FOR_CONTRACT_REFRESH`. There were three causes:
+
+- **Strikes are frozen while a trade is open**, so in a trending market the pair was already out
+  of date at the exit and the refresh only started then. Now the pair the market has moved to is
+  fetched in the background during the trade and kept subscribed. If it is still right at the
+  exit, the switch is instant (`STRIKE_SWITCH_PREWARMED`). During a trade the bot starts at most one
+  new fetch every 10 s, and never fetches on the tick thread. A failure logs
+  `STRIKE_PREWARM_FAILED` and falls back to the old refresh at the exit.
+- **Each refresh re-parsed the whole F&O instrument master** to find two lot sizes (about 0.8 s
+  of CPU per 100k rows on the dev PC, more on the server). The master is now indexed once a day
+  (`InstrumentIndex`). A contract listed later in the day still triggers one reload.
+- **Each refresh downloaded 7 days of 1m history for both options**, queued behind every other
+  history call. It now uses the shared candle cache when that already holds the contract within the
+  last 2 minutes, for example a strike another deployment watched. Otherwise it downloads as before.
+
+The balance re-read after a fill (2 Dec) now starts as soon as the fill is confirmed instead of on
+the reader's next 0.5 s cycle. Reconcile no longer logs `RECONCILE_FAILED` "entry safety snapshot
+is stale" in the first seconds after the bot's own fill. That was the read in flight, not a
+fault, and it is now retried quietly. A failed balance read, or one missing for more than 5 s, is
+still logged.
+
+```bash
+# how quickly re-entries followed exits today (prewarmed swaps, refresh failures)
+sqlite3 -readonly /opt/nifty-quick-scalp/runtime/quick_scalp_live.sqlite3 \
+  "select substr(timestamp,12,8), event, strategy_id from events where timestamp >= date('now','localtime') and event in ('STRIKE_SWITCH_PREWARMED','STRIKE_PREWARM_FAILED','STRIKE_REFRESH_FAILED')"
+```

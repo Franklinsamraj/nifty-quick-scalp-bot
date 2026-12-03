@@ -55,7 +55,7 @@ class DhanRestClient:
         self._last_option_call = 0.0
         self._expiry_cache: dict[tuple[str, str, date], list[date]] = {}
         self._option_chain_cache: dict[tuple[str, str, date, date], dict[str, Any]] = {}
-        self._instrument_csv_cache: dict[tuple[str, date], str] = {}
+        self._instrument_csv_cache: dict[tuple[str, date], InstrumentIndex] = {}
 
     @property
     def headers(self) -> dict[str, str]:
@@ -323,19 +323,21 @@ class DhanRestClient:
     def instrument_metadata(self, security_ids: set[str],
                             exchange_segment: str = "NSE_FNO") -> dict[str, dict[str, Any]]:
         cache_key = (exchange_segment, datetime.now(IST).date())
-        csv_text = self._instrument_csv_cache.get(cache_key)
-        from_cache = csv_text is not None
-        if csv_text is None:
+        index = self._instrument_csv_cache.get(cache_key)
+        from_cache = index is not None
+        if index is None:
             response = self.session.get(
                 f"{self.base_url}/instrument/{exchange_segment}", headers=self.headers,
                 timeout=max(self.timeout, 30))
             if response.status_code >= 400:
                 raise DhanApiError(
                     f"Dhan instrument list returned {response.status_code}: {_error_text(response)}")
-            csv_text = response.text
-            self._instrument_csv_cache[cache_key] = csv_text
+            index = InstrumentIndex(response.text)
+            self._instrument_csv_cache = {key: value for key, value in self._instrument_csv_cache.items()
+                                          if key[1] == cache_key[1]}
+            self._instrument_csv_cache[cache_key] = index
         try:
-            return parse_instrument_csv(csv_text, security_ids)
+            return index.metadata(security_ids)
         except DhanApiError as exc:
             if not from_cache or "missing security IDs" not in str(exc):
                 raise
@@ -387,6 +389,51 @@ class DhanRestClient:
 
 def math_isclose(left: float, right: float) -> bool:
     return abs(left - right) <= 1e-6
+
+
+SECURITY_ID_COLUMNS = ("SECURITY_ID", "SEM_SMST_SECURITY_ID", "SEM_SECURITY_ID", "SM_SECURITY_ID")
+
+
+class InstrumentIndex:
+    """A day's instrument master, indexed once by security id.
+
+    Every strike switch used to parse the whole F&O master (~0.8 s of CPU for 100k
+    rows on the dev PC, more on the server, holding the GIL the trading thread
+    needs). The index is built once a day; a lookup parses only the rows asked
+    for, with the same parser as before.
+    """
+
+    def __init__(self, text: str):
+        self._text: str | None = None
+        self._header = ""
+        self._rows: dict[str, str] = {}
+        try:
+            self._build(text.lstrip("﻿"))
+        except Exception:      # unusual layout: fall back to parsing the full text
+            self._text, self._rows = text, {}
+
+    def _build(self, text: str) -> None:
+        lines = text.splitlines()
+        if not lines:
+            raise ValueError("empty instrument master")
+        header = [name.strip().upper() for name in next(csv.reader([lines[0]]))]
+        columns = [header.index(name) for name in SECURITY_ID_COLUMNS if name in header]
+        if not columns:
+            raise ValueError("instrument master has no security id column")
+        rows: dict[str, str] = {}
+        for line in lines[1:]:
+            fields = next(csv.reader([line])) if '"' in line else line.split(",")
+            security_id = next((fields[i].strip() for i in columns
+                                if i < len(fields) and fields[i].strip()), "")
+            if security_id:
+                rows[security_id] = line
+        self._header, self._rows = lines[0], rows
+
+    def metadata(self, wanted_ids: set[str]) -> dict[str, dict[str, Any]]:
+        if self._text is not None:
+            return parse_instrument_csv(self._text, wanted_ids)
+        lines = [self._header, *(self._rows[sid] for sid in wanted_ids if sid in self._rows)]
+        return parse_instrument_csv("\n".join(lines), wanted_ids)
 
 
 def _first(row: dict[str, str], names: tuple[str, ...], default: str = "") -> str:

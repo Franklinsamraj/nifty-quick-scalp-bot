@@ -166,3 +166,10 @@ up and PUT down one step from ATM. While flat, the pair follows completed Nifty
 1m closes, including while the index entry is armed, with the existing 10-point
 boundary buffer. Offsets apply only when flat; an open position keeps
 its exact contract and exit data. These sizing/offset settings apply only to N2.
+
+While a trade is open, the monitored pair stays frozen, but the pair the market
+has moved to is fetched in the background and kept subscribed. When the trade
+closes and that pair is still the right one, the switch is immediate
+(`STRIKE_SWITCH_PREWARMED`). The re-entry does not wait for a contract refresh
+(`WAITING_FOR_CONTRACT_REFRESH`). On 3 Dec 2026 that wait was 2–8 s on most re-entries
+after a strike move.

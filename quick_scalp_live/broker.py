@@ -39,6 +39,15 @@ class FundsSettling(PositionSyncPending):
     No order was sent; the entry retries on the next balance (no pause)."""
 
 
+class SnapshotRefreshing(BrokerError):
+    """Reconcile found no snapshot because our own fill just dropped it; the
+    replacement read is in flight. The next reconcile pass retries; nothing to log."""
+
+
+# How long after our own fill a missing snapshot counts as "refreshing", not a failure.
+SNAPSHOT_REFRESH_GRACE_SECONDS = 5.0
+
+
 def is_local_funds_shortfall(error: Any) -> bool:
     """The bot's own premium-vs-balance check refused the entry: no order was sent."""
     return str(error).lower().startswith('insufficient funds: estimated premium')
@@ -248,6 +257,24 @@ class DhanLiveBroker:
         # (monotonic): our own last fill, or a snapshot already seen short of funds.
         self._entry_snapshot_not_before = 0.0
         self._last_sell_fill_at = float("-inf")
+        # Set after our own fill: the refresh thread starts its next read at once
+        # instead of sleeping out the rest of its interval.
+        self._entry_snapshot_wake = Event()
+        self._entry_snapshot_invalidated_at = float("-inf")
+
+    def _wake_entry_snapshot(self) -> None:
+        wake = getattr(self, "_entry_snapshot_wake", None)
+        if wake is not None:
+            wake.set()
+
+    def snapshot_refreshing(self) -> bool:
+        """The snapshot was dropped after our own fill a moment ago and its
+        replacement read is in flight: not a broker or connectivity problem."""
+        with self._entry_snapshot_lock:
+            error = self._entry_snapshot_error
+        invalidated = getattr(self, "_entry_snapshot_invalidated_at", float("-inf"))
+        return (error is None and self._entry_snapshot_thread is not None
+                and time_module.monotonic() - invalidated < SNAPSHOT_REFRESH_GRACE_SECONDS)
 
     def start_entry_snapshot_refresh(self, rest: DhanRestClient, *, interval: float = 0.5,
                                      on_snapshot: Callable[[dict[str, Any]], None] | None = None) -> None:
@@ -256,8 +283,12 @@ class DhanLiveBroker:
             return
         stop = Event()
         self._entry_snapshot_stop = stop
+        if getattr(self, "_entry_snapshot_wake", None) is None:
+            self._entry_snapshot_wake = Event()
+        wake = self._entry_snapshot_wake
         def run() -> None:
             while not stop.is_set():
+                wake.clear()
                 started = time_module.monotonic()
                 try:
                     snapshot = {"request_started_at": started,
@@ -276,7 +307,7 @@ class DhanLiveBroker:
                 except Exception as exc:  # fail closed; entry reads reject stale state
                     with self._entry_snapshot_lock:
                         self._entry_snapshot_error = str(exc)
-                stop.wait(max(0.05, interval - (time_module.monotonic() - started)))
+                wake.wait(max(0.05, interval - (time_module.monotonic() - started)))
         self._entry_snapshot_thread = Thread(target=run, name="dhan-entry-snapshot", daemon=True)
         self._entry_snapshot_thread.start()
 
@@ -290,6 +321,7 @@ class DhanLiveBroker:
 
     def stop_entry_snapshot_refresh(self) -> None:
         self._entry_snapshot_stop.set()
+        self._wake_entry_snapshot()
         thread = self._entry_snapshot_thread
         if thread and thread.is_alive():
             thread.join(timeout=2)
@@ -297,6 +329,8 @@ class DhanLiveBroker:
     def invalidate_entry_snapshot(self) -> None:
         with self._entry_snapshot_lock:
             self._entry_snapshot = None
+        self._entry_snapshot_invalidated_at = time_module.monotonic()
+        self._wake_entry_snapshot()
 
     def entry_snapshot(self, *, max_age: float = 1.0, after_own_fills: bool = True) -> dict[str, Any]:
         with self._entry_snapshot_lock:
@@ -585,6 +619,7 @@ class DhanLiveBroker:
             getattr(self, "_entry_snapshot_not_before", 0.0), filled_at)
         if str(payload.get("transactionType", "")).upper() == "SELL":
             self._last_sell_fill_at = filled_at
+        self._wake_entry_snapshot()      # the next entry needs a balance read after this fill
         return Fill(order_id, correlation_id, str(payload["securityId"]),
                     filled, average, _timestamp(order), status,
                     product_type=str(payload.get("productType", "INTRADAY")))
@@ -1276,7 +1311,12 @@ class DhanLiveBroker:
             f"Position {position.trade_id}: broker quantity is zero but no confirmed protective exit fill; reconciliation pending")
 
     def _reconcile_cached(self, position):
-        snapshot = self.account_snapshot()
+        try:
+            snapshot = self.account_snapshot()
+        except BrokerError as exc:
+            if self.snapshot_refreshing():
+                raise SnapshotRefreshing(str(exc)) from exc
+            raise
         orders = {str(order.get('orderId')): order for order in snapshot['orders']}
         with self._order_condition:
             orders.update(self._order_updates)

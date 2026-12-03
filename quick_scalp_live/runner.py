@@ -18,7 +18,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from .broker import (BrokerError, DhanLiveBroker, ExecutionBroker, PaperBroker,
-                     OPEN_ORDER_STATUSES)
+                     OPEN_ORDER_STATUSES, SnapshotRefreshing)
 from .config import Settings
 from . import tick_age
 from . import oi_profile
@@ -3985,6 +3985,8 @@ class TradingBot:
                 result = worker.broker.reconcile(worker.position)
                 if result is not None:
                     worker.finish_close(result)
+            except SnapshotRefreshing:
+                pass                     # our own fill's balance re-read is in flight
             except Exception as exc:
                 self.store.event("ERROR", "RECONCILE_FAILED", error=str(exc), strategy_id=worker.strategy_id)
         exg_pos = self.existing_worker.position
@@ -3997,6 +3999,8 @@ class TradingBot:
                 result = self.existing_worker.broker.reconcile(exg_pos)
                 if result is not None:
                     self.existing_worker.finish_close(result)
+            except SnapshotRefreshing:
+                pass                     # our own fill's balance re-read is in flight
             except Exception as exc:
                 self.store.event("ERROR", "RECONCILE_FAILED", error=str(exc),
                                  strategy_id=self.existing_worker.strategy_id)
@@ -4011,6 +4015,8 @@ class TradingBot:
                 result = worker.broker.reconcile(worker.position)
                 if result is not None:
                     worker.finish_close(result)
+            except SnapshotRefreshing:
+                pass                     # our own fill's balance re-read is in flight
             except Exception as exc:
                 self.store.event("ERROR", "RECONCILE_FAILED", error=str(exc),
                                  strategy_id=worker.strategy_id)

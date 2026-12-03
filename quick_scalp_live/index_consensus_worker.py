@@ -15,6 +15,12 @@ from .trade_controls import integer, nonnegative, positive
 from .marketdata import DhanRestClient, aggregate_1m_to_3m, aggregate_1m_to_5m, aggregate_1m_to_15m
 from . import exit_ladder
 
+# The next strike pair, prepared while a trade is open (see _maintain_prewarmed_pair).
+PREWARM_RESUBMIT_SECONDS = 10   # at most one new pair fetch per this many seconds in a trade
+PREWARM_HISTORY_SECONDS = 20    # how often the prepared pair's candles are re-read
+PREWARM_QUIET_SECONDS = 15      # no re-reads in the first seconds after a minute close
+PAIR_CACHE_MAX_LAG_MINUTES = 2  # cached candles this recent are used instead of a REST fetch
+
 
 class IndexConsensusWorker(MaCrossoverWorker):
     SIMPLE_ST_EXIT_RULES = {
@@ -122,6 +128,7 @@ class IndexConsensusWorker(MaCrossoverWorker):
         super().reset_day(trading_date)
         self._quotes = {}
         self._running_index_candles = {}
+        self._drop_prewarm()
         self.load_trade_controls()
         self._normalize_open_partial_target()
 
@@ -171,7 +178,15 @@ class IndexConsensusWorker(MaCrossoverWorker):
                                              if c.timestamp < now.replace(second=0, microsecond=0)]
 
     def check_dynamic_strike_switch(self, spot, now, rest, add):
-        if not self.prepared or self.position or not self.call or not self.put:
+        if not self.prepared or not self.call or not self.put:
+            return False
+        if self.position:
+            # Strikes stay frozen while a trade is open, but the pair the market has
+            # moved to is fetched now, so the re-entry after this exit need not wait.
+            try:
+                self._maintain_prewarmed_pair(now, rest, add)
+            except Exception as exc:     # never disturb the open trade's tick handling
+                self._prewarm_error(str(exc))
             return False
         pending = getattr(self, '_strike_refresh_future', None)
         if pending is not None:
@@ -194,46 +209,32 @@ class IndexConsensusWorker(MaCrossoverWorker):
             self._force_strike_refresh = False
             add([call, put])
             return True
-        # Once index alignment arms an entry, retain the option pair so its
-        # completed 1m confirmation cannot be reset by a boundary wobble.
-        force = bool(getattr(self, '_force_strike_refresh', False))
-        if (getattr(self, 'lock_strikes_while_armed', True)
-                and not force and self._signal(now).entry_side):
+        target = self._strike_target(now)
+        if target is None:
             return False
-        quote = self._quotes.get(self.nifty.security_id) if force else None
-        if quote and 0 <= (now - quote.timestamp).total_seconds() <= 10:
-            reference = quote.price
-        else:
-            bars = self.candles.get(self.nifty.security_id, [])
-            if not bars:
-                return False
-            confirmed = bars[-1]
-            age = (now - confirmed.timestamp - timedelta(minutes=1)).total_seconds()
-            if not 0 <= age < 120:
-                return False
-            reference = confirmed.close
-        # A new pair is accepted only when both sides of a +/-10 point band
-        # select that same pair. This works for ITM offsets and ATM selectors.
-        lower = self._selected_strikes(reference - 10)
-        upper = self._selected_strikes(reference + 10)
-        if not force and lower != upper:
-            return False
-        call_strike, put_strike = self._selected_strikes(reference)
+        (call_strike, put_strike), reference = target
         if self.call.strike == call_strike and self.put.strike == put_strike:
             self._force_strike_refresh = False
+            self._drop_prewarm()
             return False
-        def resolve():
-            call, put = super(IndexConsensusWorker, self)._contracts(
-                rest, reference, now, (call_strike, put_strike))
-            start = now.replace(hour=9, minute=15, second=0, microsecond=0) - timedelta(days=7)
-            histories = {inst.security_id: [c for c in rest.intraday(inst, start, now)
-                                           if c.timestamp < now.replace(second=0, microsecond=0)]
-                         for inst in (call, put)}
-            return call, put, histories
+        if self._swap_to_prewarmed(call_strike, put_strike, now, add):
+            return True
+        controls = self.trade_controls()
+        offsets = (controls.get('call_strike_offset'), controls.get('put_strike_offset'))
         executor = getattr(self, 'history_executor', None)
+        prewarm = getattr(self, '_prewarm_future', None)
+        if (executor is not None and prewarm is not None
+                and getattr(self, '_prewarm_future_key', None) == self._prewarm_key(call_strike, put_strike)):
+            # The trade closed while this pair was still being fetched: wait for that
+            # fetch instead of starting the same one again.
+            self._prewarm_future = None
+            self._strike_refresh_offsets = offsets
+            self._strike_refresh_future = prewarm
+            return False
+        self._drop_prewarm()
+        resolve = lambda: self._resolve_pair(rest, reference, now, call_strike, put_strike)
         if executor is not None:
-            controls = self.trade_controls()
-            self._strike_refresh_offsets = (controls.get('call_strike_offset'), controls.get('put_strike_offset'))
+            self._strike_refresh_offsets = offsets
             self._strike_refresh_future = executor.submit(resolve)
             return False
         call, put, histories = resolve()
@@ -241,6 +242,168 @@ class IndexConsensusWorker(MaCrossoverWorker):
         self.call, self.put = call, put
         self._force_strike_refresh = False
         add([self.call, self.put])
+        return True
+
+    def _strike_target(self, now):
+        """((call_strike, put_strike), reference) the monitored pair should be on now,
+        or None to keep the current pair."""
+        # Once index alignment arms an entry, retain the option pair so its
+        # completed 1m confirmation cannot be reset by a boundary wobble.
+        force = bool(getattr(self, '_force_strike_refresh', False))
+        if (getattr(self, 'lock_strikes_while_armed', True)
+                and not force and self._signal(now).entry_side):
+            return None
+        quote = self._quotes.get(self.nifty.security_id) if force else None
+        if quote and 0 <= (now - quote.timestamp).total_seconds() <= 10:
+            reference = quote.price
+        else:
+            bars = self.candles.get(self.nifty.security_id, [])
+            if not bars:
+                return None
+            confirmed = bars[-1]
+            age = (now - confirmed.timestamp - timedelta(minutes=1)).total_seconds()
+            if not 0 <= age < 120:
+                return None
+            reference = confirmed.close
+        # A new pair is accepted only when both sides of a +/-10 point band
+        # select that same pair. This works for ITM offsets and ATM selectors.
+        lower = self._selected_strikes(reference - 10)
+        upper = self._selected_strikes(reference + 10)
+        if not force and lower != upper:
+            return None
+        return self._selected_strikes(reference), reference
+
+    def _resolve_pair(self, rest, reference, now, call_strike, put_strike):
+        """Contracts and 1m history for a strike pair (runs on the history executor)."""
+        call, put = super(IndexConsensusWorker, self)._contracts(
+            rest, reference, now, (call_strike, put_strike))
+        start = now.replace(hour=9, minute=15, second=0, microsecond=0) - timedelta(days=7)
+        minute = now.replace(second=0, microsecond=0)
+        histories = {inst.security_id: [c for c in self._pair_history(rest, inst, start, now)
+                                        if c.timestamp < minute]
+                     for inst in (call, put)}
+        return call, put, histories
+
+    @staticmethod
+    def _pair_history(rest, instrument, start, now):
+        """A contract's 1m history: the shared candle cache when it already holds it
+        (a strike this or another deployment watched recently), else a REST fetch."""
+        cached = getattr(rest, 'cached_intraday', None)
+        if cached is not None and getattr(rest, '_history_service', None) is not None:
+            try:
+                bars = list(cached(instrument, start, now))
+            except Exception:
+                bars = []
+            recent = now.replace(second=0, microsecond=0) - timedelta(minutes=PAIR_CACHE_MAX_LAG_MINUTES)
+            if bars and bars[-1].timestamp >= recent:
+                return bars
+        return rest.intraday(instrument, start, now)
+
+    # ------------------------------------------------- next pair, ready before the exit
+    def _prewarm_key(self, call_strike, put_strike):
+        return (call_strike, put_strike, self.expiry)
+
+    def _drop_prewarm(self):
+        self._prewarm = None
+        self._prewarm_future = None
+        self._prewarm_future_key = None
+
+    def _prewarm_error(self, error):
+        if getattr(self, '_prewarm_last_error', None) != error:
+            self._prewarm_last_error = error
+            self.store.event('WARNING', 'STRIKE_PREWARM_FAILED',
+                             strategy_id=self.strategy_id, error=error)
+
+    def prewarmed_instruments(self):
+        prewarm = getattr(self, '_prewarm', None)
+        return [prewarm['call'], prewarm['put']] if prewarm else []
+
+    def extra_market_instruments(self):
+        """The prepared next pair stays subscribed so it has fresh quotes at the swap."""
+        return self.prewarmed_instruments()
+
+    def _maintain_prewarmed_pair(self, now, rest, add):
+        if getattr(self, '_strike_refresh_future', None) is not None:
+            return
+        future = getattr(self, '_prewarm_future', None)
+        if future is not None:
+            if not future.done():
+                return
+            key = self._prewarm_future_key
+            self._prewarm_future = self._prewarm_future_key = None
+            try:
+                call, put, histories = future.result()
+            except Exception as exc:
+                self._prewarm_error(str(exc))
+                return
+            self._prewarm = dict(key=key, call=call, put=put, histories=histories,
+                                 checked=time.monotonic())
+            add([call, put])
+            return
+        target = self._strike_target(now)
+        if target is None:
+            return
+        (call_strike, put_strike), reference = target
+        if self.call.strike == call_strike and self.put.strike == put_strike:
+            return
+        key = self._prewarm_key(call_strike, put_strike)
+        prewarm = getattr(self, '_prewarm', None)
+        if prewarm and prewarm['key'] == key:
+            self._refresh_prewarm_histories(now, prewarm)
+            return
+        executor = getattr(self, 'history_executor', None)
+        if executor is None:
+            return        # no background pool: never fetch on the tick thread during a trade
+        if now.second < PREWARM_QUIET_SECONDS:
+            return        # the open trade's exit checks fetch candles just after the close
+        mono = time.monotonic()
+        if mono - getattr(self, '_prewarm_submitted', float('-inf')) < PREWARM_RESUBMIT_SECONDS:
+            return        # spot is crossing strikes quickly: do not chase every pair
+        self._prewarm_submitted = mono
+        self._prewarm_future_key = key
+        self._prewarm_future = executor.submit(
+            self._resolve_pair, rest, reference, now, call_strike, put_strike)
+
+    def _refresh_prewarm_histories(self, now, prewarm):
+        """Keep the prepared pair's candles current through the shared candle cache.
+        Reads never wait for HTTP; they are kept out of the seconds after a minute
+        close, when the index and held-option candles are being fetched."""
+        if now.second < PREWARM_QUIET_SECONDS:
+            return
+        mono = time.monotonic()
+        if mono - prewarm['checked'] < PREWARM_HISTORY_SECONDS:
+            return
+        prewarm['checked'] = mono
+        self._read_prewarm_histories(now, prewarm)
+
+    def _read_prewarm_histories(self, now, prewarm):
+        if getattr(self._rest, '_history_service', None) is None:
+            return
+        start = now.replace(hour=9, minute=15, second=0, microsecond=0) - timedelta(days=7)
+        minute = now.replace(second=0, microsecond=0)
+        for inst in (prewarm['call'], prewarm['put']):
+            try:
+                bars = [bar for bar in self._finalized_history(inst, start, now)
+                        if bar.timestamp < minute]
+            except Exception:
+                continue
+            if bars:
+                prewarm['histories'][inst.security_id] = bars
+
+    def _swap_to_prewarmed(self, call_strike, put_strike, now, add):
+        """Switch to the pair prepared during the last trade, without a fetch."""
+        prewarm = getattr(self, '_prewarm', None)
+        if not prewarm or prewarm['key'] != self._prewarm_key(call_strike, put_strike):
+            return False
+        self._prewarm = None
+        self._read_prewarm_histories(now, prewarm)
+        self.candles.update(prewarm['histories'])
+        self.call, self.put = prewarm['call'], prewarm['put']
+        self._force_strike_refresh = False
+        self._last_finalized_option_refresh = None
+        add([self.call, self.put])
+        self.store.event('INFO', 'STRIKE_SWITCH_PREWARMED', strategy_id=self.strategy_id,
+                         call_strike=call_strike, put_strike=put_strike)
         return True
 
     def _finalized_history(self, instrument, start, now, *, require_current=False):
@@ -1107,7 +1270,10 @@ class IndexConsensusWorker(MaCrossoverWorker):
 
     def _extra_tick_ids(self):
         """Securities beyond the monitored CE/PE pair whose ticks this worker needs."""
-        return {self.position.security_id} if self.position else set()
+        ids = {inst.security_id for inst in self.prewarmed_instruments()}
+        if self.position:
+            ids.add(self.position.security_id)
+        return ids
 
     @staticmethod
     def _retrace_hit(position, price):
