@@ -119,6 +119,10 @@ class NiftyStWorker(IndexConsensusWorker):
     # to a new position, not to restoration of a partial lot after its fresh
     # entry conditions pass.
     reentry_reconciles_configured_lots = False
+    # Partial exit of n-1 lots with a runner (4 Dec 2026): re-entered lots get the
+    # deployment's SL points below their own price, and the next partial target is their
+    # own fill + the partial target points (not the position's average entry).
+    partial_reentry_own_levels = True
     EXIT_RULES = set(IndexConsensusWorker.SIMPLE_ST_EXIT_RULES) | {ADAPTIVE_EXIT_RULE}
     LEGACY_RULES = {'NIFTY_TWO_OF_THREE_1M', 'PRIMARY_INDEX_3M', 'PRIMARY_INDEX_5M',
                     'HELD_OPTION', 'TWO_INDICES', 'ANY_INDEX'}

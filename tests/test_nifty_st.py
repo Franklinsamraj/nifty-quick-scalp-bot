@@ -626,3 +626,51 @@ def test_nifty_st_3m_waits_for_3m_and_the_option_pair(tmp_path, monkeypatch):
     assert status['index_signals']['index_timeframes_minutes'] == [3]
     assert status['index_signals']['entry_timeframe'] == 'INDEX_3M_ARM_OPTION_1M_ENTRY'
     assert w.entry_signature() != setup_worker(tmp_path / 'n2', monkeypatch).entry_signature()
+
+
+# ------------------------------------- n-1 lots at the target, one runner (4 Dec 2026)
+
+def _tick(w, price, seconds):
+    w.on_tick(Tick(w.call.security_id, NOW + timedelta(seconds=seconds), price))
+
+
+def test_n2_books_n_minus_1_at_target_reenters_and_aims_from_the_reentry_price(tmp_path, monkeypatch):
+    w = setup_worker(tmp_path, monkeypatch)
+    w.update_trade_controls({'entry_lots': 3, 'target_points': 0, 'sl_points': 20,
+                             'partial_exit_lots': 2, 'partial_exit_price': 9})
+    monkeypatch.setattr(w, '_option_entry_trend', lambda security_id: 'UP')
+    w.enter('CALL', NOW, 100)
+    p, lot = w.position, w.call.lot_size
+    assert p.exit_plan['partial_exit_price'] == 109 and not p.exit_plan['target_enabled']
+
+    _tick(w, 109, 1)                                   # 2 lots booked at +9, re-entered at once
+    leg = p.exit_plan['partial_reentry']
+    assert w.position is p and p.remaining_quantity == 3 * lot
+    assert leg['entry_price'] == 109 and leg['quantity'] == 2 * lot
+    assert leg['stop_price'] == 89 and leg['retrace_points'] == 0     # own SL 20, no retrace
+    assert p.exit_plan['partial_exit_price'] == 118                  # 109 + 9, not average + 9
+    assert not p.exit_plan['partial_done']
+
+    _tick(w, 112, 2)
+    _tick(w, 107, 3)                                   # a dip no longer exits the re-entered lots
+    assert p.remaining_quantity == 3 * lot and p.exit_plan.get('partial_reentry')
+
+    _tick(w, 118, 4)                                   # the next cycle: books 2 lots, re-enters
+    assert p.exit_plan['partial_reentry']['entry_price'] == 118
+    assert p.exit_plan['partial_exit_price'] == 127
+    assert p.remaining_quantity == 3 * lot
+
+    _tick(w, 98, 5)                                    # re-entered lots' own SL (118 - 20)
+    assert w.position is p and p.remaining_quantity == lot            # the runner stays
+    assert not p.exit_plan.get('partial_reentry')
+
+
+def test_n2_reentered_lots_without_an_sl_keep_the_half_captured_protection(tmp_path, monkeypatch):
+    w = setup_worker(tmp_path, monkeypatch)
+    w.update_trade_controls({'entry_lots': 3, 'target_points': 0, 'sl_points': 0,
+                             'partial_exit_lots': 2, 'partial_exit_price': 9})
+    monkeypatch.setattr(w, '_option_entry_trend', lambda security_id: 'UP')
+    w.enter('CALL', NOW, 100)
+    _tick(w, 109, 1)
+    leg = w.position.exit_plan['partial_reentry']
+    assert leg['stop_price'] == 104.5 and leg['retrace_points'] == 4.5

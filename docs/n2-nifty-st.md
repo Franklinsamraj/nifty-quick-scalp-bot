@@ -59,6 +59,31 @@ saved settings and risk state.
   window can join a combined entry. Before this, only "Fixed Target Hit" tried once, on
   the exit tick, and most target exits waited 30–120 s for the next candle.
 
+## Book n−1 lots at the target, keep one runner (4 Dec 2026)
+
+Set the partial exit to n−1 lots at +T points, the final target to 0 (off) and the exit rule
+to the 15m-adaptive trail, with an SL. Then:
+
+1. At entry + T the partial exit sells n−1 lots. The last lot has no fixed target; it rides
+   until the index 5m / 3m Supertrend reversal (adaptive rule), the SL, or the retrace.
+2. The n−1 lots are bought back straight away when the Nifty 3m trend still matches the side,
+   the held strike's 1m Supertrend is green, its quote is fresh and the shared entry gate
+   allows it. If not, it is retried on each new completed 1m bar.
+3. The re-entered lots are protected by **their own stop, SL points below their price** (no
+   extra retrace). If it is hit only they exit; the runner keeps going and no more cycles run
+   in that trade.
+4. **The next partial target is the re-entered lots' own price + T**, so each cycle aims for
+   the full T. When it is hit the cycle repeats.
+
+A full exit (ST reversal, the position SL, retrace, manual) closes the runner and any
+re-entered lots together and cancels the re-entered lots' broker stop. Without an SL setting,
+re-entered lots keep the older protection: a stop and retrace of half the points captured.
+
+Before 4 Dec the recurring cycle never ran in N2: the re-entry happens on the same tick as
+the partial sell, and the cycle settings were attached only after it had completed, so the
+target did not re-arm. The next target was also measured from the position's average entry,
+so re-entered lots aimed for less than T.
+
 ## Nifty ST 3m (no 5m gate)
 
 Added 3 Dec 2026 as its own deployment type, `ST3_NIFTY` ("Nifty ST 3m (no 5m gate)" on

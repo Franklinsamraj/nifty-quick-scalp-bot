@@ -1027,9 +1027,13 @@ class IndexConsensusWorker(MaCrossoverWorker):
         plan['partial_done'] = True
         self.save_day()
         label = self.settings.index_name.title() if source == 'INDEX' else 'Held strike'
-        result = self.partial_close(
-            lots, f'{label} {minutes}m Supertrend Partial Exit',
-            position.last_price or position.entry_price)
+        self._partial_cycle = (lots, cycle_points)
+        try:
+            result = self.partial_close(
+                lots, f'{label} {minutes}m Supertrend Partial Exit',
+                position.last_price or position.entry_price)
+        finally:
+            self._partial_cycle = None
         plan['partial_result'] = result.get('message') or result.get('error')
         if result.get('ok'):
             # A partial alone keeps the high since the latest entry/reentry.
@@ -1144,7 +1148,11 @@ class IndexConsensusWorker(MaCrossoverWorker):
                     # order must never be submitted again on every market tick.
                     p.exit_plan['partial_done'] = True
                     self.save_day()
-                    result = self.partial_close(cycle_lots, 'Configured Partial Target', tick.price)
+                    self._partial_cycle = (cycle_lots, cycle_points)
+                    try:
+                        result = self.partial_close(cycle_lots, 'Configured Partial Target', tick.price)
+                    finally:
+                        self._partial_cycle = None
                     p.exit_plan['partial_result'] = result.get('message') or result.get('error')
                     held_lots = (p.remaining_quantity or 0) // self._lot_size(p)
                     if result.get('ok'):
@@ -1432,6 +1440,12 @@ class IndexConsensusWorker(MaCrossoverWorker):
                 'last_checked_bar': None,
                 'requested_at': datetime.now(IST).isoformat(),
             }
+            # The recurring cycle (lots, points) must be on the request before an immediate
+            # re-entry completes it below; set afterwards it was lost (found 4 Dec 2026).
+            cycle = getattr(self, '_partial_cycle', None)
+            if cycle:
+                position.exit_plan['pending_partial_reentry'].update(
+                    cycle_lots=cycle[0], cycle_points=cycle[1])
             self.save_day()
             if getattr(self, 'partial_reentry_uses_current_alignment', False):
                 result['reentry'] = ('Pending reentry while 5m/3m direction and '
@@ -1558,11 +1572,18 @@ class IndexConsensusWorker(MaCrossoverWorker):
         position.exit_plan.pop('pending_partial_reentry', None)
         held_lots = (position.remaining_quantity or 0) // self._lot_size(position)
         if cycle_lots > 0 and cycle_points > 0 and held_lots > cycle_lots:
+            # N2 family: the next partial target is measured from the re-entered lots' own
+            # fill, so they aim for the full target points. Otherwise from the position's
+            # weighted average entry.
+            leg = position.exit_plan.get('partial_reentry') or {}
+            base = (float(leg.get('entry_price') or position.entry_price)
+                    if getattr(self, 'partial_reentry_own_levels', False) else position.entry_price)
             position.exit_plan.update(
                 partial_exit_lots=cycle_lots,
                 partial_target_points=cycle_points,
+                partial_target_base=base,
                 partial_exit_price=round_to_tick(
-                    position.entry_price + cycle_points, position.tick_size, 'up'),
+                    base + cycle_points, position.tick_size, 'up'),
                 partial_done=False,
                 partial_result=message)
         else:
@@ -1657,7 +1678,13 @@ class IndexConsensusWorker(MaCrossoverWorker):
         lots = qty // inst.lot_size
         if lots <= 0 or lots * inst.lot_size != qty:
             return f'No partial reentry: confirmed exit quantity {qty} is not a whole lot'
-        distance = captured / 2
+        # N2 family (partial_reentry_own_levels): the re-entered lots are protected by the
+        # deployment's own SL points below their price, with no extra retrace. Otherwise the
+        # leg's stop and retrace are half the points the partial captured.
+        own_sl = (float(self.trade_controls().get('sl_points') or 0)
+                  if getattr(self, 'partial_reentry_own_levels', False) else 0)
+        distance = own_sl if own_sl > 0 else captured / 2
+        retrace = 0 if own_sl > 0 else distance
         stop = round_to_tick(max(inst.tick_size, quote.price - distance), inst.tick_size, 'down')
         corr = f"{'NIC' if self.settings.index_name == 'NIFTY' else 'SIC'}{'L' if self.mode == 'live' else 'P'}-{now:%Y%m%d}-{uuid4().hex[:6]}-PR"[:30]
         signal = EntrySignal(position.side, now, quote.price, quote.price)
@@ -1688,13 +1715,15 @@ class IndexConsensusWorker(MaCrossoverWorker):
         position.exit_plan['partial_reentry'] = {
             'trade_id': leg.trade_id, 'quantity': filled, 'entry_price': leg.entry_price,
             'highest_price': leg.entry_price, 'stop_price': stop,
-            'retrace_points': distance, 'protective_order_id': leg.protective_order_id,
+            'retrace_points': retrace, 'protective_order_id': leg.protective_order_id,
             'captured_points': captured}
         self.store.record_position_add(
             position.trade_id, lots=position.lots, quantity=position.quantity,
             remaining_quantity=position.remaining_quantity,
             entry_price=position.entry_price)
         self.save_day()
+        if not retrace:
+            return f'Reentered {lots} lot(s); SL {distance:.2f} points below at {stop:.2f}'
         return f'Reentered {lots} lot(s); SL and retrace are {distance:.2f} points'
 
     def _release_partial_reentry_protection(self, position):
@@ -1780,7 +1809,8 @@ class IndexConsensusWorker(MaCrossoverWorker):
             return False
         leg['highest_price'] = max(float(leg.get('highest_price') or leg['entry_price']), tick.price)
         stop_hit = tick.price <= float(leg['stop_price'])
-        retrace_hit = leg['highest_price'] - tick.price >= float(leg['retrace_points'])
+        retrace_points = float(leg.get('retrace_points') or 0)
+        retrace_hit = retrace_points > 0 and leg['highest_price'] - tick.price >= retrace_points
         if not (stop_hit or retrace_hit):
             # Throttle the high-water-mark persistence (one fsync per tick otherwise).
             now_mono = time.monotonic()
