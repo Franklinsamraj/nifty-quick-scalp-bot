@@ -80,11 +80,12 @@ details.retired div{padding:6px 0;font-size:13px}
 .bi .btn{padding:4px 10px;font-size:12px}
 body.landscape .top,body.landscape main{max-width:none}
 body.landscape #list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,480px),1fr));gap:12px;align-items:start}
+body.landscape #list>.dtable,body.landscape #list>.empty{grid-column:1/-1}
 body.landscape .dep{margin-bottom:0}
 body.landscape .dep .actions{gap:6px;margin-top:10px}
 body.landscape .dep .actions .btn{padding:5px 9px;font-size:12.5px;border-radius:9px}
 /* ---- new deployment: a centred dialog, opened from "+ New deployment" ---- */
-dialog.dlg{border:0;padding:0;background:transparent;color:var(--text);width:min(1080px,calc(100vw - 32px));max-width:none;max-height:calc(100vh - 32px);overflow:visible}
+dialog.dlg{border:0;padding:0;background:transparent;color:var(--text);width:min(1480px,calc(100vw - 40px));max-width:none;max-height:calc(100vh - 32px);overflow:visible}
 dialog.dlg::backdrop{background:rgba(5,8,18,.62);backdrop-filter:blur(2px)}
 .dlg .dpanel{display:flex;flex-direction:column;max-height:calc(100vh - 32px);padding:0;overflow:hidden}
 .dlg .dhead{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding:16px 20px 12px;border-bottom:1px solid var(--border)}
@@ -94,10 +95,18 @@ dialog.dlg::backdrop{background:rgba(5,8,18,.62);backdrop-filter:blur(2px)}
 .dlg .dbody{overflow:auto;padding:14px 20px 18px}
 .dlg .step{font:700 11px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.8px;text-transform:uppercase;color:var(--muted);margin:6px 0 8px}
 .dlg .step b{color:var(--accent);margin-right:6px}
-.dlg .types{grid-template-columns:repeat(auto-fill,minmax(230px,1fr))}
-.dlg .nm{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px;align-items:end;margin:4px 0 6px}
+.dlg .types{grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px}
+.dlg .type{padding:8px 10px}
+.dlg .type span{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.dlg .row2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start}
+.dlg .row2 .mref{margin:0}
+@media (max-width:1100px){.dlg .row2{grid-template-columns:1fr}}
+/* long help texts: two lines in the dialog, in full on hover or while the field has focus */
+.dlg .field small,.dlg .field .ht{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.dlg .field:focus-within small,.dlg .field:focus-within .ht{display:block;overflow:visible}
+.dlg .nm{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px;align-items:end;margin:0}
 .dlg .nm label{margin-top:0}
-.dlg #newFields{grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
+.dlg #newFields{grid-template-columns:repeat(auto-fill,minmax(190px,1fr))}
 .dlg .dfoot{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px 20px;border-top:1px solid var(--border);background:var(--soft)}
 .dlg .dfoot .err{flex:1 1 100%;margin:0 0 4px}
 .dlg .dfoot .sp{flex:1}
@@ -172,11 +181,11 @@ dialog.dlg::backdrop{background:rgba(5,8,18,.62);backdrop-filter:blur(2px)}
       <div class="step"><b>1</b>Strategy</div>
       <div class="types" id="types" role="radiogroup" aria-label="Strategy type"></div>
       <div class="step"><b>2</b>Book and name</div>
-      <div class="nm"><div><label>Name <small class="dim">set from the settings</small></label>
+      <div class="row2"><div class="nm"><div><label>Name <small class="dim">set from the settings</small></label>
       <div class="autoname" id="autoName" aria-live="polite">—</div></div>
       <div><label>Mode</label>
       <div class="mode" id="modeBox"><label><input type="radio" name="mode" value="paper" checked> Paper</label><label><input type="radio" name="mode" value="live"> Live <span class="pill live">real orders</span></label></div></div></div>
-      <div class="mref" id="moveRef" hidden></div>
+      <div class="mref" id="moveRef" hidden></div></div>
       <div class="step"><b>3</b>Size, target and exits</div>
       <div class="fields" id="newFields"></div>
     </div>
@@ -282,12 +291,12 @@ function applyShowIf(root){
 }
 function fieldHtml(prefix,p,value){
   var id=prefix+'_'+p.key,attrs=p.show_if?' data-show-if="'+esc(JSON.stringify(p.show_if))+'"':'';
-  if(p.kind==='ladder')return '<div class="field wide"'+attrs+'><label for="'+id+'">'+esc(p.label)+'</label>'+ladderHtml(id,value,p.st_rules)+(p.help?'<small>'+esc(p.help)+'</small>':'')+'</div>';
+  if(p.kind==='ladder')return '<div class="field wide"'+attrs+'><label for="'+id+'">'+esc(p.label)+'</label>'+ladderHtml(id,value,p.st_rules)+(p.help?'<small title="'+esc(p.help)+'">'+esc(p.help)+'</small>':'')+'</div>';
   var h='<div class="field"'+attrs+'><label for="'+id+'">'+esc(p.label)+'</label>';
-  if(p.kind==='bool')return '<div class="field"'+attrs+'><label for="'+id+'">'+esc(p.label)+'</label><label class="chk"><input type="checkbox" id="'+id+'" data-k="'+p.key+'" data-kind="bool"'+(value===true||value==='true'||value===1?' checked':'')+'> '+(p.help?esc(p.help):'on')+'</label></div>';
+  if(p.kind==='bool')return '<div class="field"'+attrs+'><label for="'+id+'">'+esc(p.label)+'</label><label class="chk"><input type="checkbox" id="'+id+'" data-k="'+p.key+'" data-kind="bool"'+(value===true||value==='true'||value===1?' checked':'')+'> <span class="ht" title="'+esc(p.help||'')+'">'+(p.help?esc(p.help):'on')+'</span></label></div>';
   if(p.kind==='select'){h+='<select id="'+id+'" data-k="'+p.key+'" data-kind="select">'+p.options.map(function(o){return '<option value="'+esc(o)+'"'+(String(o)===String(value)?' selected':'')+'>'+esc(o)+'</option>'}).join('')+'</select>'}
   else{h+='<input type="number" id="'+id+'" data-k="'+p.key+'" data-kind="'+p.kind+'" value="'+esc(value)+'"'+(p.min!=null?' min="'+p.min+'"':'')+(p.max!=null?' max="'+p.max+'"':'')+' step="'+(p.kind==='int'?'1':'any')+'" inputmode="decimal">'}
-  return h+(p.help?'<small>'+esc(p.help)+'</small>':'')+'</div>';
+  return h+(p.help?'<small title="'+esc(p.help)+'">'+esc(p.help)+'</small>':'')+'</div>';
 }
 function readFields(root){
   var out={};
@@ -303,7 +312,7 @@ function readFields(root){
 }
 function renderTypes(){
   var keys=Object.keys(DATA.types);if(!selected&&keys.length)selected=keys[0];
-  $('types').innerHTML=keys.map(function(k){return '<label class="type'+(k===selected?' on':'')+'"><input type="radio" name="type" value="'+k+'"'+(k===selected?' checked':'')+'><div><b>'+esc(DATA.types[k].label)+'</b><span>'+esc(DESC[k]||'')+'</span></div></label>'}).join('');
+  $('types').innerHTML=keys.map(function(k){return '<label class="type'+(k===selected?' on':'')+'"><input type="radio" name="type" value="'+k+'"'+(k===selected?' checked':'')+'><div><b>'+esc(DATA.types[k].label)+'</b><span title="'+esc(DESC[k]||'')+'">'+esc(DESC[k]||'')+'</span></div></label>'}).join('');
   renderNewFields(false);
 }
 function renderNewFields(keepValues){
