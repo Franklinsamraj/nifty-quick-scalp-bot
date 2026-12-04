@@ -1296,6 +1296,15 @@ class DashboardServer:
                 raise HTTPException(status_code=400, detail="JSON object required")
             return JSONResponse(self._command("set_global_pnl_lock", value))
 
+        @self.app.put("/risk/no-trade-zones", dependencies=[auth])
+        async def no_trade_zones(request: Request) -> JSONResponse:
+            self._require_control_header(request)
+            value = await request.json()
+            if not isinstance(value, dict):
+                raise HTTPException(status_code=400, detail="JSON object required")
+            result = self._command("set_no_trade_zones", value)
+            return JSONResponse(result, status_code=result.get("status_code", 200))
+
         @self.app.put("/risk/trailing-floor", dependencies=[auth])
         async def trailing_floor(request: Request) -> JSONResponse:
             self._require_control_header(request)

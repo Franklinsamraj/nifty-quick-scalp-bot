@@ -95,6 +95,42 @@ def _trailing_floor_keep_value(raw: Any) -> float:
     return value
 
 
+# Manual no-trade zones (4 Dec 2026): index price ranges, per index, where no strategy may
+# open a position or re-enter. Edges are inside the zone. Exits are never affected.
+NO_TRADE_ZONE_INDICES = ("NIFTY", "SENSEX")
+MAX_NO_TRADE_ZONES = 5
+
+
+def _no_trade_zones_value(raw: Any) -> dict[str, list[list[float]]]:
+    """Validate {"NIFTY": [[from, to], ...], "SENSEX": [...]}; missing indices have no zones."""
+    if raw in (None, ''):
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError('No-trade zones must be given per index')
+    out: dict[str, list[list[float]]] = {}
+    for name, zones in raw.items():
+        index = str(name).upper()
+        if index not in NO_TRADE_ZONE_INDICES:
+            raise ValueError(f'No-trade zones are for {" / ".join(NO_TRADE_ZONE_INDICES)}, not {name}')
+        if zones in (None, ''):
+            zones = []
+        if not isinstance(zones, list) or len(zones) > MAX_NO_TRADE_ZONES:
+            raise ValueError(f'{index}: give at most {MAX_NO_TRADE_ZONES} zones as [from, to] pairs')
+        clean = []
+        for zone in zones:
+            if isinstance(zone, dict):
+                zone = [zone.get('from'), zone.get('to')]
+            if not isinstance(zone, (list, tuple)) or len(zone) != 2:
+                raise ValueError(f'{index}: each zone needs a from and a to price')
+            low, high = sorted(float(v) for v in zone)
+            if not (math.isfinite(low) and math.isfinite(high)) or low <= 0 or low == high:
+                raise ValueError(f'{index}: a zone needs two different positive prices')
+            clean.append([low, high])
+        if clean:
+            out[index] = sorted(clean)
+    return out
+
+
 GREEKS_REFRESH_SECONDS = 30      # option-chain delta refresh for the dashboard and trade records
 GREEKS_MAX_AGE_SECONDS = 120     # older deltas are not shown or recorded
 # Option exchange -> the index whose option chain carries those contracts' greeks.
@@ -161,6 +197,10 @@ class TradingBot:
             and math.isfinite(float(saved_peak)) else None)
         self._trailing_floor_saved_peak = self.trailing_floor_peak
         self.trailing_floor_triggered = bool(saved_policy.get("trailing_floor_triggered", False))
+        try:
+            self.no_trade_zones = _no_trade_zones_value(saved_policy.get("no_trade_zones"))
+        except (TypeError, ValueError):
+            self.no_trade_zones = {}
         for name in (
                 "allow_parallel_strategy_positions",
                 "allow_opposite_strategy_positions"):
@@ -500,6 +540,9 @@ class TradingBot:
         requesting_worker = next(
             (worker for worker in workers if worker.strategy_id == requesting_strategy_id), None)
         requesting_mode = getattr(requesting_worker, "mode", self.settings.mode)
+        zone_block = self._no_trade_zone_block(requesting_strategy_id, requesting_worker)
+        if zone_block:
+            return False, zone_block
         if requesting_mode == 'live' and self.store.has_unknown_execution(requesting_strategy_id):
             return False, 'PREVIOUS_ORDER_OUTCOME_UNCONFIRMED'
         funds_retry = getattr(requesting_worker, 'funds_retry_pending', None)
@@ -999,8 +1042,48 @@ class TradingBot:
             "trailing_floor_date": getattr(self, "trailing_floor_date", None),
             "trailing_floor_peak": getattr(self, "trailing_floor_peak", None),
             "trailing_floor_triggered": getattr(self, "trailing_floor_triggered", False),
+            "no_trade_zones": getattr(self, "no_trade_zones", {}),
         }
         self.store.save_runtime_settings("global", values, strategy_id="GLOBAL")
+
+    def _strategy_index(self, strategy_id: str, worker: Any = None) -> str:
+        name = str(getattr(getattr(worker, "settings", None), "index_name", "") or "").upper()
+        if name in NO_TRADE_ZONE_INDICES:
+            return name
+        return "SENSEX" if str(strategy_id).startswith("SENSEX") else "NIFTY"
+
+    def _index_price(self, index: str) -> float | None:
+        sid = (getattr(self.settings, "sensex_security_id", "51") if index == "SENSEX"
+               else self.settings.nifty_security_id)
+        price = getattr(self, "latest_prices", {}).get(str(sid))
+        try:
+            return float(price) if price is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    def _no_trade_zone_block(self, strategy_id: str, worker: Any = None) -> str | None:
+        """The reason an entry is refused by a manual no-trade zone, or None."""
+        index = self._strategy_index(strategy_id, worker)
+        zones = getattr(self, "no_trade_zones", {}).get(index) or []
+        if not zones:
+            return None
+        price = self._index_price(index)
+        if price is None:
+            return f"NO_TRADE_ZONE_{index}_PRICE_UNKNOWN"
+        for low, high in zones:
+            if low <= price <= high:
+                return f"NO_TRADE_ZONE_{index}_{low:g}-{high:g}"
+        return None
+
+    def _no_trade_zones_status(self) -> dict[str, Any]:
+        out = {}
+        for index in NO_TRADE_ZONE_INDICES:
+            zones = getattr(self, "no_trade_zones", {}).get(index) or []
+            price = self._index_price(index)
+            inside = next(([low, high] for low, high in zones
+                           if price is not None and low <= price <= high), None)
+            out[index] = {"zones": zones, "price": price, "inside": inside}
+        return out
 
     def _enforce_pnl_locks(self) -> None:
         for worker in self._all_workers():
@@ -2643,6 +2726,32 @@ class TradingBot:
             return self._reload_access_token(bool(payload.get("force")))
         if action == "restart_service":
             return self._restart_service_from_dashboard()
+
+        if action == "set_no_trade_zones":
+            requested = payload.get("zones")
+            if not isinstance(requested, dict):
+                return {"ok": False, "status_code": 422,
+                        "error": "Send zones per index, e.g. {\"NIFTY\": [[23755, 24000]]}"}
+            try:
+                changed = _no_trade_zones_value({key: value for key, value in requested.items()})
+            except (TypeError, ValueError) as exc:
+                return {"ok": False, "status_code": 422, "error": str(exc)}
+            zones = dict(getattr(self, "no_trade_zones", {}))
+            for name in requested:
+                index = str(name).upper()
+                if changed.get(index):
+                    zones[index] = changed[index]
+                else:
+                    zones.pop(index, None)
+            before = getattr(self, "no_trade_zones", {})
+            self.no_trade_zones = zones
+            self._persist_global_policy()
+            self.store.event("WARNING", "NO_TRADE_ZONES_SET", strategy_id="GLOBAL",
+                             before=before, after=zones)
+            text = "; ".join(f"{index.title()} " + ", ".join(f"{low:g}–{high:g}" for low, high in ranges)
+                             for index, ranges in zones.items()) or "none"
+            return {"ok": True, "message": "No-trade zones: " + text,
+                    "no_trade_zones": self._no_trade_zones_status()}
 
         if action == "set_trailing_profit_floor":
             try:
@@ -4345,6 +4454,7 @@ class TradingBot:
                 "global_pnl_lock_triggered": getattr(
                     self, "global_pnl_lock_triggered", False),
                 "algo_running_pnl": combined_pnl,
+                "no_trade_zones": self._no_trade_zones_status(),
                 "allow_parallel_strategy_positions": getattr(self.settings, "allow_parallel_strategy_positions", True),
                 "allow_opposite_strategy_positions": getattr(self.settings, "allow_opposite_strategy_positions", False),
                 "operational_halted": getattr(self, "operational_halted", False),

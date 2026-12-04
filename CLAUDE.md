@@ -107,6 +107,7 @@ The read-only analytics pages (`/overview`, `/record`, `/funnel`, `/clock`, `/ru
 - P/L floor locks (`_enforce_pnl_locks`): per position and a fixed daily floor set by hand.
 - A trailing profit floor on live algo P&L (`_enforce_trailing_profit_floor`): arms at Rs 20,000 by default, keeps 60% of the day's peak, then closes and pauses the live strategies.
 - An alternating-loss pause: after CALL→PUT→CALL losses or the reverse, that strategy pauses.
+- Manual no-trade zones per index (`no_trade_zones`, Global controls): no entry or re-entry of that index's strategies while its price is inside a zone. Checked in `check_can_enter`.
 - An after-charges profit halt (`_enforce_closed_profit_halt`, over Rs 20,000) that triggers Emergency Halt. Emergency Halt (`operational_halted`) stops feeds and alerts and does not liquidate positions.
 
 All of these persist across restarts. The rules are described in [docs/operations-runbook.md](docs/operations-runbook.md).

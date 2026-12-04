@@ -337,6 +337,22 @@ keeps 60% of the day's peak.
 
 The separate Daily P&L floor is a fixed level you raise by hand.
 
+## No-trade zones (4 Dec 2026)
+
+Set under Global controls → No-trade zones, one field per index, for example
+`23755-24000` for Nifty. Several zones go in one field, separated by commas; a blank field
+clears that index. While the index price (Nifty 50 for Nifty strategies, Sensex for Sensex
+ones) is inside a zone, edges included, the shared entry gate `check_can_enter` refuses every
+entry and re-entry of that index's strategies, live and paper. That covers new entries, target
+and reversal re-entries, partial re-entries and combined entries. The card shows
+`No trade zone nifty 23755-24000`. Open positions keep all their exits. If a zone is set and
+the index price is unknown, entries wait (`NO_TRADE_ZONE_<INDEX>_PRICE_UNKNOWN`).
+
+Zones are saved with the global policy (`runtime_settings` global / `GLOBAL`, key
+`no_trade_zones`), survive restarts and stay until changed. Each change logs
+`NO_TRADE_ZONES_SET` with before and after. API: `PUT /risk/no-trade-zones` with
+`{"zones": {"NIFTY": [[23755, 24000]], "SENSEX": []}}`; an index left out is unchanged.
+
 ## Zerodha stock executor
 
 The unit `nifty-quick-scalp-stock-executor` copies the screener's stocks paper book to Zerodha.
