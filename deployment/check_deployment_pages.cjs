@@ -1299,10 +1299,8 @@ const until = async (page, fn, arg, timeout = 10000) => {
         `${label}: landscape grid columns ${cols}`,
       );
       assert(
-        await page.evaluate(() =>
-          document.getElementById("newPanel").classList.contains("collapsed"),
-        ),
-        "form collapsed in landscape",
+        await page.evaluate(() => !document.getElementById("newDlg").open),
+        "new-deployment dialog closed until + New deployment is pressed",
       );
       assert.equal(
         await page.evaluate(
@@ -1326,6 +1324,9 @@ const until = async (page, fn, arg, timeout = 10000) => {
         ),
         "combined-entry group shown",
       );
+      // the new-deployment form lives in a centred dialog opened from the Deployments header
+      await page.click("#newOpen");
+      assert(await page.evaluate(() => document.getElementById("newDlg").open), "dialog opens");
       // parameter form is generated from the server schema and prefilled from the live strategy
       assert.equal(await page.locator("#newFields [data-k]").count(), 13); // Quick Scalp fields (incl. ST final / partial exits)
       assert.equal(await page.inputValue("#new_entry_lots"), "3"); // from existing_strategy.trade_controls

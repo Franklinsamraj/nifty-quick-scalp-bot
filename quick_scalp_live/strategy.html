@@ -21,8 +21,7 @@ nav{display:flex;flex-wrap:wrap;gap:8px}
 .pill{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:3px 10px;font-size:11px;font-weight:600;border:1px solid var(--border);background:var(--soft);color:var(--muted);white-space:nowrap}
 .pill i{width:7px;height:7px;border-radius:50%;background:var(--muted);display:inline-block}.pill.ok i{background:var(--up)}.pill.warn i{background:var(--warn)}
 .pill.paper{color:var(--accent)}
-main{max-width:1300px;margin:0 auto;padding-bottom:40px;display:grid;grid-template-columns:minmax(300px,420px) 1fr;gap:16px;align-items:start}
-@media (max-width:900px){main{grid-template-columns:1fr}}
+main{max-width:1300px;margin:0 auto;padding-bottom:40px;display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-items:start}
 .panel{background:var(--panel);border:1px solid var(--border);border-radius:16px;box-shadow:var(--shadow);padding:16px;min-width:0}
 .panel h2{margin:0 0 4px;font-size:16px}.hint{color:var(--muted);font-size:12px;margin:0 0 12px}
 .notice{grid-column:1/-1;background:color-mix(in srgb,var(--warn) 12%,var(--panel));border:1px solid color-mix(in srgb,var(--warn) 45%,var(--border));border-radius:12px;padding:10px 14px;font-size:13px}
@@ -54,7 +53,7 @@ input:focus,select:focus{outline:2px solid color-mix(in srgb,var(--accent) 50%,t
 .empty{border:1px dashed var(--border);border-radius:14px;padding:24px;text-align:center;color:var(--muted)}
 details.retired{margin-top:10px;color:var(--muted)}details.retired summary{cursor:pointer;font-size:13px}
 details.retired div{padding:6px 0;font-size:13px}
-/* ---- page layout: portrait (two columns) or landscape (form in a left sidebar, deployments get the width) ---- */
+/* ---- page layout: portrait (one card per row) or landscape (a grid of cards) ---- */
 .layout{display:inline-flex;border:1px solid var(--border);border-radius:10px;overflow:hidden;background:var(--panel)}
 .layout button{border:0;background:transparent;color:var(--muted);padding:7px 12px;font:inherit;font-size:13px;font-weight:600;cursor:pointer;display:inline-flex;gap:7px;align-items:center}
 .layout button+button{border-left:1px solid var(--border)}
@@ -62,7 +61,6 @@ details.retired div{padding:6px 0;font-size:13px}
 .layout svg{width:14px;height:14px}
 .phead{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px}
 .phead h2{margin:0}
-#newToggle{display:none}
 .nm{display:block}
 .autoname{border:1px dashed var(--border);border-radius:10px;padding:8px 10px;font-weight:700;font-size:13px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;min-height:20px}
 .dim{color:var(--muted);font-weight:400}
@@ -81,20 +79,32 @@ details.retired div{padding:6px 0;font-size:13px}
 .bi{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;padding:6px 0}
 .bi .btn{padding:4px 10px;font-size:12px}
 body.landscape .top,body.landscape main{max-width:none}
-body.landscape main{grid-template-columns:minmax(330px,400px) minmax(0,1fr)}
-body.landscape main.form-collapsed{grid-template-columns:auto minmax(0,1fr)}
-body.landscape #newPanel{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto}
-body.landscape #newToggle{display:inline-flex}
-body.landscape #newPanel.collapsed{padding:10px}
-body.landscape #newPanel.collapsed>:not(.phead){display:none}
-body.landscape #newPanel.collapsed .phead{margin:0}
-body.landscape #newPanel.collapsed .phead h2{display:none}
-body.landscape #newFields{grid-template-columns:repeat(2,minmax(0,1fr))}
 body.landscape #list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,480px),1fr));gap:12px;align-items:start}
 body.landscape .dep{margin-bottom:0}
 body.landscape .dep .actions{gap:6px;margin-top:10px}
 body.landscape .dep .actions .btn{padding:5px 9px;font-size:12.5px;border-radius:9px}
-@media (max-width:900px){body.landscape main,body.landscape main.form-collapsed{grid-template-columns:1fr}body.landscape #newPanel{position:static;max-height:none}}
+/* ---- new deployment: a centred dialog, opened from "+ New deployment" ---- */
+dialog.dlg{border:0;padding:0;background:transparent;color:var(--text);width:min(1080px,calc(100vw - 32px));max-width:none;max-height:calc(100vh - 32px);overflow:visible}
+dialog.dlg::backdrop{background:rgba(5,8,18,.62);backdrop-filter:blur(2px)}
+.dlg .dpanel{display:flex;flex-direction:column;max-height:calc(100vh - 32px);padding:0;overflow:hidden}
+.dlg .dhead{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding:16px 20px 12px;border-bottom:1px solid var(--border)}
+.dlg .dhead h2{margin:0;font-size:18px}.dlg .dhead .hint{margin:4px 0 0}
+.dlg .x{border:1px solid var(--border);background:var(--soft);color:var(--muted);border-radius:9px;width:32px;height:32px;font-size:18px;line-height:1;cursor:pointer;flex:none}
+.dlg .x:hover{color:var(--text);border-color:var(--accent)}
+.dlg .dbody{overflow:auto;padding:14px 20px 18px}
+.dlg .step{font:700 11px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.8px;text-transform:uppercase;color:var(--muted);margin:6px 0 8px}
+.dlg .step b{color:var(--accent);margin-right:6px}
+.dlg .types{grid-template-columns:repeat(auto-fill,minmax(230px,1fr))}
+.dlg .nm{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px;align-items:end;margin:4px 0 6px}
+.dlg .nm label{margin-top:0}
+.dlg #newFields{grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
+.dlg .dfoot{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px 20px;border-top:1px solid var(--border);background:var(--soft)}
+.dlg .dfoot .err{flex:1 1 100%;margin:0 0 4px}
+.dlg .dfoot .sp{flex:1}
+.dlg .dfoot .note{color:var(--muted);font-size:12px}
+@media (max-width:700px){.dlg .nm{grid-template-columns:1fr}.dlg .dhead,.dlg .dbody,.dlg .dfoot{padding-left:14px;padding-right:14px}}
+.capr{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+#newOk{margin:0 0 10px}
 .pill.live{color:#fff;background:var(--down);border-color:var(--down)}
 .field.wide{grid-column:1/-1}
 .lad{display:grid;gap:6px;margin-top:2px}
@@ -153,22 +163,32 @@ body.landscape .dep .actions .btn{padding:5px 9px;font-size:12.5px;border-radius
 <main>
   <div class="notice"><b>Paper</b> variations use live market data with simulated fills and never place orders. <b>Live</b> variations place real orders: they need a confirmation, start paused, count toward the live P&amp;L lock, and are capped (<span id="liveCaps">5 live · 10 lots each</span>). Live N2 variations with identical entry settings share <b>one combined entry order</b> to save brokerage; each still gets its own position, stop and exit plan. Entry windows follow each strategy's built-in rules.</div>
 
-  <section class="panel" id="newPanel" aria-labelledby="new-h">
-    <div class="phead"><h2 id="new-h">New deployment</h2><button class="btn" id="newToggle" type="button" aria-controls="newPanel" aria-expanded="true">Hide form</button></div>
-    <p class="hint">Pick a strategy and set its size, target and exits. The system names it from those settings, and every trade keeps a copy of them for reviews. It starts paused so you can check it first.</p>
-    <div class="types" id="types" role="radiogroup" aria-label="Strategy type"></div>
-    <div class="nm"><div><label>Name <small class="dim">set from the settings</small></label>
-    <div class="autoname" id="autoName" aria-live="polite">—</div></div>
-    <div><label>Mode</label>
-    <div class="mode" id="modeBox"><label><input type="radio" name="mode" value="paper" checked> Paper</label><label><input type="radio" name="mode" value="live"> Live <span class="pill live">real orders</span></label></div></div></div>
-    <div class="mref" id="moveRef" hidden></div>
-    <div class="fields" id="newFields"></div>
-    <div class="err" id="newErr" role="alert"></div><div class="ok-msg" id="newOk" role="status"></div>
-    <div class="actions"><button class="btn primary" id="deploy" type="button">Deploy to paper</button><button class="btn" id="reset" type="button">Reset form</button></div>
-  </section>
+  <dialog class="dlg" id="newDlg" aria-labelledby="new-h">
+   <section class="panel dpanel" id="newPanel">
+    <div class="dhead"><div><h2 id="new-h">New deployment</h2>
+      <p class="hint">Pick a strategy and set its size, target and exits. The name is generated from the settings, every trade keeps a copy of them for reviews, and it starts paused so you can check it first.</p></div>
+      <button class="x" id="newClose" type="button" aria-label="Close">&times;</button></div>
+    <div class="dbody">
+      <div class="step"><b>1</b>Strategy</div>
+      <div class="types" id="types" role="radiogroup" aria-label="Strategy type"></div>
+      <div class="step"><b>2</b>Book and name</div>
+      <div class="nm"><div><label>Name <small class="dim">set from the settings</small></label>
+      <div class="autoname" id="autoName" aria-live="polite">—</div></div>
+      <div><label>Mode</label>
+      <div class="mode" id="modeBox"><label><input type="radio" name="mode" value="paper" checked> Paper</label><label><input type="radio" name="mode" value="live"> Live <span class="pill live">real orders</span></label></div></div></div>
+      <div class="mref" id="moveRef" hidden></div>
+      <div class="step"><b>3</b>Size, target and exits</div>
+      <div class="fields" id="newFields"></div>
+    </div>
+    <div class="dfoot"><div class="err" id="newErr" role="alert"></div>
+      <span class="note">Starts paused · press Start on its card when ready</span><span class="sp"></span>
+      <button class="btn" id="reset" type="button">Reset form</button><button class="btn" id="newCancel" type="button">Cancel</button><button class="btn primary" id="deploy" type="button">Deploy to paper</button></div>
+   </section>
+  </dialog>
 
   <section class="panel" aria-labelledby="list-h">
-    <div class="cap"><h2 id="list-h" style="margin:0">Deployments</h2><span class="pill" id="cap">0 of 10 active</span></div>
+    <div class="cap"><h2 id="list-h" style="margin:0">Deployments</h2><div class="capr"><span class="pill" id="cap">0 of 10 active</span><button class="btn primary" id="newOpen" type="button" aria-haspopup="dialog">+ New deployment</button></div></div>
+    <div class="ok-msg" id="newOk" role="status"></div>
     <div class="dfilters" id="dfilters">
       <div class="drow"><div class="fchips" id="fBook" role="group" aria-label="Book"></div><div class="fchips" id="fState" role="group" aria-label="State"></div>
         <div class="vswitch" id="fView" role="group" aria-label="View"><button type="button" data-v="cards">Cards</button><button type="button" data-v="table">Table</button></div></div>
@@ -191,21 +211,22 @@ function num(v){var n=Number(v);return Number.isFinite(n)?n:null}
 function inr(v){var n=num(v);if(n===null)return '—';return (n>0?'+':n<0?'-':'')+'₹'+Math.abs(n).toLocaleString('en-IN',{maximumFractionDigits:0})}
 function cls(v){var n=num(v);return !n?'':(n>0?'pos':'neg')}
 /* ---------- page layout (per-viewer preference) ---------- */
-var layout='portrait',newCollapsed=true;
-try{var savedLayout=localStorage.getItem('strategy-layout');if(savedLayout==='landscape'||savedLayout==='portrait')layout=savedLayout;
-    newCollapsed=localStorage.getItem('strategy-new-collapsed')!=='0'}catch(e){}
+var layout='portrait';
+try{var savedLayout=localStorage.getItem('strategy-layout');if(savedLayout==='landscape'||savedLayout==='portrait')layout=savedLayout}catch(e){}
 function applyLayout(){
   document.body.classList.toggle('landscape',layout==='landscape');
   Array.prototype.forEach.call($('layout').children,function(b){var on=b.getAttribute('data-l')===layout;b.className=on?'on':'';b.setAttribute('aria-pressed',on?'true':'false')});
-  var collapsed=layout==='landscape'&&newCollapsed;
-  $('newPanel').classList.toggle('collapsed',collapsed);
-  document.querySelector('main').classList.toggle('form-collapsed',collapsed);
-  $('newToggle').textContent=collapsed?'+ New deployment':'Hide form';
-  $('newToggle').setAttribute('aria-expanded',collapsed?'false':'true');
 }
 $('layout').addEventListener('click',function(e){var b=e.target.closest('button[data-l]');if(!b)return;layout=b.getAttribute('data-l');try{localStorage.setItem('strategy-layout',layout)}catch(x){}applyLayout()});
-$('newToggle').addEventListener('click',function(){newCollapsed=!newCollapsed;try{localStorage.setItem('strategy-new-collapsed',newCollapsed?'1':'0')}catch(x){}applyLayout();if(!newCollapsed){var first=$('newFields').querySelector('input,select');if(first)first.focus()}});
 applyLayout();
+/* ---------- new deployment dialog (the form keeps its values between openings) ---------- */
+function openNew(){var d=$('newDlg');msg('newErr','');if(!d.open){if(d.showModal)d.showModal();else d.setAttribute('open','')}
+  var on=document.querySelector('#types input:checked')||document.querySelector('#types input');if(on)on.focus()}
+function closeNew(){var d=$('newDlg');if(d.open){if(d.close)d.close();else d.removeAttribute('open')}}
+$('newOpen').addEventListener('click',openNew);
+$('newClose').addEventListener('click',closeNew);$('newCancel').addEventListener('click',closeNew);
+$('newDlg').addEventListener('click',function(e){if(e.target===this)closeNew()});   // a click on the backdrop
+document.addEventListener('click',function(e){if(e.target.closest('[data-new]'))openNew()});
 function getTheme(){try{return localStorage.getItem('algo-theme')}catch(e){return null}}
 function applyTheme(t){var r=document.documentElement;if(t==='light'||t==='dark'||t==='midnight')r.setAttribute('data-theme',t);else r.removeAttribute('data-theme')}
 $('theme').addEventListener('click',function(){var cur=document.documentElement.getAttribute('data-theme')||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light');var n=cur==='light'?'dark':'light';try{localStorage.setItem('algo-theme',n)}catch(e){}applyTheme(n)});
@@ -351,7 +372,7 @@ $('deploy').addEventListener('click',function(){
   if(mode==='live'){if(!window.confirm('Deploy "'+name+'" to LIVE? It places real orders once you press Start.'))return;body.confirm='LIVE'}
   var b=$('deploy');b.disabled=true;
   call('POST','/api/deployments',body).then(function(r){
-    msg('newOk',r.message||'Deployed');return load();
+    closeNew();msg('newOk',r.message||'Deployed');clearTimeout(window.__okT);window.__okT=setTimeout(function(){msg('newOk','')},10000);return load();
   }).catch(function(e){msg('newErr',e.message)}).then(function(){b.disabled=false});
 });
 
@@ -487,7 +508,7 @@ function renderList(){
   var shown=live.filter(function(r){return passes(r)});
   renderFilters(live,shown.length);
   $('dfilters').hidden=!live.length;
-  $('list').innerHTML=!live.length?'<div class="empty">No deployments yet. Create one on the left — it will start paused.</div>':
+  $('list').innerHTML=!live.length?'<div class="empty">No deployments yet. <button class="btn primary" type="button" data-new>+ New deployment</button><br><small>It starts paused, so you can check it before pressing Start.</small></div>':
     !shown.length?'<div class="empty">No deployment matches these filters. <button class="btn" type="button" data-clear="all">Clear all</button></div>':
     FILT.view==='table'?tableHtml(shown):shown.map(depHtml).join('');
   Array.prototype.forEach.call($('list').querySelectorAll('.fields'),applyShowIf);
