@@ -157,8 +157,11 @@ main{padding-bottom:32px}
 .pb-track .mk{position:absolute;top:1px;width:2px;height:14px;border-radius:1px;transform:translateX(-50%);background:var(--muted)}
 .pb-track .mk.ltp{top:-1px;width:3px;height:18px;background:var(--text)}.pb-track .mk.en{background:var(--accent)}
 .pb-track .mk.hi{background:var(--up)}.pb-track .mk.lo{background:var(--down)}.pb-track .mk.rt{background:var(--warn);top:-1px;height:18px}
+.pb-track .mk.sl{background:var(--down);top:-2px;width:3px;height:20px}.pb-track .mk.tg{background:var(--up);top:-2px;width:3px;height:20px}
 .pbar .lb{position:absolute;top:0;font-size:10.5px;font-weight:600;line-height:14px;white-space:nowrap;transform:translateX(-50%);font-variant-numeric:tabular-nums;color:var(--muted)}
 .pbar .lb.hi{color:var(--up)}.pbar .lb.lo{color:var(--down)}.pbar .lb.rt{color:var(--warn)}.pbar .lb.ltp{color:var(--text)}
+.pbar .lb.sl{color:var(--down)}.pbar .lb.tg{color:var(--up)}.pbar .lb.en{color:var(--accent)}
+.pbar .lb.l{transform:none}.pbar .lb.r{transform:translateX(-100%)}
 .xrow{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:4px;font-size:12px;color:var(--muted)}.xrow b{color:var(--text)}
 /* the P&L stays on the symbol's line: no wrap, so the card never jumps as the number grows */
 .posbox .prow{flex-wrap:wrap;align-items:baseline;row-gap:0}
@@ -523,40 +526,44 @@ details.today>summary h2::after{content:' ▾';font-size:11px}details.today:not(
 #tradeSec .sechead b.pos{color:var(--up)}#tradeSec .sechead b.neg{color:var(--down)}
 .tpgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));gap:12px;align-items:start}
 .tpgrid:has(>.tpanel:only-of-type)>.tpanel{max-width:900px}
-.tpanel{border:1px solid var(--border);border-left:4px solid var(--accent);border-radius:12px;background:var(--panel);padding:10px 12px;
-  display:flex;flex-direction:column;gap:7px;min-width:0;box-shadow:var(--shadow)}
+/* An open trade is one row: who / P&L | range bar (stop, entry, target, low, LTP, high, retrace) | nearest exit
+   and next booking | Exit, Manage exit, Details. Details opens the strategy's card under it (3 Dec 2026). */
+.tpanel{border:1px solid var(--border);border-left:4px solid var(--accent);border-radius:12px;background:var(--panel);padding:8px 12px;
+  display:grid;grid-template-columns:minmax(230px,1.2fr) auto minmax(280px,2.2fr) minmax(210px,1.1fr) auto;
+  grid-template-areas:"id pnl bar near acts";gap:6px 16px;align-items:center;min-width:0;box-shadow:var(--shadow)}
 .tpanel.pwin{border-left-color:var(--up);background:color-mix(in srgb,var(--up) 9%,var(--panel));border-color:color-mix(in srgb,var(--up) 35%,var(--border))}
 .tpanel.ploss{border-left-color:var(--down);background:color-mix(in srgb,var(--down) 9%,var(--panel));border-color:color-mix(in srgb,var(--down) 35%,var(--border))}
-.tp-head{display:flex;gap:10px;justify-content:space-between;align-items:flex-start}
-.tp-id{display:flex;flex-wrap:wrap;gap:4px 6px;align-items:center;min-width:0}
-.tp-id b.t{font-size:14px}
-.tp-id .dim{font-size:11.5px}
-.tp-pnl{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
-.tp-pnl b{display:block;font-size:22px;font-weight:900;letter-spacing:-.3px;line-height:1.1}
-.tp-pnl small{font-size:11.5px;font-weight:700}
-.tp-con{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;font-size:13px}
-.tp-con .symbtn b{font-size:13.5px}
-.tp-kv{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;font-variant-numeric:tabular-nums}
-.tp-kv>div{background:var(--soft);border:1px solid var(--border);border-radius:8px;padding:3px 7px;min-width:0}
-.tp-kv span{display:block;font-size:9.5px;text-transform:uppercase;letter-spacing:.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.tp-kv b{display:block;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.tp-kv b.nil{color:var(--muted);font-weight:600}
-.tpanel .pbar{margin:2px 6px 0}
-.tpanel .meter-l{display:none}
-.tp-rule{font-size:11.5px;color:var(--muted);display:flex;flex-wrap:wrap;gap:2px 10px}
-.tp-rule b{color:var(--text);font-weight:600}
-.tpanel .ladder{margin:0}
-.tp-acts{display:flex;flex-wrap:wrap;gap:6px;align-items:center;border-top:1px dashed var(--border);padding-top:7px}
-.tp-acts .grow{flex:1}
+.tpanel>*{min-width:0}
+.tp-id{grid-area:id}
+.tp-l1{display:flex;gap:4px 6px;align-items:center;min-width:0}
+.tp-l1 b.t{font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.tp-l2{display:flex;flex-wrap:wrap;gap:3px 8px;align-items:center;font-size:12.5px;margin-top:3px}
+.tp-l2 .symbtn b{font-size:13px}
+.tp-pnl{grid-area:pnl;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.tp-pnl b{display:block;font-size:21px;font-weight:900;letter-spacing:-.3px;line-height:1.1}
+.tp-pnl small{display:block;font-size:11.5px;font-weight:700}
+.tp-pnl small.dim{font-weight:500}
+.tpanel>.pbar{grid-area:bar;margin:0 10px}
+.tp-near{grid-area:near;display:flex;flex-direction:column;gap:2px;font-size:12px}
+.tp-near .nx{display:flex;gap:6px;align-items:baseline;white-space:nowrap;min-width:0}
+.tp-near .nx .k{font-size:9.5px;letter-spacing:.5px;text-transform:uppercase;font-weight:800;flex:none}
+.tp-near .nx.loss .k{color:var(--down)}.tp-near .nx.win .k{color:var(--up)}
+.tp-near .nx .w{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.tp-near .nx b.d{margin-left:auto;padding-left:6px;font-variant-numeric:tabular-nums;flex:none}
+.tp-near .nx.loss b.d{color:var(--down)}.tp-near .nx.win b.d{color:var(--up)}
+.tp-near .rule{color:var(--muted);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tp-acts{grid-area:acts;display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:flex-end}
 .tp-acts .btn.danger{font-weight:800}
-/* An open trade is one full-width block: its panel | entry conditions | nearest exit and next
-   profit booking, then controls, exit forms, OI and today's trades. The card's table wrappers and the card
-   itself are display:contents, so its parts are items of this grid. Its own P&L line, held-strike chart and
-   position box repeat the panel, so they are not shown (and the chart is not drawn). */
+@media (max-width:1350px){.tpanel{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"id pnl" "bar bar" "near acts"}}
+@media (max-width:700px){.tpanel{grid-template-areas:"id pnl" "bar bar" "near near" "acts acts"}.tp-acts{justify-content:flex-start}}
+/* Details open: the strategy's card below the row. Entry conditions | exit watch, then controls, exit forms, OI and
+   today's trades. The card's table wrappers and the card itself are display:contents, so its parts are items of
+   this grid. Its own P&L line, held-strike chart and position box repeat the row, so they are not shown. */
 #tradeGrid .tpexp{grid-column:1/-1;min-width:0;display:grid;gap:10px 14px;align-items:start;
-  grid-template-columns:minmax(380px,1fr) minmax(0,1.1fr) minmax(0,1fr);
-  grid-template-areas:"panel conds mon" "acts acts acts" "xedit xedit xedit" "oi oi oi" "trades trades trades";
-  border:1px solid color-mix(in srgb,var(--accent) 35%,var(--border));border-radius:16px;padding:10px;background:var(--bg)}
+  grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);
+  grid-template-areas:"panel panel" "conds mon" "acts acts" "xedit xedit" "oi oi" "trades trades"}
+#tradeGrid .tpexp.open{border:1px solid color-mix(in srgb,var(--accent) 35%,var(--border));border-radius:16px;padding:8px;background:var(--bg)}
+#tradeGrid .tpexp:not(.open){gap:0}#tradeGrid .tpexp:not(.open) .stwrap{display:none}
 #tradeGrid .tpexp>.tpanel{grid-area:panel;max-width:none}
 #tradeGrid .tpexp .stwrap,#tradeGrid .tpexp .stbl,#tradeGrid .tpexp tbody,#tradeGrid .tpexp tr.sxrow,
 #tradeGrid .tpexp tr.sxrow>td,#tradeGrid .tpexp .stbl tr.sxrow .card.inpos{display:contents}
@@ -569,12 +576,8 @@ details.today>summary h2::after{content:' ▾';font-size:11px}details.today:not(
 #tradeGrid .tpexp .stbl tr.sxrow .card.inpos>.xedit{padding:0 2px}
 #tradeGrid .tpexp .stbl tr.sxrow .card.inpos>.oiw{margin:0 2px}
 #tradeGrid .tpexp .stbl tr.sxrow .card.inpos>.trades{margin:0 2px}
-@media (max-width:1400px){#tradeGrid .tpexp{grid-template-columns:minmax(340px,1fr) minmax(0,1fr);
-  grid-template-areas:"panel mon" "panel conds" "acts acts" "xedit xedit" "oi oi" "trades trades"}}
 @media (max-width:900px){#tradeGrid .tpexp{grid-template-columns:minmax(0,1fr);
   grid-template-areas:"panel" "mon" "conds" "acts" "xedit" "oi" "trades"}}
-.tpanel{container-type:inline-size}
-@container (max-width:600px){.tp-kv{grid-template-columns:repeat(3,minmax(0,1fr))}}
 .stwrap{overflow-x:auto}
 .stbl{width:100%;border-collapse:separate;border-spacing:0;font-size:13px}
 .stbl th{text-align:left;font:700 10px var(--mono);letter-spacing:.8px;text-transform:uppercase;color:var(--muted);padding:3px 10px 5px;border-bottom:1px solid var(--border);white-space:nowrap}
@@ -743,11 +746,11 @@ details.today>summary h2::after{content:' ▾';font-size:11px}details.today:not(
   <div class="board">
     <div class="deskgrid" id="deskGrid">
     <section class="dcol" id="tradeSec" aria-labelledby="tradeTitle" hidden>
-      <div class="sechead"><h2 id="tradeTitle">In trade</h2><span class="count" id="tradeCount">0</span><span class="viewnote" id="tradeSum"></span><span class="viewnote">Exit asks twice. Manage exit opens the contract chart with its target, stop, trail and ladder controls; ▾ Card opens the full card.</span></div>
+      <div class="sechead"><h2 id="tradeTitle">In trade</h2><span class="count" id="tradeCount">0</span><span class="viewnote" id="tradeSum"></span><span class="viewnote">One row per open trade: the bar shows stop, entry, target, low, LTP and high. Exit asks twice. Manage exit opens the contract chart with its exit controls; Details opens entry conditions, exit watch and the exit plan.</span></div>
       <div class="tpgrid" id="tradeGrid"></div>
     </section>
     <section class="dcol" id="stratSec" aria-labelledby="stratTitle">
-      <div class="sechead"><h2 id="stratTitle">Strategies</h2><span class="count" id="stratCount">0</span><span class="viewnote" id="stratSum"></span><span class="viewnote">One row per strategy; hover the CE / PE counts for each entry check. Open positions show their full card under In trade. Click any strike or index price for its chart, Supertrend and trade controls.</span></div>
+      <div class="sechead"><h2 id="stratTitle">Strategies</h2><span class="count" id="stratCount">0</span><span class="viewnote" id="stratSum"></span><span class="viewnote">One row per strategy; hover the CE / PE counts for each entry check. Open positions are rows under In trade, with Details for the full card. Click any strike or index price for its chart, Supertrend and trade controls.</span></div>
       <div class="stwrap"><table class="stbl"><thead><tr><th>Strategy</th><th>State</th><th class="r">Today</th><th>Now</th><th></th></tr></thead><tbody id="stRows"></tbody></table></div>
     </section>
     </div>
@@ -764,7 +767,7 @@ details.today>summary h2::after{content:' ▾';font-size:11px}details.today:not(
   </div>
 </main>
 <footer>
-  <span>Open positions are full cards under In trade. Every other strategy is one row: those waiting for a signal first, then paused ones. Click any strike or index price for the contract and index charts with the Supertrend on 1m, 3m, 5m and 15m, the trades taken, and the open trade's target, stop and exits to change. Charts and Supertrend values come from the bot's own feed and indicator.</span>
+  <span>Open positions are rows under In trade, with Details for the full card. Every other strategy is one row: those waiting for a signal first, then paused ones. Click any strike or index price for the contract and index charts with the Supertrend on 1m, 3m, 5m and 15m, the trades taken, and the open trade's target, stop and exits to change. Charts and Supertrend values come from the bot's own feed and indicator.</span>
   <span>Charts by <a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">TradingView Lightweight Charts™</a></span>
 </footer>
 <script src="/assets/lightweight-charts.js"></script>
@@ -974,7 +977,7 @@ function exitTags(m){
 function settingTags(m){
   if(m.pos)return exitTags(m);
   var t=m.tc||{},out=[],qs=isQuickScalp(m.def);
-  out.push(qs?'09:15 high + VWAP':(m.def.indexName==='SENSEX'?'5m+3m ST · Nifty 3m':'5m+3m ST arm'));
+  out.push(qs?'09:15 high + VWAP':m.def.type==='ST3_NIFTY'||/^NIFTY_ST3M/.test(m.def.key)?'3m ST arm (no 5m)':(m.def.indexName==='SENSEX'?'5m+3m ST · Nifty 3m':'5m+3m ST arm'));
   if(!qs){
     var mode=String(t.strike_mode||'ATM').toUpperCase(),o1=num(t.call_strike_offset)||0,o2=num(t.put_strike_offset)||0;
     out.push(mode==='DELTA'?'Δ'+(num(t.target_delta)||0).toFixed(2):mode==='PREMIUM'?'≈₹'+(num(t.target_premium)||0):
@@ -1395,18 +1398,25 @@ function updateRangeBar(q,p,x,sl,tg){
   var lo=Math.min.apply(null,vals),hi=Math.max.apply(null,vals);
   bar.hidden=!(hi>lo);if(bar.hidden)return;
   var at=function(v){return Math.max(1,Math.min(99,(v-lo)/(hi-lo)*100)).toFixed(2)+'%'};
-  var place=function(name,v,text,title){var el=q(name);if(v===null||v===undefined){el.hidden=true;return}el.hidden=false;
-    var left=at(v);if(el.style.left!==left)el.style.left=left;if(text!==undefined)setText(el,text);if(title!==undefined&&el.title!==title)el.title=title};
+  var place=function(name,v,text,title){var el=q(name);if(!el)return;if(v===null||v===undefined){el.hidden=true;return}el.hidden=false;
+    var left=at(v);if(el.style.left!==left)el.style.left=left;if(text!==undefined)setText(el,text);if(title!==undefined&&el.title!==title)el.title=title;
+    if(name.indexOf('lb-')===0){var pc=parseFloat(left);el.classList.toggle('l',pc<7);el.classList.toggle('r',pc>93)}};
   var band=q('band'),bl=at(x.low),bw='calc('+at(x.high)+' - '+bl+')';
   if(band.style.left!==bl)band.style.left=bl;if(band.__w!==bw){band.__w=bw;band.style.width=bw}
   place('mk-en',x.entry,undefined,'Entry '+px(x.entry));place('mk-lo',x.low,undefined,'Low since entry '+px(x.low));
   place('mk-hi',x.high,undefined,'High since entry '+px(x.high));place('mk-rt',x.retraceExit,undefined,'Retrace exit '+px(x.retraceExit));
   place('mk-ltp',x.ltp,undefined,'LTP '+px(x.ltp));
-  place('lb-hi',x.high,'H '+px(x.high));place('lb-rt',x.retraceExit,'R '+px(x.retraceExit));
-  // The low label shares its row with the LTP label: leave it out when the two would overprint.
-  var near=function(a,b){return a!==null&&b!==null&&Math.abs(a-b)<=(hi-lo)*0.06};
-  place('lb-lo',near(x.low,x.ltp)?null:x.low,'L '+px(x.low));place('lb-ltp',x.ltp,px(x.ltp));
-  setHtml(q('ends'),'<span>'+(sl?'Stop '+px(sl):'')+'</span><span>'+(tg?'Target '+px(tg):'')+'</span>');
+  place('mk-sl',sl,undefined,'Stop '+px(sl));place('mk-tg',tg,undefined,'Target '+px(tg));
+  // Labels: the plan above the track (stop, target, entry, retrace), what the price did below (LTP, high, low).
+  // A label is left out when it would overprint one placed before it in its row; the marker's tooltip remains.
+  var gap=(hi-lo)*0.12,row=function(list){var used=[];list.forEach(function(l){
+    var v=l[1],ok=v!==null&&v!==undefined&&v>0&&used.every(function(u){return Math.abs(u-v)>gap});
+    place(l[0],ok?v:null,l[2]);if(ok)used.push(v)})};
+  // The card's own position box has only the high / retrace labels on top.
+  if(q('lb-sl'))row([['lb-sl',sl,'SL '+px(sl)],['lb-tg',tg,'T '+px(tg)],['lb-en',x.entry,'E '+px(x.entry)],['lb-rt',x.retraceExit,'R '+px(x.retraceExit)]]);
+  else row([['lb-hi',x.high,'H '+px(x.high)],['lb-rt',x.retraceExit,'R '+px(x.retraceExit)]]);
+  row([['lb-ltp',x.ltp,px(x.ltp)]].concat(q('lb-sl')?[['lb-hi',x.high,'H '+px(x.high)]]:[]).concat([['lb-lo',x.low,'L '+px(x.low)]]));
+  var ends=q('ends');if(ends)setHtml(ends,'<span>'+(sl?'Stop '+px(sl):'')+'</span><span>'+(tg?'Target '+px(tg):'')+'</span>');
 }
 function openTradeTime(m){var t=m.trades.filter(function(x){return x.status!=='CLOSED'&&m.pos&&x.trade_id===m.pos.trade_id})[0];return t?t.entry_time:null}
 function ladderChips(p){
@@ -1825,26 +1835,34 @@ function renderTable(list){
 }
 /* ---------- in trade: one highlighted panel per open position (the table keeps the rest) ---------- */
 var tpanels={},TRADE_KEYS={},tradeModels=[];
+var TRADE_OPEN=(function(){try{return JSON.parse(localStorage.getItem('dash-trade-open')||'{}')||{}}catch(e){return {}}})();
+function saveTradeOpen(){try{localStorage.setItem('dash-trade-open',JSON.stringify(TRADE_OPEN))}catch(e){}}
 function tradePanelHtml(){
-  return '<div class="tp-head"><div class="tp-id" data-x="id"></div><div class="tp-pnl"><b data-x="pnl"></b><small data-x="pts"></small></div></div>'+
-    '<div class="tp-con" data-x="con"></div>'+
-    '<div class="tp-kv"><div><span>Entry</span><b data-x="entry"></b></div><div><span>LTP</span><b data-x="ltp"></b></div>'+
-      '<div><span>Stop</span><b data-x="stop"></b></div><div><span data-x="tgk">Target</span><b data-x="target"></b></div>'+
-      '<div><span>High</span><b data-x="high"></b></div><div><span>Retrace exit</span><b data-x="rt"></b></div></div>'+
-    '<div class="pbar" data-x="pbar"><div class="pb-top"><span class="lb hi" data-x="lb-hi"></span><span class="lb rt" data-x="lb-rt"></span></div>'+
-      '<div class="pb-track"><div class="track"></div><div class="band" data-x="band"></div><i class="mk en" data-x="mk-en"></i><i class="mk lo" data-x="mk-lo"></i>'+
-      '<i class="mk hi" data-x="mk-hi"></i><i class="mk rt" data-x="mk-rt"></i><i class="mk ltp" data-x="mk-ltp"></i></div>'+
-      '<div class="pb-bot"><span class="lb lo" data-x="lb-lo"></span><span class="lb ltp" data-x="lb-ltp"></span></div></div>'+
-    '<div class="meter-l" data-x="ends"></div>'+
-    '<div class="tp-rule" data-x="rule"></div><div data-x="ladder"></div>'+
+  return '<div class="tp-id" data-x="id"></div>'+
+    '<div class="tp-pnl"><b data-x="pnl"></b><small data-x="pts"></small><small class="dim" data-x="day"></small></div>'+
+    '<div class="pbar" data-x="pbar"><div class="pb-top"><span class="lb sl" data-x="lb-sl"></span><span class="lb en" data-x="lb-en"></span>'+
+      '<span class="lb rt" data-x="lb-rt"></span><span class="lb tg" data-x="lb-tg"></span></div>'+
+      '<div class="pb-track"><div class="track"></div><div class="band" data-x="band"></div><i class="mk sl" data-x="mk-sl"></i><i class="mk tg" data-x="mk-tg"></i>'+
+      '<i class="mk en" data-x="mk-en"></i><i class="mk lo" data-x="mk-lo"></i><i class="mk hi" data-x="mk-hi"></i><i class="mk rt" data-x="mk-rt"></i><i class="mk ltp" data-x="mk-ltp"></i></div>'+
+      '<div class="pb-bot"><span class="lb lo" data-x="lb-lo"></span><span class="lb hi" data-x="lb-hi"></span><span class="lb ltp" data-x="lb-ltp"></span></div></div>'+
+    '<div class="tp-near" data-x="near"></div>'+
     '<div class="tp-acts" data-x="acts"></div>';
 }
 function tradeActs(m){
-  var id=m.def.key,dis=busy[id]?' disabled':'';
-  return '<button class="btn danger'+(armed[id]?' armed':'')+'" data-a="exit" type="button"'+dis+' title="Market exit of the whole position; asks twice">'+(armed[id]?'Confirm exit':'Exit position')+'</button>'+
-    (m.s.manual_paused?'<button class="btn primary" data-a="start" type="button"'+dis+' title="Allow new entries after this trade">Start</button>'
-                      :'<button class="btn" data-a="pause" type="button"'+dis+' title="Stop new entries; this position keeps its exits">Pause entries</button>')+
-    '<button class="btn" data-a="manage" type="button" title="Contract chart with target, stop, trail, retrace and ladder controls">Manage exit</button>';
+  var id=m.def.key,dis=busy[id]?' disabled':'',open=!!TRADE_OPEN[id];
+  return '<button class="btn danger'+(armed[id]?' armed':'')+'" data-a="exit" type="button"'+dis+' title="Market exit of the whole position; asks twice">'+(armed[id]?'Confirm exit':'Exit')+'</button>'+
+    '<button class="btn" data-a="manage" type="button" title="Contract chart with target, stop, trail, retrace and ladder controls">Manage exit</button>'+
+    '<button class="btn" data-a="details" type="button" aria-expanded="'+open+'" title="Entry conditions, exit watch, controls, exit plan, OI and today\'s trades">'+(open?'▾ Details':'▸ Details')+'</button>';
+}
+// Nearest exit and next profit booking for the row, from the same rows as the card's exit watch.
+function tradeNearHtml(m){
+  var rows=exitWatchRows(m),ln=nearest(rows,'loss'),wn=nearest(rows,'win');
+  var line=function(r,cls,label){return '<div class="nx '+cls+'" title="'+esc((r.what+' '+r.dtxt+(r.note?' · '+r.note:'')).replace(/<[^>]+>/g,''))+'">'+
+    '<span class="k">'+label+'</span><span class="w">'+r.what+'</span><b class="d">'+r.dtxt+'</b></div>'};
+  var rule=exitTags(m).filter(function(s){return !/^(T |SL |no target$|no SL$)/.test(s)});
+  return (ln?line(ln,'loss','Nearest exit'):'<div class="nx loss"><span class="k">Nearest exit</span><span class="w">none set: manual exit only</span></div>')+
+    (wn?line(wn,'win','Next booking'):'')+
+    (rule.length?'<div class="rule">'+esc(rule.join(' · '))+'</div>':'');
 }
 function tradeExtras(p){
   var plan=p.exit_plan||{},bits=[];
@@ -1858,30 +1876,25 @@ function renderTradePanel(m){
     t=tpanels[id]={el:el,actSig:'',x:null}}
   var q=function(n){return t.el.querySelector('[data-x="'+n+'"]')};
   var side=String(p.side||'').toUpperCase(),entry=num(p.entry_price),ltp=num(p.last_price),pts=entry!==null&&ltp!==null?ltp-entry:null;
-  var fl=num(m.floating),sl=num(p.hard_stop_price)||null,tg=activeTarget(p),nl=nextLadder(p),lots=openLots(p),x=posExtremes(m,p);
+  var fl=num(m.floating),sl=num(p.hard_stop_price)||null,tg=activeTarget(p),lots=openLots(p),x=posExtremes(m,p);
   var qty=num(p.remaining_quantity!=null?p.remaining_quantity:p.quantity),since=p.entry_time||p.opened_at||openTradeTime(m);
   setCls(t.el,'tpanel '+d.tone+(fl>0?' pwin':fl<0?' ploss':''));
   var total=m.wins+m.losses;
-  setHtml(q('id'),'<b class="t">'+esc(d.title)+'</b><button type="button" class="chip '+(d.indexName==='SENSEX'?'sensex':'nifty')+'" data-sidx="'+esc(id)+'" title="Chart '+esc(d.indexName)+' with this contract, Supertrend and trades">'+esc(d.indexName)+'</button>'+
+  setHtml(q('id'),'<div class="tp-l1"><b class="t" title="'+esc(d.title)+'">'+esc(d.title)+'</b>'+
+    '<button type="button" class="chip '+(d.indexName==='SENSEX'?'sensex':'nifty')+'" data-sidx="'+esc(id)+'" title="Chart '+esc(d.indexName)+' with this contract, Supertrend and trades">'+esc(d.indexName)+'</button>'+
     '<span class="chip kind" title="'+esc(d.kind)+'">'+esc(kindChip(d))+'</span><span class="pill '+(m.mode==='live'?'live':'paper')+'">'+esc(m.mode.toUpperCase())+'</span>'+
-    (m.s.manual_paused?'<span class="pill warn" title="No new entries; this position keeps its exits"><i></i><span>entries paused</span></span>':'')+
-    '<span class="dim">'+(since?'in since '+esc(hhmm(since))+' · '+esc(heldFor({entry_time:since}))+' · ':'')+'day '+esc(sgn(m.net))+(total?' · '+m.wins+'W / '+m.losses+'L':'')+'</span>');
+    (m.s.manual_paused?'<span class="pill warn" title="No new entries; this position keeps its exits"><i></i><span>entries paused</span></span>':'')+'</div>'+
+    '<div class="tp-l2"><span class="pill '+(side==='CALL'?'call':'put')+'">'+(side==='CALL'?'CE':'PE')+'</span>'+
+    '<button type="button" class="symbtn" data-strike="'+esc(p.security_id||'')+'" data-skey="'+esc(id)+'" title="'+esc(p.symbol||'')+' · chart with entry, target and stop"><b>'+esc(shortSym(p.symbol))+'</b></button>'+
+    '<span title="qty '+esc(qty)+'"><b>'+esc(lots)+'</b> lot'+(lots===1?'':'s')+'</span>'+
+    (since?'<span class="dim">in '+esc(hhmm(since))+' · '+esc(heldFor({entry_time:since}))+'</span>':'')+idxTick(m)+'</div>');
   var pnl=q('pnl');setCls(pnl,cls(fl));setText(pnl,sgn(fl));
   var move=pts!==null&&entry?pts/entry*100:null,ptsEl=q('pts');setCls(ptsEl,cls(pts));
   setText(ptsEl,(pts!==null?sp(pts)+' pts':'—')+(move!==null?' ('+(move>0?'+':'')+move.toFixed(1)+'%)':''));
-  setHtml(q('con'),'<span class="pill '+(side==='CALL'?'call':'put')+'">'+(side==='CALL'?'CE':'PE')+'</span>'+
-    '<button type="button" class="symbtn" data-strike="'+esc(p.security_id||'')+'" data-skey="'+esc(id)+'" title="'+esc(p.symbol||'')+' · chart with entry, target and stop"><b>'+esc(shortSym(p.symbol))+'</b></button>'+
-    '<span><b>'+esc(lots)+'</b> lot'+(lots===1?'':'s')+' · qty '+esc(qty)+'</span><span class="dim">·</span>'+idxTick(m));
-  setText(q('entry'),px(entry));setText(q('ltp'),px(ltp));
-  var stopEl=q('stop');setText(stopEl,sl?px(sl):'none');setCls(stopEl,sl?'':'nil');
-  setText(q('tgk'),tg||!nl?'Target':'Next ladder');
-  var tgEl=q('target');setText(tgEl,tg?px(tg):nl?(nl.name||'T')+' '+(nl.trigger==='st'?stShort(nl.rule):px(nl.price)):'none');setCls(tgEl,tg||nl?'':'nil');
-  setText(q('high'),px(x.high));
-  var rtEl=q('rt');setText(rtEl,x.retraceExit!==null?px(x.retraceExit):'off');setCls(rtEl,x.retraceExit!==null?'':'nil');
+  setText(q('day'),'day '+sgn(m.net)+(total?' · '+m.wins+'W/'+m.losses+'L':''));
   updateRangeBar(q,p,x,sl,tg);
-  setHtml(q('rule'),'<span>Exit rule: <b>'+esc(exitTags(m).join(' · ')||'—')+'</b></span>'+tradeExtras(p));
-  setHtml(q('ladder'),ladderChips(p));
-  var asig=[!!m.s.manual_paused,armed[id],!!busy[id]].join('|');
+  setHtml(q('near'),tradeNearHtml(m)+tradeExtras(p));
+  var asig=[!!m.s.manual_paused,armed[id],!!busy[id],!!TRADE_OPEN[id]].join('|');
   if(asig!==t.actSig){t.actSig=asig;setHtml(q('acts'),tradeActs(m))}
   return t;
 }
@@ -1892,15 +1905,17 @@ function renderOpenTrades(list){
   list.forEach(function(m){
     var id=m.def.key,t=renderTradePanel(m);TRADE_KEYS[id]=1;
     lots+=openLots(m.pos);fl+=num(m.floating)||0;
-    // Each open trade is one full-width block: its panel with the strategy's full card.
+    // Each open trade is one row; Details opens the strategy's card under it.
     if(!t.x){t.x=document.createElement('div');t.x.className='tpexp';t.x.setAttribute('data-key',id);
       t.x.innerHTML='<div class="stwrap"><table class="stbl"><tbody><tr class="sxrow"><td></td></tr></tbody></table></div>'}
     if(t.el.parentNode!==t.x)t.x.insertBefore(t.el,t.x.firstChild);
+    t.x.classList.toggle('open',!!TRADE_OPEN[id]);
     updateCard(m);
     var cell=t.x.querySelector('td'),el=cards[id].el;if(el.parentNode!==cell)cell.appendChild(el);
     seq.push(t.x);
   });
   Object.keys(tpanels).forEach(function(k){if(!TRADE_KEYS[k]){tpanels[k].el.remove();if(tpanels[k].x)tpanels[k].x.remove();delete tpanels[k]}});
+  Object.keys(TRADE_OPEN).forEach(function(k){if(lastStatus&&!byKey[k]){delete TRADE_OPEN[k];saveTradeOpen()}});
   seq.forEach(function(el,i){placeAt(grid,el,i)});
   setCls(sec,'dcol'+(fl>0?' pwin':fl<0?' ploss':''));
   setText($('tradeCount'),String(list.length));
@@ -1912,6 +1927,7 @@ $('tradeGrid').addEventListener('click',function(e){
   var id=panel.getAttribute('data-key'),m=byKey[id];if(!m)return;
   var a=b.getAttribute('data-a');
   if(a==='manage'){openStrike(id,m.pos&&m.pos.security_id);return}
+  if(a==='details'){if(TRADE_OPEN[id])delete TRADE_OPEN[id];else TRADE_OPEN[id]=1;saveTradeOpen();renderOpenTrades(tradeModels);return}
   act(m,a,b,null);
 });
 $('stRows').addEventListener('click',function(e){
