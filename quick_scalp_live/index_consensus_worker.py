@@ -627,6 +627,21 @@ class IndexConsensusWorker(MaCrossoverWorker):
         if opposite_trend != 'DOWN':
             self.entry_gate_reason = 'WAITING_FOR_OPPOSITE_OPTION_RED'
             return
+        if self._option_3m_required():
+            # Optional (4 Dec 2026): the same pair on completed 3m candles.
+            selected_3m = self._option_entry_trend_3m(selected.security_id, now)
+            opposite_3m = self._option_entry_trend_3m(opposite.security_id, now)
+            self._entry_decision_checks.update(selected_option_3m=selected_3m,
+                                               opposite_option_3m=opposite_3m)
+            if 'NEUTRAL' in (selected_3m, opposite_3m):
+                self.entry_gate_reason = 'WAITING_FOR_FRESH_OPTION_3M_SUPERTREND'
+                return
+            if selected_3m != 'UP':
+                self.entry_gate_reason = 'WAITING_FOR_SELECTED_OPTION_3M_GREEN'
+                return
+            if opposite_3m != 'DOWN':
+                self.entry_gate_reason = 'WAITING_FOR_OPPOSITE_OPTION_3M_RED'
+                return
         if not cycle_allowed:
             self.entry_gate_reason = 'REENTRY_LOCKED_WAITING_FOR_FRESH_SIGNAL'
             return
@@ -740,6 +755,36 @@ class IndexConsensusWorker(MaCrossoverWorker):
 
     def _entry_time_allowed(self, now):
         return True
+
+    def _option_entry_trend_3m(self, security_id, now):
+        """Supertrend (21,1) of the option's latest completed 3m candle, or NEUTRAL when that
+        candle is not the one that closed most recently (a missing minute drops a 3m candle)."""
+        raw = self.candles.get(security_id, [])
+        if not raw:
+            return 'NEUTRAL'
+        current_day_only = bool(getattr(self, 'entry_current_day_only', False))
+        fingerprint = (id(raw), len(raw), id(raw[-1]), current_day_only)
+        cache = self.__dict__.setdefault('_option_entry_3m_cache', {})
+        entry = cache.get(security_id)
+        if entry is None or entry[0] != fingerprint:
+            source = raw
+            if current_day_only:
+                entry_day = source[-1].timestamp.astimezone(IST).date()
+                source = [bar for bar in source if bar.timestamp.astimezone(IST).date() == entry_day]
+            bars = aggregate_1m_to_3m(source)
+            if len(cache) > 16:
+                cache.clear()
+            entry = (fingerprint, calculate_supertrend(bars, 21, 1.0).trend if bars else 'NEUTRAL',
+                     bars[-1].timestamp if bars else None)
+            cache[security_id] = entry
+        last = entry[2]
+        if last is None or not 0 <= (now - last - timedelta(minutes=3)).total_seconds() < 180:
+            return 'NEUTRAL'
+        return entry[1]
+
+    def _option_3m_required(self):
+        """Strike 3m ST entry check (N2 family setting 'option_3m_entry')."""
+        return bool(getattr(self, '_option_3m_entry', False))
 
     def _option_entry_bar_usable(self, now, bars):
         """Whether an option's latest completed 1m bar may confirm entry."""
@@ -1616,6 +1661,9 @@ class IndexConsensusWorker(MaCrossoverWorker):
                 return False, 'selected strike has no completed same-day 1-minute candle'
             if self._option_entry_trend(selected.security_id) != 'UP':
                 return False, 'selected strike Supertrend is not valid for entry'
+            if (self._option_3m_required()
+                    and self._option_entry_trend_3m(selected.security_id, now) != 'UP'):
+                return False, 'selected strike 3m Supertrend is not green'
             quote = self._quotes.get(position.security_id)
             if quote is None or abs((now - quote.timestamp).total_seconds()) > 10:
                 return False, 'selected option quote is stale'
@@ -1914,10 +1962,17 @@ class IndexConsensusWorker(MaCrossoverWorker):
                 'fresh': fresh,
                 'green': fresh and trend == 'UP',
             }
+        option_signals_3m = {}
+        if self._option_3m_required():
+            for side, instrument in (('CALL', self.call), ('PUT', self.put)):
+                trend = (self._option_entry_trend_3m(instrument.security_id, now)
+                         if instrument else 'NEUTRAL')
+                option_signals_3m[side] = {'symbol': instrument.symbol if instrument else None,
+                                           'trend': trend, 'fresh': trend != 'NEUTRAL'}
         matrix = dict(valid=signal.valid, counts=signal.counts, checks=signal.checks,
                       values=signal.values, required_count=signal.required_count,
-                      option_signals=option_signals,
-                      entry_required_count=signal.required_count + 2,
+                      option_signals=option_signals, option_signals_3m=option_signals_3m,
+                      entry_required_count=signal.required_count + 2 + (2 if option_signals_3m else 0),
                       index_timeframe_minutes=getattr(self, 'entry_timeframe_minutes', 3),
                       entry_timeframe=f'INDEX_{getattr(self, "entry_timeframe_minutes", 3)}M_OPTION_1M')
         if not self.position and not self.manual_paused and self._entry_time_allowed(now):
@@ -1935,6 +1990,13 @@ class IndexConsensusWorker(MaCrossoverWorker):
                     blocking_reason = 'WAITING_FOR_SELECTED_OPTION_GREEN'
                 elif option_signals[opposite]['trend'] != 'DOWN':
                     blocking_reason = 'WAITING_FOR_OPPOSITE_OPTION_RED'
+                elif option_signals_3m and 'NEUTRAL' in (option_signals_3m[side]['trend'],
+                                                         option_signals_3m[opposite]['trend']):
+                    blocking_reason = 'WAITING_FOR_FRESH_OPTION_3M_SUPERTREND'
+                elif option_signals_3m and option_signals_3m[side]['trend'] != 'UP':
+                    blocking_reason = 'WAITING_FOR_SELECTED_OPTION_3M_GREEN'
+                elif option_signals_3m and option_signals_3m[opposite]['trend'] != 'DOWN':
+                    blocking_reason = 'WAITING_FOR_OPPOSITE_OPTION_3M_RED'
                 else:
                     blocking_reason = self.entry_gate_reason or 'ENTRY_READY'
         quote_health = {}

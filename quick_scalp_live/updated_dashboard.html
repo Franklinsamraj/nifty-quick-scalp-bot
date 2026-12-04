@@ -1201,6 +1201,10 @@ function conditionGroups(m){
       var mine=opt[side]||{},other=opt[opp]||{};
       items.push({ok:!!mine.green,label:(side==='CALL'?'CE':'PE')+' 1m ST green',val:(mine.trend||'—').toLowerCase()+(mine.fresh===false?' (stale)':'')});
       items.push({ok:other.trend==='DOWN'&&other.fresh!==false,label:(side==='CALL'?'PE':'CE')+' 1m ST red',val:(other.trend||'—').toLowerCase()});
+      var o3=ix.option_signals_3m||{};
+      if(o3.CALL&&o3.PUT){var m3=o3[side],x3=o3[opp];   // strike 3m ST entry check is on for this strategy
+        items.push({ok:m3.trend==='UP',label:(side==='CALL'?'CE':'PE')+' 3m ST green',val:m3.fresh?String(m3.trend).toLowerCase():'waiting for 3m'});
+        items.push({ok:x3.trend==='DOWN',label:(side==='CALL'?'PE':'CE')+' 3m ST red',val:x3.fresh?String(x3.trend).toLowerCase():'waiting for 3m'})}
       groups.push({title:(side==='CALL'?'CE ':'PE ')+shortSym(mine.symbol),items:items})});
   }
   return groups;
@@ -2910,13 +2914,13 @@ function renderAlerts(status,models){
   }
   var tf=g.trailing_floor||{};
   if(tf.triggered)rows.push('<div class="alert warn" data-alert="trail"><span class="grow">🔒 <b>Trailing profit floor '+esc(money0(tf.floor))+' was hit</b> (day peak '+esc(money0(tf.peak))+') — live positions were closed and live strategies paused. Save the floor again to re-arm it from the current P&amp;L.</span></div>');
+  var zs=g.no_trade_zones||{};['NIFTY','SENSEX'].forEach(function(ix){var z=zs[ix];if(!z||!z.inside)return;
+    rows.push('<div class="alert warn" data-alert="ntz-'+ix+'"><span class="grow">⛔ <b>'+esc(ix==='NIFTY'?'Nifty':'Sensex')+' '+esc(fmtIdx(z.price))+' is inside the no-trade zone '+
+      esc(zr(z.inside[0])+'–'+zr(z.inside[1]))+'</b> — no '+esc(ix==='NIFTY'?'Nifty':'Sensex')+' strategy enters or re-enters until it leaves. Open positions keep their exits.</span></div>')});
   if(g.global_pnl_lock_triggered)rows.push('<div class="alert warn" data-alert="floor"><span class="grow">🔒 <b>Daily P&amp;L floor '+esc(money0(g.global_pnl_lock))+' was hit</b> — strategies were paused.</span></div>');
   var sig=rows.join('');if(sig!==alertSig){alertSig=sig;$('alerts').innerHTML=sig}
   // panel summary and button state
   setHtml($('gsum'),(g.operational_halted?'<b class="neg">HALTED</b> · ':'')+'profit halt <b>'+(num(g.closed_profit_halt_rupees)===null?'off':esc(money0(g.closed_profit_halt_rupees)))+'</b>'+
-  var zs=g.no_trade_zones||{};['NIFTY','SENSEX'].forEach(function(ix){var z=zs[ix];if(!z||!z.inside)return;
-    rows.push('<div class="alert warn" data-alert="ntz-'+ix+'"><span class="grow">⛔ <b>'+esc(ix==='NIFTY'?'Nifty':'Sensex')+' '+esc(fmtIdx(z.price))+' is inside the no-trade zone '+
-      esc(zr(z.inside[0])+'–'+zr(z.inside[1]))+'</b> — no '+esc(ix==='NIFTY'?'Nifty':'Sensex')+' strategy enters or re-enters until it leaves. Open positions keep their exits.</span></div>')});
     ' · trailing floor <b>'+(num(tf.activate_rupees)===null?'off':esc(money0(tf.activate_rupees))+' / '+esc(String(tf.keep_pct))+'%')+'</b>'+
     ' · daily floor <b>'+(num(g.global_pnl_lock)===null?'off':esc(money0(g.global_pnl_lock)))+'</b>'+
     ' · parallel '+(g.allow_parallel_strategy_positions===false?'no':'yes')+' · opposite '+(g.allow_opposite_strategy_positions?'yes':'no')+
@@ -2925,15 +2929,15 @@ function renderAlerts(status,models){
   setText($('gStartAll'),'Start all '+view.toUpperCase());
   fillGlobalForms(g);
 }
-function trailFloorNote(g){
-  var tf=g.trailing_floor||{},act=num(tf.activate_rupees),live=num(tf.live_pnl),halt=num(g.closed_profit_halt_rupees),t;
-  if(act===null)t='Off. Blank activation turns it off.';
-  else if(tf.triggered)t='Hit today at '+money0(tf.floor)+' (peak '+money0(tf.peak)+'). Save to re-arm from the current P&L.';
 function zr(v){return String(Math.round(Number(v)*100)/100)}
 function zoneSummary(z){
   z=z||{};var bits=['NIFTY','SENSEX'].filter(function(ix){return z[ix]&&(z[ix].zones||[]).length}).map(function(ix){var r=z[ix];
     return (ix==='NIFTY'?'Nifty ':'Sensex ')+r.zones.map(function(a){return zr(a[0])+'–'+zr(a[1])}).join(', ')+(r.inside?' <b class="neg">inside</b>':'')});
   return bits.length?' · no-trade <b>'+bits.join(' · ')+'</b>':''}
+function trailFloorNote(g){
+  var tf=g.trailing_floor||{},act=num(tf.activate_rupees),live=num(tf.live_pnl),halt=num(g.closed_profit_halt_rupees),t;
+  if(act===null)t='Off. Blank activation turns it off.';
+  else if(tf.triggered)t='Hit today at '+money0(tf.floor)+' (peak '+money0(tf.peak)+'). Save to re-arm from the current P&L.';
   else if(tf.armed)t='Armed. Day peak '+money0(tf.peak)+', floor '+money0(tf.floor)+', live P&L '+money0(live)+'.';
   else t='Not armed yet. Live P&L '+money0(live)+'; arms at '+money0(act)+', then keeps '+tf.keep_pct+'% of the day’s peak.';
   if(act!==null&&halt!==null)
@@ -2948,12 +2952,12 @@ function fillGlobalForms(g){
     var kind=f.getAttribute('data-gf');
     if(kind==='profit')set('closed_profit_halt_rupees',num(g.closed_profit_halt_rupees));
     if(kind==='floor')set('threshold',num(g.global_pnl_lock));
+    if(kind==='zones'){var z=g.no_trade_zones||{};['NIFTY','SENSEX'].forEach(function(ix){
+      set(ix,((z[ix]||{}).zones||[]).map(function(r){return zr(r[0])+'-'+zr(r[1])}).join(', '))})}
     if(kind==='trail'){var tf=g.trailing_floor||{};set('activate_rupees',num(tf.activate_rupees));set('keep_pct',num(tf.keep_pct))}
     if(kind==='policy'){set('allow_parallel_strategy_positions',g.allow_parallel_strategy_positions===false?'false':'true');
       set('allow_opposite_strategy_positions',g.allow_opposite_strategy_positions?'true':'false');set('global_max_daily_loss_rupees',num(g.global_max_daily_loss))}
   });
-    if(kind==='zones'){var z=g.no_trade_zones||{};['NIFTY','SENSEX'].forEach(function(ix){
-      set(ix,((z[ix]||{}).zones||[]).map(function(r){return zr(r[0])+'-'+zr(r[1])}).join(', '))})}
 }
 function gsay(el,cls,text){el.className='lmsg '+cls;el.textContent=text}
 function bulk(kind){
@@ -2996,10 +3000,6 @@ document.querySelectorAll('#gctl form[data-gf]').forEach(function(f){
       if(v===''&&!window.confirm('Turn the profit halt off? The bot will keep trading however much profit is made.'))return;
       url='/risk/entry-policy';body={closed_profit_halt_rupees:v===''?null:Number(v)}}
     else if(kind==='floor'){var t=val('threshold');url='/risk/pnl-lock';body={threshold:t===''?null:Number(t)}}
-    else if(kind==='trail'){var a=val('activate_rupees'),k=val('keep_pct');
-      if(a===''&&!window.confirm('Turn the trailing profit floor off?'))return;
-      url='/risk/trailing-floor';body={activate_rupees:a===''?null:Number(a),keep_pct:k===''?60:Number(k)}}
-    else{var gate=val('global_max_daily_loss_rupees');url='/risk/entry-policy';
     else if(kind==='zones'){var zones={},bad=null;
       ['NIFTY','SENSEX'].forEach(function(ix){var out=[];
         String(val(ix)).split(/[,;]/).map(function(s){return s.trim()}).filter(Boolean).forEach(function(s){
@@ -3009,6 +3009,10 @@ document.querySelectorAll('#gctl form[data-gf]').forEach(function(f){
         zones[ix]=out});
       if(bad){gsay(msg,'bad',bad);return}
       url='/risk/no-trade-zones';body={zones:zones}}
+    else if(kind==='trail'){var a=val('activate_rupees'),k=val('keep_pct');
+      if(a===''&&!window.confirm('Turn the trailing profit floor off?'))return;
+      url='/risk/trailing-floor';body={activate_rupees:a===''?null:Number(a),keep_pct:k===''?60:Number(k)}}
+    else{var gate=val('global_max_daily_loss_rupees');url='/risk/entry-policy';
       body={allow_parallel_strategy_positions:val('allow_parallel_strategy_positions')==='true',
             allow_opposite_strategy_positions:val('allow_opposite_strategy_positions')==='true',
             global_max_daily_loss_rupees:gate===''?null:Number(gate)}}

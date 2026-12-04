@@ -35,6 +35,8 @@ input[type=text],input[type=number],select{width:100%;border:1px solid var(--bor
 input:focus,select:focus{outline:2px solid color-mix(in srgb,var(--accent) 50%,transparent);border-color:var(--accent)}
 .fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:0 12px}
 .field small{display:block;color:var(--muted);font-size:11px;margin-top:2px}
+.field label.chk{display:flex;gap:6px;align-items:flex-start;font-size:11.5px;color:var(--muted);font-weight:400;margin-top:4px;cursor:pointer}
+.field label.chk input{width:auto;margin:2px 0 0;flex:none}
 .mode{display:flex;gap:8px;margin:6px 0}
 .mode label{margin:0;display:flex;gap:6px;align-items:center;border:1px solid var(--border);border-radius:9px;padding:7px 10px;color:var(--text);font-weight:600;flex:1}
 .mode label.off{opacity:.5}
@@ -261,6 +263,7 @@ function fieldHtml(prefix,p,value){
   var id=prefix+'_'+p.key,attrs=p.show_if?' data-show-if="'+esc(JSON.stringify(p.show_if))+'"':'';
   if(p.kind==='ladder')return '<div class="field wide"'+attrs+'><label for="'+id+'">'+esc(p.label)+'</label>'+ladderHtml(id,value,p.st_rules)+(p.help?'<small>'+esc(p.help)+'</small>':'')+'</div>';
   var h='<div class="field"'+attrs+'><label for="'+id+'">'+esc(p.label)+'</label>';
+  if(p.kind==='bool')return '<div class="field"'+attrs+'><label for="'+id+'">'+esc(p.label)+'</label><label class="chk"><input type="checkbox" id="'+id+'" data-k="'+p.key+'" data-kind="bool"'+(value===true||value==='true'||value===1?' checked':'')+'> '+(p.help?esc(p.help):'on')+'</label></div>';
   if(p.kind==='select'){h+='<select id="'+id+'" data-k="'+p.key+'" data-kind="select">'+p.options.map(function(o){return '<option value="'+esc(o)+'"'+(String(o)===String(value)?' selected':'')+'>'+esc(o)+'</option>'}).join('')+'</select>'}
   else{h+='<input type="number" id="'+id+'" data-k="'+p.key+'" data-kind="'+p.kind+'" value="'+esc(value)+'"'+(p.min!=null?' min="'+p.min+'"':'')+(p.max!=null?' max="'+p.max+'"':'')+' step="'+(p.kind==='int'?'1':'any')+'" inputmode="decimal">'}
   return h+(p.help?'<small>'+esc(p.help)+'</small>':'')+'</div>';
@@ -271,6 +274,7 @@ function readFields(root){
     var k=el.getAttribute('data-k'),kind=el.getAttribute('data-kind');
     if(kind==='ladder'){out[k]=readLadder(el);return}
     if(el.closest('[data-show-if]')&&el.closest('[data-show-if]').hidden)return;
+    if(kind==='bool'){out[k]=!!el.checked;return}
     if(kind==='select'){var o=el.value;out[k]=/^-?\d+(\.\d+)?$/.test(o)?Number(o):o}
     else{if(el.value==='')throw new Error('Enter a value for '+el.previousSibling.textContent);out[k]=Number(el.value)}
   });

@@ -36,6 +36,18 @@ def integer(value, label, minimum=0, maximum=100):
     return int(number)
 
 
+def flag(value, label):
+    """A yes/no setting: True/False, 1/0, or "true"/"false"/"yes"/"no"/"on"/"off"."""
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in {'1', 'true', 'yes', 'on'}:
+        return True
+    if text in {'0', 'false', 'no', 'off', ''}:
+        return False
+    raise ValueError(f'{label} must be on or off')
+
+
 def positive(value, label):
     if isinstance(value, bool):
         raise ValueError(f"{label} must be a number")

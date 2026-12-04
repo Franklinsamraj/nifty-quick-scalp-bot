@@ -674,3 +674,72 @@ def test_n2_reentered_lots_without_an_sl_keep_the_half_captured_protection(tmp_p
     _tick(w, 109, 1)
     leg = w.position.exit_plan['partial_reentry']
     assert leg['stop_price'] == 104.5 and leg['retrace_points'] == 4.5
+
+
+# ------------------------------------------- optional strike 3m ST entry check (4 Dec 2026)
+
+def _option_3m(w, monkeypatch, call, put):
+    trends = {w.call.security_id: call, w.put.security_id: put}
+    monkeypatch.setattr(w, '_option_entry_trend_3m', lambda sid, now: trends.get(sid, 'NEUTRAL'))
+    return trends
+
+
+def test_strike_3m_check_is_off_by_default(tmp_path, monkeypatch):
+    w = setup_worker(tmp_path, monkeypatch)
+    _option_3m(w, monkeypatch, 'DOWN', 'UP')                 # 3m against the CALL: ignored
+    assert w.trade_controls()['option_3m_entry'] is False
+    w.evaluate_entry(NOW, lambda *args: (True, 'OK'))
+    assert w.position and w.position.side == 'CALL'
+
+
+def test_strike_3m_check_needs_the_pair_on_3m_too(tmp_path, monkeypatch):
+    w = setup_worker(tmp_path, monkeypatch)
+    w.update_trade_controls({'option_3m_entry': True})
+    trends = _option_3m(w, monkeypatch, 'UP', 'UP')
+    w.evaluate_entry(NOW, lambda *args: (True, 'OK'))
+    assert w.position is None and w.entry_gate_reason == 'WAITING_FOR_OPPOSITE_OPTION_3M_RED'
+    assert not w.would_enter_now('CALL', NOW)
+    trends[w.call.security_id] = 'NEUTRAL'
+    w.evaluate_entry(NOW, lambda *args: (True, 'OK'))
+    assert w.entry_gate_reason == 'WAITING_FOR_FRESH_OPTION_3M_SUPERTREND'
+    trends.update({w.call.security_id: 'UP', w.put.security_id: 'DOWN'})
+    assert w.would_enter_now('CALL', NOW)
+    w.evaluate_entry(NOW, lambda *args: (True, 'OK'))
+    assert w.position and w.position.side == 'CALL'
+    assert w._entry_decision_checks['selected_option_3m'] == 'UP'
+
+
+def test_strike_3m_setting_shows_in_status_name_and_signature(tmp_path, monkeypatch):
+    from quick_scalp_live.deployment_names import auto_name
+    w = setup_worker(tmp_path, monkeypatch)
+    before = w.entry_signature()
+    w.update_trade_controls({'option_3m_entry': 'true'})
+    assert w.trade_controls()['option_3m_entry'] is True and w.entry_signature() != before
+    assert 'strike 3m' in auto_name('N2', w.trade_controls())
+    _option_3m(w, monkeypatch, 'UP', 'DOWN')
+    signals = w.status({})['index_signals']
+    assert set(signals['option_signals_3m']) == {'CALL', 'PUT'}
+    with pytest.raises(ValueError):
+        w.update_trade_controls({'option_3m_entry': 'maybe'})
+    w.update_trade_controls({'option_3m_entry': False})
+    assert w.status({})['index_signals']['option_signals_3m'] == {}
+
+
+def test_partial_reentry_also_needs_the_strike_3m_green_when_on(tmp_path, monkeypatch):
+    w = setup_worker(tmp_path, monkeypatch)
+    w.enter('CALL', NOW, 100)
+    w.update_trade_controls({'option_3m_entry': True})
+    _option_3m(w, monkeypatch, 'DOWN', 'UP')
+    allowed, reason = w._partial_reentry_conditions(w.position, NOW)
+    assert not allowed and '3m' in reason
+
+
+def test_option_3m_trend_uses_only_the_latest_completed_3m_candle(tmp_path, monkeypatch):
+    w = setup_worker(tmp_path, monkeypatch)
+    sid, open_ = w.call.security_id, NOW.replace(hour=9, minute=15, second=0, microsecond=0)
+    w.candles[sid] = [Candle(sid, open_ + timedelta(minutes=i), 100, 101, 99, 100, 1) for i in range(48)]  # to 10:02
+    at = open_.replace(hour=10, minute=3, second=3)
+    assert w._option_entry_trend_3m(sid, at) == 'UP'                      # 10:00-10:03 closed 3 s ago
+    assert w._option_entry_trend_3m(sid, at + timedelta(minutes=3)) == 'NEUTRAL'   # 10:03-10:06 missing
+    w.candles[sid] = [bar for bar in w.candles[sid] if bar.timestamp.minute != 1 or bar.timestamp.hour != 10]
+    assert w._option_entry_trend_3m(sid, at) == 'NEUTRAL'                 # a missing minute drops that 3m

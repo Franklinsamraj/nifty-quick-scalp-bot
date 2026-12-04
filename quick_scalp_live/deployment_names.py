@@ -142,6 +142,8 @@ def auto_name(kind: str, controls: dict[str, Any]) -> str:
     strike = _qs_strike(controls) if quick_scalp else _st_strike(controls)
     if strike:
         parts.append(strike)
+    if not quick_scalp and controls.get("option_3m_entry"):
+        parts.append("strike 3m")
     parts += _targets(controls, lots)
     parts += _qs_exits(controls) if quick_scalp else _st_exits(controls)
     retrace = _retrace(controls, quick_scalp)

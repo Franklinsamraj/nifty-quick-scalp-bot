@@ -110,7 +110,7 @@ def test_deployment_list_comes_from_status_and_carries_the_form_schema():
     assert {"entry_lots", "target_points", "sl_points", "exit_rule", "funds_percent"} <= keys
     for specs in param_specs().values():                     # every field is self-describing
         for spec in specs:
-            assert spec["kind"] in {"int", "number", "select", "ladder"} and "default" in spec
+            assert spec["kind"] in {"int", "number", "select", "ladder", "bool"} and "default" in spec
 
 
 def test_candles_endpoint_maps_provider_results_to_http():
