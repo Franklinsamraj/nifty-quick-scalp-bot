@@ -1633,12 +1633,12 @@ class IndexConsensusWorker(MaCrossoverWorker):
         position.exit_plan.pop('pending_partial_reentry', None)
         held_lots = (position.remaining_quantity or 0) // self._lot_size(position)
         if cycle_lots > 0 and cycle_points > 0 and held_lots > cycle_lots:
-            # N2 family: the next partial target is measured from the re-entered lots' own
-            # fill, so they aim for the full target points. Otherwise from the position's
-            # weighted average entry.
+            # Runner positions (N2 family, deployment checkbox): the next partial target is
+            # measured from the re-entered lots' own fill, so they aim for the full target
+            # points. Otherwise from the position's weighted average entry.
             leg = position.exit_plan.get('partial_reentry') or {}
             base = (float(leg.get('entry_price') or position.entry_price)
-                    if getattr(self, 'partial_reentry_own_levels', False) else position.entry_price)
+                    if position.exit_plan.get('runner') else position.entry_price)
             position.exit_plan.update(
                 partial_exit_lots=cycle_lots,
                 partial_target_points=cycle_points,
@@ -1742,11 +1742,11 @@ class IndexConsensusWorker(MaCrossoverWorker):
         lots = qty // inst.lot_size
         if lots <= 0 or lots * inst.lot_size != qty:
             return f'No partial reentry: confirmed exit quantity {qty} is not a whole lot'
-        # N2 family (partial_reentry_own_levels): the re-entered lots are protected by the
-        # deployment's own SL points below their price, with no extra retrace. Otherwise the
-        # leg's stop and retrace are half the points the partial captured.
+        # Runner positions (N2 family, deployment checkbox): the re-entered lots are protected
+        # by the deployment's own SL points below their price, with no extra retrace.
+        # Otherwise the leg's stop and retrace are half the points the partial captured.
         own_sl = (float(self.trade_controls().get('sl_points') or 0)
-                  if getattr(self, 'partial_reentry_own_levels', False) else 0)
+                  if position.exit_plan.get('runner') else 0)
         distance = own_sl if own_sl > 0 else captured / 2
         retrace = 0 if own_sl > 0 else distance
         stop = round_to_tick(max(inst.tick_size, quote.price - distance), inst.tick_size, 'down')

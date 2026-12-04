@@ -148,6 +148,8 @@ def auto_name(kind: str, controls: dict[str, Any]) -> str:
         if label:
             parts.append(label)
     parts += _targets(controls, lots)
+    if not quick_scalp and controls.get("runner"):
+        parts.append("runner")
     parts += _qs_exits(controls) if quick_scalp else _st_exits(controls)
     retrace = _retrace(controls, quick_scalp)
     if retrace:

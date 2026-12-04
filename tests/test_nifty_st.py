@@ -636,11 +636,11 @@ def _tick(w, price, seconds):
 
 def test_n2_books_n_minus_1_at_target_reenters_and_aims_from_the_reentry_price(tmp_path, monkeypatch):
     w = setup_worker(tmp_path, monkeypatch)
-    w.update_trade_controls({'entry_lots': 3, 'target_points': 0, 'sl_points': 20,
-                             'partial_exit_lots': 2, 'partial_exit_price': 9})
+    w.update_trade_controls({'entry_lots': 3, 'target_points': 9, 'sl_points': 20, 'runner': True})
     monkeypatch.setattr(w, '_option_entry_trend', lambda security_id: 'UP')
     w.enter('CALL', NOW, 100)
     p, lot = w.position, w.call.lot_size
+    assert p.exit_plan['partial_exit_lots'] == 2                     # n-1 of 3
     assert p.exit_plan['partial_exit_price'] == 109 and not p.exit_plan['target_enabled']
 
     _tick(w, 109, 1)                                   # 2 lots booked at +9, re-entered at once
@@ -667,8 +667,7 @@ def test_n2_books_n_minus_1_at_target_reenters_and_aims_from_the_reentry_price(t
 
 def test_n2_reentered_lots_without_an_sl_keep_the_half_captured_protection(tmp_path, monkeypatch):
     w = setup_worker(tmp_path, monkeypatch)
-    w.update_trade_controls({'entry_lots': 3, 'target_points': 0, 'sl_points': 0,
-                             'partial_exit_lots': 2, 'partial_exit_price': 9})
+    w.update_trade_controls({'entry_lots': 3, 'target_points': 9, 'sl_points': 0, 'runner': True})
     monkeypatch.setattr(w, '_option_entry_trend', lambda security_id: 'UP')
     w.enter('CALL', NOW, 100)
     _tick(w, 109, 1)
@@ -758,3 +757,66 @@ def test_option_3m_trend_uses_only_the_latest_completed_3m_candle(tmp_path, monk
     assert w._option_entry_trend_3m(sid, at + timedelta(minutes=3)) == 'NEUTRAL'   # 10:03-10:06 missing
     w.candles[sid] = [bar for bar in w.candles[sid] if bar.timestamp.minute != 1 or bar.timestamp.hour != 10]
     assert w._option_entry_trend_3m(sid, at) == 'NEUTRAL'                 # a missing minute drops that 3m
+
+
+def test_n2_runner_is_off_by_default_and_a_plain_partial_keeps_the_average_levels(tmp_path, monkeypatch):
+    w = setup_worker(tmp_path, monkeypatch)
+    assert w.trade_controls()['runner'] is False
+    w.update_trade_controls({'entry_lots': 3, 'target_points': 0, 'sl_points': 20,
+                             'partial_exit_lots': 2, 'partial_exit_price': 9})
+    monkeypatch.setattr(w, '_option_entry_trend', lambda security_id: 'UP')
+    w.enter('CALL', NOW, 100)
+    p, lot = w.position, w.call.lot_size
+    assert not p.exit_plan['runner']
+    _tick(w, 109, 1)
+    leg = p.exit_plan['partial_reentry']
+    assert p.remaining_quantity == 3 * lot
+    assert leg['stop_price'] == 104.5 and leg['retrace_points'] == 4.5   # half the captured 9
+    assert p.exit_plan['partial_exit_price'] == round(p.entry_price + 9, 2)   # from the average
+    assert not p.exit_plan['partial_done']                            # the cycle still re-arms
+
+
+def test_n2_without_the_runner_a_1_lot_deployment_takes_the_plain_target(tmp_path, monkeypatch):
+    w = setup_worker(tmp_path, monkeypatch)
+    w.update_trade_controls({'entry_lots': 1, 'target_points': 9, 'sl_points': 20})
+    w.enter('CALL', NOW, 100)
+    p = w.position
+    assert p.exit_plan['target_enabled'] and p.target_price == 109
+    assert not p.exit_plan['partial_exit_lots']
+
+
+@pytest.mark.parametrize('values, error', [
+    ({'entry_lots': 1, 'target_points': 9}, 'at least 2 lots'),
+    ({'entry_lots': 3, 'target_points': 0}, 'target points'),
+    ({'entry_lots': 3, 'target_points': 9, 'target_percent': 20}, 'not target %'),
+    ({'entry_lots': 3, 'target_points': 9, 'partial_exit_lots': 1, 'partial_exit_price': 5}, 'partial exit'),
+    ({'entry_lots': 3, 'target_points': 9, 'exit_ladder': [{'points': 5, 'lots': 1}]}, 'ladder'),
+])
+def test_n2_runner_refuses_settings_it_cannot_run(tmp_path, monkeypatch, values, error):
+    w = setup_worker(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match=error):
+        w.update_trade_controls({**values, 'runner': True})
+    assert w.trade_controls()['runner'] is False
+
+
+def test_n2_runner_with_2_lots_books_1_and_with_funds_sizing_1_lot_takes_the_target(tmp_path, monkeypatch):
+    w = setup_worker(tmp_path, monkeypatch)
+    w.update_trade_controls({'entry_lots': 2, 'target_points': 9, 'runner': True})
+    w.enter('CALL', NOW, 100)
+    assert w.position.exit_plan['partial_exit_lots'] == 1
+    assert not w.position.exit_plan['target_enabled']
+
+    w2 = setup_worker(tmp_path / 'funds', monkeypatch)
+    w2.update_trade_controls({'entry_lots': 1, 'funds_percent': 10, 'target_points': 9, 'runner': True})
+    monkeypatch.setattr(w2, 'entry_lots_for_order', lambda side, price: 1)
+    w2.enter('CALL', NOW, 100)
+    plan = w2.position.exit_plan
+    assert w2.position.lots == 1 and not plan['runner']
+    assert plan['target_enabled'] and w2.position.target_price == 109 and not plan['partial_exit_lots']
+
+
+def test_n2_runner_shows_in_the_name():
+    from quick_scalp_live.deployment_names import auto_name
+    base = {'entry_lots': 3, 'target_points': 9, 'sl_points': 20, 'exit_rule': 'INDEX_ST_ADAPTIVE_15M'}
+    assert 'runner' not in auto_name('N2', base)
+    assert 'runner' in auto_name('N2', {**base, 'runner': True})

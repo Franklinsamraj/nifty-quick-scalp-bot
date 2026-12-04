@@ -83,7 +83,7 @@ N2_PARAMS = ("entry_lots", "target_points", "target_percent", "sl_points", "exit
              "exit_ladder", "partial_exit_lots", "partial_exit_price", "partial_exit_rule",
              "retrace_points", "retrace_percent", "funds_percent", "strike_mode",
              "call_strike_offset", "put_strike_offset", "target_premium", "target_delta", "premium_use",
-             "option_3m_selected", "option_3m_opposite")
+             "option_3m_selected", "option_3m_opposite", "runner")
 ALLOWED_PARAMS = {"QS_NIFTY": QS_PARAMS, "QS_SENSEX": QS_PARAMS, "N2": N2_PARAMS, "ST_SENSEX": N2_PARAMS,
                   "ST3_NIFTY": N2_PARAMS}
 
@@ -152,6 +152,12 @@ def param_specs() -> dict[str, list[dict[str, Any]]]:
              help="Also require the strike to buy green on its completed 3m Supertrend (21,1)"),
         dict(key="option_3m_opposite", label="Opposite strike 3m ST", kind="bool", default=False,
              help="Also require the opposite strike red on its completed 3m Supertrend (21,1)"),
+        dict(key="runner", label="Runner: book n-1 lots at the target, 1 lot rides", kind="bool",
+             default=False,
+             help="Needs 2+ lots and Final target (points). n-1 lots book at entry + target and are "
+                  "bought back at once; each buy-back aims for its own fill + target, with the "
+                  "stop-loss points below its own fill. The last lot has no target and exits on the "
+                  "trail / exit rule. Leave unticked for 1-lot deployments"),
         dict(key="exit_rule", label="Trail / exit rule", kind="select", default="INDEX_ST_ADAPTIVE_15M",
              options=sorted(NiftyStWorker.EXIT_RULES),
              help=f"INDEX_ST_ADAPTIVE_15M (default) = {index} 5m ST reversal while the {index} 15m ST "

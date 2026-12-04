@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import math
 import time as time_module
 from .index_consensus_worker import IndexConsensusWorker
+from .broker import round_to_tick
 from .models import Instrument
 from .trade_controls import flag, integer, positive
 from .ma_worker import IST
@@ -119,10 +120,6 @@ class NiftyStWorker(IndexConsensusWorker):
     # to a new position, not to restoration of a partial lot after its fresh
     # entry conditions pass.
     reentry_reconciles_configured_lots = False
-    # Partial exit of n-1 lots with a runner (4 Dec 2026): re-entered lots get the
-    # deployment's SL points below their own price, and the next partial target is their
-    # own fill + the partial target points (not the position's average entry).
-    partial_reentry_own_levels = True
     EXIT_RULES = set(IndexConsensusWorker.SIMPLE_ST_EXIT_RULES) | {ADAPTIVE_EXIT_RULE}
     LEGACY_RULES = {'NIFTY_TWO_OF_THREE_1M', 'PRIMARY_INDEX_3M', 'PRIMARY_INDEX_5M',
                     'HELD_OPTION', 'TWO_INDICES', 'ANY_INDEX'}
@@ -164,9 +161,43 @@ class NiftyStWorker(IndexConsensusWorker):
         controls['premium_use'] = use if use in PREMIUM_USES else 'TRADE'
         controls['option_3m_selected'] = bool(saved.get('option_3m_selected', False))
         controls['option_3m_opposite'] = bool(saved.get('option_3m_opposite', False))
+        controls['runner'] = bool(saved.get('runner', False))
         # Read by the entry gates (_option_3m_required).
         self._option_3m = (controls['option_3m_selected'], controls['option_3m_opposite'])
         return controls
+
+    @staticmethod
+    def _check_runner(values, previous):
+        """Runner (deployment checkbox, off by default): n-1 lots book at the final target
+        points and one lot rides to the exit rule. It replaces the other profit bookings."""
+        value = lambda key: values.get(key, previous.get(key))
+        lots = integer(value('entry_lots') or 0, 'Entry lots')
+        funds = integer(value('funds_percent') or 0, 'Funds percent')
+        if not funds and lots < 2:
+            raise ValueError('Runner needs at least 2 lots (n-1 book at the target, 1 runs)')
+        if not float(value('target_points') or 0) > 0:
+            raise ValueError('Runner needs the target points: n-1 lots book there')
+        if float(value('target_percent') or 0) > 0:
+            raise ValueError('Runner uses target points, not target %')
+        if int(value('partial_exit_lots') or 0) or value('exit_ladder'):
+            raise ValueError('Runner replaces the partial exit and the ladder; clear them first')
+
+    def start_exit_plan(self, pos):
+        self._start_exit_plan(pos)
+        controls = pos.exit_plan
+        if not controls.get('runner'):
+            return
+        points = float(controls.get('target_points') or 0)
+        if pos.lots >= 2 and points > 0:
+            # n-1 lots at entry + T, the last lot rides to the exit rule (no final target).
+            # Re-entered lots aim for their own fill + T (_complete_pending_partial_reentry).
+            pos.exit_plan.update(
+                partial_exit_lots=pos.lots - 1, partial_target_points=points,
+                partial_exit_price=round_to_tick(pos.entry_price + points, pos.tick_size, 'up'),
+                partial_exit_rule='OFF', target_enabled=False)
+        else:
+            # One lot (funds sizing): nothing to split, so it takes the plain target.
+            pos.exit_plan['runner'] = False
 
     def _premium_mode(self, controls=None):
         """None, 'TRADE' (ATM/offset signal, picked-strike order) or 'BOTH' for PREMIUM/DELTA."""
@@ -198,6 +229,9 @@ class NiftyStWorker(IndexConsensusWorker):
                                   'Armed strike 3m ST green')
         option_3m_opposite = flag(values.get('option_3m_opposite', previous['option_3m_opposite']),
                                   'Opposite strike 3m ST red')
+        runner = flag(values.get('runner', previous['runner']), 'Runner')
+        if runner:
+            self._check_runner(values, previous)
         premium_use = str(values.get('premium_use', previous['premium_use'])).upper()
         if premium_use not in PREMIUM_USES:
             raise ValueError('Picked strike use must be TRADE or BOTH')
@@ -223,7 +257,8 @@ class NiftyStWorker(IndexConsensusWorker):
         saved.update(funds_percent=percent, call_strike_offset=call_offset,
                      put_strike_offset=put_offset, strike_mode=strike_mode,
                      target_premium=target_premium, target_delta=round(target_delta, 3), premium_use=premium_use,
-                     option_3m_selected=option_3m_selected, option_3m_opposite=option_3m_opposite)
+                     option_3m_selected=option_3m_selected, option_3m_opposite=option_3m_opposite,
+                     runner=runner)
         if premium_changed:
             self._premium_picks, self._trade_contracts = {}, {}
             self._premium_checked, self._premium_future = 0.0, None
@@ -564,7 +599,7 @@ class NiftyStWorker(IndexConsensusWorker):
         instrument = self.call if side == 'CALL' else self.put
         return funds_lots(self._available_entry_funds(), percent, price, instrument.lot_size)
 
-    def start_exit_plan(self, pos):
+    def _start_exit_plan(self, pos):
         super().start_exit_plan(pos)
         if self.trade_controls()['funds_percent']:
             pos.exit_plan['funds_initial_lots'] = pos.lots

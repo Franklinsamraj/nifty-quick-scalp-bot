@@ -34,8 +34,8 @@ index security ID 51, BSE_FNO option contracts and exchange-provided lot sizes.
   that minute. Other exits wait for the next minute. See [N2](docs/n2-nifty-st.md).
   Two optional checkboxes add completed-3m checks: the armed strike green and/or the
   opposite strike red (4 Dec 2026).
-  With the partial exit set to n−1 lots at +T and no final target, N2 books n−1 lots at
-  +T, keeps one runner to the index ST reversal, re-enters the n−1 lots at once (own SL below
+  The optional **Runner** checkbox (off by default, needs 2+ lots) books n−1 lots at +T,
+  keeps one lot to the index ST reversal, re-enters the n−1 lots at once (own SL below
   their price) and aims each cycle at its own re-entry price + T (4 Dec 2026).
 - **Nifty ST 3m** (deployment type `ST3_NIFTY`, ids `NIFTY_ST3M<n>_INDEX_CONSENSUS`,
   3 Dec 2026): N2 without the 5m gate. Completed Nifty 3m Supertrend (21,1) arm, then the

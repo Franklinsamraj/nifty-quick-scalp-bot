@@ -85,10 +85,13 @@ needs index 5m and 3m in the trade's direction, the strike 1m pair and the strik
 
 ## Book n−1 lots at the target, keep one runner (4 Dec 2026)
 
-Set the partial exit to n−1 lots at +T points, the final target to 0 (off) and the exit rule
-to the 15m-adaptive trail, with an SL. Then:
+A deployment checkbox, **Runner: book n-1 lots at the target, 1 lot rides**, off by default
+(`runner` in the controls; the generated name gains `runner`). Tick it with 2+ lots, Final
+target (points) = T and, usually, an SL and the 15m-adaptive trail. It cannot be combined with
+target %, the single partial exit or the ladder, and a fixed 1-lot deployment refuses it. With
+funds sizing, an entry that comes to one lot takes the plain target T instead. Then:
 
-1. At entry + T the partial exit sells n−1 lots. The last lot has no fixed target; it rides
+1. At entry + T the partial exit sells n−1 lots (worked out from the lots actually filled). The last lot has no fixed target; it rides
    until the index 5m / 3m Supertrend reversal (adaptive rule), the SL, or the retrace.
 2. The n−1 lots are bought back straight away when the Nifty 3m trend still matches the side,
    the held strike's 1m Supertrend is green, its quote is fresh and the shared entry gate
@@ -102,6 +105,10 @@ to the 15m-adaptive trail, with an SL. Then:
 A full exit (ST reversal, the position SL, retrace, manual) closes the runner and any
 re-entered lots together and cancels the re-entered lots' broker stop. Without an SL setting,
 re-entered lots keep the older protection: a stop and retrace of half the points captured.
+
+Unticked, a hand-set partial exit keeps the earlier behaviour: re-entered lots get a stop and
+retrace of half the points captured, and the next partial target is the position's average
+entry + the partial points. The cycle fix below applies either way.
 
 Before 4 Dec the recurring cycle never ran in N2: the re-entry happens on the same tick as
 the partial sell, and the cycle settings were attached only after it had completed, so the
