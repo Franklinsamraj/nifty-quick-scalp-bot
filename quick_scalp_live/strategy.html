@@ -82,6 +82,8 @@ body.landscape .top,body.landscape main{max-width:none}
 body.landscape #list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,480px),1fr));gap:12px;align-items:start}
 body.landscape #list>.dtable,body.landscape #list>.empty{grid-column:1/-1}
 body.landscape .dep{margin-bottom:0}
+body.landscape .dep.editing{grid-column:1/-1}   /* a card being edited takes the full width */
+.fgroup .fields{grid-template-columns:repeat(auto-fill,minmax(190px,1fr))}
 body.landscape .dep .actions{gap:6px;margin-top:10px}
 body.landscape .dep .actions .btn{padding:5px 9px;font-size:12.5px;border-radius:9px}
 /* ---- new deployment: a centred dialog, opened from "+ New deployment" ---- */
@@ -102,11 +104,11 @@ dialog.dlg::backdrop{background:rgba(5,8,18,.62);backdrop-filter:blur(2px)}
 .dlg .row2 .mref{margin:0}
 @media (max-width:1100px){.dlg .row2{grid-template-columns:1fr}}
 /* long help texts: two lines in the dialog, in full on hover or while the field has focus */
-.dlg .field small,.dlg .field .ht{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.dlg .field:focus-within small,.dlg .field:focus-within .ht{display:block;overflow:visible}
+.fgroup .field small,.fgroup .field .ht{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.fgroup .field:focus-within small,.fgroup .field:focus-within .ht{display:block;overflow:visible}
 .dlg .nm{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px;align-items:end;margin:0}
 .dlg .nm label{margin-top:0}
-.dlg #newFields{grid-template-columns:repeat(auto-fill,minmax(190px,1fr))}
+.dlg .fgroup .fields{grid-template-columns:repeat(auto-fill,minmax(190px,1fr))}
 .dlg .dfoot{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px 20px;border-top:1px solid var(--border);background:var(--soft)}
 .dlg .dfoot .err{flex:1 1 100%;margin:0 0 4px}
 .dlg .dfoot .sp{flex:1}
@@ -116,6 +118,14 @@ dialog.dlg::backdrop{background:rgba(5,8,18,.62);backdrop-filter:blur(2px)}
 #newOk{margin:0 0 10px}
 .pill.live{color:#fff;background:var(--down);border-color:var(--down)}
 .field.wide{grid-column:1/-1}
+/* settings sections: heading on the left, that section's fields on the right (stacked in narrow cards) */
+.fgroup{display:grid;grid-template-columns:150px minmax(0,1fr);gap:0 16px;padding:8px 0 12px;border-top:1px solid var(--border)}
+.fgroup:first-child{border-top:0;padding-top:0}
+.fgroup>h4{margin:12px 0 0;font:700 11px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.7px;text-transform:uppercase;color:var(--accent)}
+.fgroup>h4 small{display:block;margin-top:3px;font:400 11.5px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;letter-spacing:0;text-transform:none;color:var(--muted)}
+.fgroups.stack .fgroup{grid-template-columns:1fr}
+.fgroups.stack .fgroup>h4{margin-top:6px}
+@media (max-width:700px){.fgroup{grid-template-columns:1fr}.fgroup>h4{margin-top:6px}}
 .lad{display:grid;gap:6px;margin-top:2px}
 .lad .lr{display:grid;grid-template-columns:22px 1.2fr 1fr 1.1fr 1fr;gap:6px;align-items:center;font-size:12px}
 .lad .lr b{color:var(--muted)}
@@ -186,8 +196,8 @@ dialog.dlg::backdrop{background:rgba(5,8,18,.62);backdrop-filter:blur(2px)}
       <div><label>Mode</label>
       <div class="mode" id="modeBox"><label><input type="radio" name="mode" value="paper" checked> Paper</label><label><input type="radio" name="mode" value="live"> Live <span class="pill live">real orders</span></label></div></div></div>
       <div class="mref" id="moveRef" hidden></div></div>
-      <div class="step"><b>3</b>Size, target and exits</div>
-      <div class="fields" id="newFields"></div>
+      <div class="step"><b>3</b>Settings</div>
+      <div id="newFields"></div>
     </div>
     <div class="dfoot"><div class="err" id="newErr" role="alert"></div>
       <span class="note">Starts paused · press Start on its card when ready</span><span class="sp"></span>
@@ -298,6 +308,24 @@ function fieldHtml(prefix,p,value){
   else{h+='<input type="number" id="'+id+'" data-k="'+p.key+'" data-kind="'+p.kind+'" value="'+esc(value)+'"'+(p.min!=null?' min="'+p.min+'"':'')+(p.max!=null?' max="'+p.max+'"':'')+' step="'+(p.kind==='int'?'1':'any')+'" inputmode="decimal">'}
   return h+(p.help?'<small title="'+esc(p.help)+'">'+esc(p.help)+'</small>':'')+'</div>';
 }
+/* ---------- settings grouped into sections (size, strike, entry, profit booking, exits) ---------- */
+var FIELD_GROUPS=[
+  ['size','Size','lots or a share of funds',['entry_lots','funds_percent']],
+  ['strike','Strike','which option is bought',['strike_mode','call_strike_offset','put_strike_offset','target_premium','target_delta','premium_use','strike_premium_min','strike_premium_max','strike_rank']],
+  ['entry','Entry checks','extra conditions before an entry',['option_3m_selected','option_3m_opposite']],
+  ['book','Profit booking','target, ladder, partial, runner',['target_points','target_percent','exit_ladder','partial_exit_lots','partial_exit_price','partial_exit_rule','runner','st_partial_rule','st_partial_lots']],
+  ['exits','Stop and exits','stop-loss, profit lock, trail, retrace',['sl_points','profit_lock_after','profit_lock_points','exit_rule','trailing_mode','trailing_lots','st_exit_rule','retrace_points','retrace_percent','retrace_multiplier']]];
+function groupedFields(prefix,specs,valueOf,stacked){
+  var placed={},html='';
+  FIELD_GROUPS.concat([['other','Other','',null]]).forEach(function(g){
+    var mine=specs.filter(function(p){return !placed[p.key]&&(g[3]?g[3].indexOf(p.key)>=0:true)});
+    if(!mine.length)return;
+    mine.forEach(function(p){placed[p.key]=1});
+    html+='<section class="fgroup" data-group="'+g[0]+'"><h4>'+esc(g[1])+(g[2]?'<small>'+esc(g[2])+'</small>':'')+'</h4><div class="fields">'+
+      mine.map(function(p){return fieldHtml(prefix,p,valueOf(p))}).join('')+'</div></section>';
+  });
+  return '<div class="fgroups'+(stacked?' stack':'')+'">'+html+'</div>';
+}
 function readFields(root){
   var out={};
   Array.prototype.forEach.call(root.querySelectorAll('[data-k]'),function(el){
@@ -317,7 +345,7 @@ function renderTypes(){
 }
 function renderNewFields(keepValues){
   var vals=keepValues?safeRead($('newFields')):defaults(selected);
-  $('newFields').innerHTML=(DATA.params[selected]||[]).map(function(p){return fieldHtml('new',p,vals[p.key]!=null?vals[p.key]:p.default)}).join('');
+  $('newFields').innerHTML=groupedFields('new',DATA.params[selected]||[],function(p){return vals[p.key]!=null?vals[p.key]:p.default});
   applyShowIf($('newFields'));
   formChanged();loadMoveRef();
 }
@@ -398,7 +426,7 @@ function depHtml(row){
   var vals={};specs.forEach(function(s){vals[s.key]=tc[s.key]!=null?tc[s.key]:s.default});
   fundsView(vals,tc.funds_percent);
   var mode=String(row.mode||d.mode||'paper').toLowerCase(),other=mode==='live'?'paper':'live';
-  var h='<article class="dep" data-id="'+esc(id)+'"><header><div><h3>'+esc(d.name)+'</h3><div class="sub">'+esc(d.label)+' · '+esc(id)+(d.source?' · copy of '+esc(d.source):'')+'</div></div><div class="tags"><span class="pill '+mode+'">'+mode.toUpperCase()+'</span><span class="pill '+st[1]+'"><i></i>'+esc(st[0])+'</span></div></header>';
+  var h='<article class="dep'+(editOpen[id]?' editing':'')+'" data-id="'+esc(id)+'"><header><div><h3>'+esc(d.name)+'</h3><div class="sub">'+esc(d.label)+' · '+esc(id)+(d.source?' · copy of '+esc(d.source):'')+'</div></div><div class="tags"><span class="pill '+mode+'">'+mode.toUpperCase()+'</span><span class="pill '+st[1]+'"><i></i>'+esc(st[0])+'</span></div></header>';
   var grp=GROUPS[id];if(grp&&grp.length>1)h+='<div class="group">Shares one entry order with: '+esc(grp.filter(function(x){return x!==id}).map(function(x){return NAMES[x]||x}).join(', '))+'</div>';
   h+='<div class="kv"><div><span>Booked </span><b class="'+cls(row.realized_pnl)+'">'+esc(inr(row.realized_pnl))+'</b></div>';
   var tgt=Number(tc.target_percent)>0?tc.target_percent+'%':(tc.target_points!=null?tc.target_points+' pts':'—');
@@ -417,7 +445,7 @@ function depHtml(row){
   h+='<button class="btn" data-a="clone" data-mode="'+other+'">Run copy in '+other.toUpperCase()+'</button>';
   h+=armBtn(id,'retire','Retire','Confirm retire',open);
   h+='<a class="btn" href="/updated">View on dashboard</a></div>';
-  h+='<div class="edit'+(editOpen[id]?' on':'')+'" data-edit="'+esc(id)+'"><p class="hint">Saved settings apply to the next entry; an open position keeps its own exit plan (edit that on the Dashboard).</p><div class="fields">'+specs.map(function(s){return fieldHtml('e'+id,s,vals[s.key])}).join('')+'</div><div class="err" data-err></div><div class="actions"><button class="btn primary" data-a="save">Save parameters</button></div></div>';
+  h+='<div class="edit'+(editOpen[id]?' on':'')+'" data-edit="'+esc(id)+'"><p class="hint">Saved settings apply to the next entry; an open position keeps its own exit plan (edit that on the Dashboard).</p>'+groupedFields('e'+id,specs,function(s){return vals[s.key]})+'<div class="err" data-err></div><div class="actions"><button class="btn primary" data-a="save">Save parameters</button></div></div>';
   return h+'</article>';
 }
 function armBtn(id,action,label,confirmLabel,disabled){
@@ -493,8 +521,8 @@ function rowHtml(row){
       '<button class="btn" data-a="clone" data-mode="'+other+'" title="Run a copy in '+other.toUpperCase()+'">Copy → '+other.toUpperCase()+'</button>'+armBtn(id,'retire','Retire','Confirm retire',open)+'</div></td></tr>';
   if(editOpen[id]){
     var specs=DATA.params[d.type]||[],vals={};specs.forEach(function(sp){vals[sp.key]=tc[sp.key]!=null?tc[sp.key]:sp.default});fundsView(vals,tc.funds_percent);
-    h+='<tr class="dep editrow" data-id="'+esc(id)+'"><td colspan="11"><div class="edit on" data-edit="'+esc(id)+'"><p class="hint">Saved settings apply to the next entry; an open position keeps its own exit plan (edit that on the Dashboard).</p><div class="fields">'+
-      specs.map(function(sp){return fieldHtml('e'+id,sp,vals[sp.key])}).join('')+'</div><div class="err" data-err></div><div class="actions"><button class="btn primary" data-a="save">Save parameters</button></div></div></td></tr>';
+    h+='<tr class="dep editrow" data-id="'+esc(id)+'"><td colspan="11"><div class="edit on" data-edit="'+esc(id)+'"><p class="hint">Saved settings apply to the next entry; an open position keeps its own exit plan (edit that on the Dashboard).</p>'+
+      groupedFields('e'+id,specs,function(sp){return vals[sp.key]})+'<div class="err" data-err></div><div class="actions"><button class="btn primary" data-a="save">Save parameters</button></div></div></td></tr>';
   }
   return h;
 }
