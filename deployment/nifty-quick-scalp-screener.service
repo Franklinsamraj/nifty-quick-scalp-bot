@@ -1,0 +1,29 @@
+[Unit]
+Description=NIFTY Quick Scalp stock-options screener (display only, never places orders)
+After=network-online.target nifty-quick-scalp.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/nifty-quick-scalp
+EnvironmentFile=/etc/nifty-quick-scalp.env
+ExecStart=/opt/nifty-quick-scalp/.venv/bin/python -m quick_scalp_live screener --config /opt/nifty-quick-scalp/config.yaml
+Restart=always
+RestartSec=30
+TimeoutStopSec=10
+# The trading service always wins: low CPU and IO priority, and a hard memory cap.
+Nice=15
+CPUWeight=10
+IOWeight=10
+MemoryMax=450M
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/nifty-quick-scalp/runtime
+
+[Install]
+WantedBy=multi-user.target

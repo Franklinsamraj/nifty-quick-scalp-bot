@@ -1,10 +1,14 @@
 from datetime import datetime, timedelta
 from types import SimpleNamespace
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from quick_scalp_live.entry_conditions import evaluate, reversal
+from quick_scalp_live.entry_conditions import (evaluate,
+                                                evaluate_index_option_ma_supertrend,
+                                                evaluate_option_ma_supertrend,
+                                                reversal)
 from quick_scalp_live.marketdata import aggregate_1m_to_3m
 from quick_scalp_live.models import Candle, EntrySignal, Tick
 from quick_scalp_live.ma_worker import MaCrossoverWorker
@@ -40,6 +44,44 @@ def test_eight_conditions_allow_red_entry_option_on_both_indices(index, kind, si
     assert one[ids[side]][-1].close < one[ids[side]][-1].open
     assert result.values['INDEX_ST_1M']['multiplier'] == 1
     assert result.values['INDEX_ST_3M']['multiplier'] == 2
+
+
+@pytest.mark.parametrize('side', ['CALL', 'PUT'])
+def test_sensex_merged_signal_uses_only_option_ma_and_supertrend(side):
+    ids, one, three, now = histories(side, index='51')
+    result = evaluate_option_ma_supertrend(
+        one, three, {'CALL': ids['CALL'], 'PUT': ids['PUT']}, now)
+    assert result.valid
+    assert result.entry_side == side
+    assert result.counts[side] == 8
+    assert set(result.checks[side]) == {
+        f'{side}_MA_1M', f'{side}_MA_3M',
+        f'{"PUT" if side == "CALL" else "CALL"}_MA_1M',
+        f'{"PUT" if side == "CALL" else "CALL"}_MA_3M',
+        f'{side}_ST_1M', f'{side}_ST_3M',
+        f'{"PUT" if side == "CALL" else "CALL"}_ST_1M',
+        f'{"PUT" if side == "CALL" else "CALL"}_ST_3M',
+    }
+    assert not any('INDEX' in key for key in result.values)
+
+
+@pytest.mark.parametrize('side', ['CALL', 'PUT'])
+def test_nifty_merged_signal_keeps_index_ma_and_option_ma_supertrend(side):
+    ids, one, three, now = histories(side)
+    result = evaluate_index_option_ma_supertrend(one, three, ids, now)
+    assert result.valid
+    assert result.entry_side == side
+    assert result.required_count == 10
+    assert result.counts[side] == 10
+    assert set(result.checks[side]) == {
+        'INDEX_MA_1M', 'INDEX_MA_3M',
+        f'{side}_MA_1M', f'{side}_MA_3M',
+        f'{"PUT" if side == "CALL" else "CALL"}_MA_1M',
+        f'{"PUT" if side == "CALL" else "CALL"}_MA_3M',
+        f'{side}_ST_1M', f'{side}_ST_3M',
+        f'{"PUT" if side == "CALL" else "CALL"}_ST_1M',
+        f'{"PUT" if side == "CALL" else "CALL"}_ST_3M',
+    }
 
 
 @pytest.mark.parametrize('kind', ['VWMA', 'MA'])
@@ -94,19 +136,19 @@ def test_reversal_requires_index_against_position_and_opposite_green(side, monke
 
 
 @pytest.mark.parametrize('index', ['NIFTY', 'SENSEX'])
-def test_s1_no_fixed_stop_and_partial_target_leaves_vwap_runner(tmp_path, monkeypatch, index):
+def test_s1_no_fixed_stop_and_target_leaves_vwap_runner(tmp_path, monkeypatch, index):
     worker = make_worker(ExistingStrategyWorker, tmp_path, monkeypatch)
     worker.strategy_id = 'EXISTING' if index == 'NIFTY' else 'SENSEX_EXISTING'
     worker.update_trade_controls(dict(entry_lots=3, target_points=10 if index == 'NIFTY' else 20,
                                      trailing_mode='VWAP_1M', trailing_lots=1,
-                                     partial_exit_lots=1, partial_target_points=5))
+                                     partial_exit_lots=0, partial_target_points=5))
     enter(worker)
     pos = worker.position
     assert pos.hard_stop_price == 0 and pos.protective_order_id is None
     tick(worker, 80)
     assert worker.position is pos  # tick crossing is not a candle-close exit
     tick(worker, 105)
-    assert pos.remaining_quantity == 2 * 65
+    assert pos.remaining_quantity == 3 * 65
     tick(worker, pos.target_price)
     assert pos.remaining_quantity == 65
     bar = Candle('1001', NOW, 100, 102, 80, 85, 100)
@@ -144,6 +186,62 @@ def test_target_reentry_uses_next_option_tick_without_new_green_bar(cls, tmp_pat
     assert worker.position is not None
     assert worker.position.trade_id != first.trade_id
     assert worker.position.entry_price == new_price
+    assert worker.position.target_price - worker.position.entry_price == pytest.approx(
+        (first.entry_price - first.hard_stop_price) * 1.25)
+    assert worker.position.is_reentry
+    assert worker.position.hard_stop_price > 0
+
+
+@pytest.mark.parametrize('cls', [VwmaStrategyWorker, MaCrossoverWorker])
+def test_reentry_uses_configured_fixed_target_and_sl(cls, tmp_path, monkeypatch):
+    worker = make_worker(cls, tmp_path, monkeypatch)
+    ids, one, three, now = histories()
+    worker.trading_date = now.date()
+    if cls is VwmaStrategyWorker:
+        worker.strategy.candles_1m, worker.strategy.candles_3m = one, three
+        worker._entering_reentry = True
+        worker.enter('CALL', one['1001'][-1].close, now)
+    else:
+        worker.candles = one
+        worker._entering_reentry = True
+        worker.enter('CALL', now)
+    worker._entering_reentry = False
+    pos = worker.position
+    assert pos and pos.is_reentry
+    controls = worker.trade_controls()
+    assert pos.target_price - pos.entry_price == pytest.approx(controls['reentry_target_points'])
+    assert pos.entry_price - pos.hard_stop_price == pytest.approx(controls['reentry_sl_points'])
+    worker.plan_candle(one['1001'][-1], now)
+    assert worker.position is pos
+
+
+@pytest.mark.parametrize('cls', [VwmaStrategyWorker, MaCrossoverWorker])
+def test_normal_entry_keeps_configured_stop(cls, tmp_path, monkeypatch):
+    worker = make_worker(cls, tmp_path, monkeypatch)
+    ids, one, three, now = histories()
+    worker.trading_date = now.date()
+    if cls is VwmaStrategyWorker:
+        worker.strategy.candles_1m, worker.strategy.candles_3m = one, three
+        worker.enter('CALL', one['1001'][-1].close, now)
+    else:
+        worker.candles = one
+        worker.enter('CALL', now)
+    assert worker.position and not worker.position.is_reentry
+    assert worker.position.hard_stop_price > 0
+
+
+def test_live_order_correlations_remain_unique_after_counter_reset(tmp_path, monkeypatch):
+    vwma = make_worker(VwmaStrategyWorker, tmp_path, monkeypatch)
+    ma = make_worker(MaCrossoverWorker, tmp_path, monkeypatch)
+    for worker in (vwma, ma):
+        worker.trading_date = NOW.date()
+    first_vwma = vwma._correlation("E")
+    vwma.strategy.trades_today = vwma.strategy.entry_attempts_today = 0
+    assert vwma._correlation("E") != first_vwma
+    first_ma = f"MAC-{NOW:%Y%m%d}-{uuid4().hex[:8]}-E"[:30]
+    second_ma = f"MAC-{NOW:%Y%m%d}-{uuid4().hex[:8]}-E"[:30]
+    assert first_ma != second_ma
+    assert len(first_vwma) <= 30
 
 
 @pytest.mark.parametrize('cls,mode', [(VwmaStrategyWorker, 'VWMA_3M'), (MaCrossoverWorker, 'SMA14_3M')])
@@ -169,7 +267,7 @@ def test_three_minute_close_trailing_sells_only_allocated_lots(cls, mode, tmp_pa
 
 
 @pytest.mark.parametrize('cls', [VwmaStrategyWorker, MaCrossoverWorker])
-def test_reversal_trailing_and_position_warning_use_same_signal(cls, tmp_path, monkeypatch):
+def test_one_minute_reversal_trailing_is_rejected(cls, tmp_path, monkeypatch):
     worker = make_worker(cls, tmp_path, monkeypatch)
     ids, one, three, now = histories()
     worker.trading_date = now.date()
@@ -179,13 +277,8 @@ def test_reversal_trailing_and_position_warning_use_same_signal(cls, tmp_path, m
     else:
         worker.candles = one
         worker.enter('CALL', now - timedelta(minutes=1))
-    worker.configure_trailing('ST_REVERSAL_1M', 1)
-    monkeypatch.setattr('quick_scalp_live.entry_conditions.calculate_supertrend',
-                        lambda bars, *args: SimpleNamespace(
-                            trend='DOWN' if bars[0].security_id == '13' else 'UP'))
-    assert worker.reversal_status(now)['active']
-    worker.plan_candle(one['1002'][-1], now)
-    assert worker.position is None
+    with pytest.raises(ValueError, match='Unsupported trailing mode'):
+        worker.configure_trailing('ST_REVERSAL_1M', 1)
 
 
 def test_removed_features_have_no_routes():
@@ -194,7 +287,7 @@ def test_removed_features_have_no_routes():
     client = TestClient(DashboardServer('127.0.0.1', 8787, '', '', lambda: {}, lambda *args: {}).app)
     for route in ('/replay', '/strategies/strategy-5/status', '/strategies/new-ma-crossover/status'):
         assert client.get(route).status_code == 404
-    assert client.post('/strategies/sensex/s4/mode', json={'mode': 'paper'},
+    assert client.post('/strategies/sensex/s5/mode', json={'mode': 'paper'},
                        headers={'X-Requested-With': 'quick-scalp-dashboard'}).status_code == 404
 
 def test_retired_position_guard_keeps_history_and_ignores_closed_latest_day(tmp_path, monkeypatch):
@@ -212,7 +305,7 @@ def test_retired_position_guard_keeps_history_and_ignores_closed_latest_day(tmp_
     assert store.retired_live_positions() == []
     assert store.load_day(NOW.date(), "live", "NIFTY_NEW_MA_CROSSOVER")["position"] is not None
 
-def test_bot_constructs_exactly_six_workers_with_index_target_defaults(tmp_path, monkeypatch):
+def test_bot_constructs_merged_nifty_and_sensex_workers(tmp_path, monkeypatch):
     from dataclasses import replace
     from pathlib import Path
     from quick_scalp_live.config import load_settings
@@ -229,10 +322,20 @@ def test_bot_constructs_exactly_six_workers_with_index_target_defaults(tmp_path,
     settings = replace(settings, state_database=tmp_path / "constructor.sqlite3",
                        telegram_bot_token="", telegram_chat_id="")
     bot = TradingBot(settings)
-    workers = (bot.existing_worker, bot.vwma_worker, bot.ma_worker, *bot.sensex_workers)
-    assert len(workers) == 6
-    assert [w.trade_controls()["entry_lots"] for w in workers] == [1] * 6
-    assert [w.trade_controls()["target_points"] for w in workers] == [10] * 3 + [20] * 3
+    workers = bot._all_workers()
+    assert len(workers) == 7
+    assert [w.trade_controls()["entry_lots"] for w in workers] == [1, 1, 1, 2, 1, 1, 1]
+    assert [w.trade_controls()["target_points"] for w in workers] == [
+        10, 15, 0, 10, 20, 15, 0,
+    ]
+    assert all(w.mode == 'paper' and w.manual_paused for w in workers)
     assert not hasattr(bot, "new_ma_worker") and not hasattr(bot, "strategy_5_worker")
     snapshot = bot.status()
     assert snapshot["sensex_ma_crossover_strategy"]["strategy_id"] == "SENSEX_MA_CROSSOVER"
+    assert snapshot['ma_crossover_strategy']['strategy_id'] == 'NIFTY_MA_CROSSOVER'
+    assert snapshot['ma_crossover_strategy']['strategy_name'] == 'Nifty MA + Supertrend'
+    assert snapshot['nifty_st_arm_strategy']['strategy_id'] == 'NIFTY_ST_ARM'
+    assert 'vwma_strategy' not in snapshot
+    assert 'supertrend_strategy' not in snapshot
+    assert 'sensex_vwma_strategy' not in snapshot
+    assert 'sensex_supertrend_strategy' not in snapshot

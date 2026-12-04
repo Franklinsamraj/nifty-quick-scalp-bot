@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Career Overview</title>
+<style>
+:root{--bg:#f4f6fb;--panel:#fff;--soft:#f0f3fa;--text:#16213a;--muted:#6b7794;--border:#e1e6f2;--up:#16a34a;--down:#dc2626;--accent:#4f46e5;--warn:#b45309;--gold:#b45309;--shadow:0 1px 2px rgba(20,30,60,.06),0 6px 20px rgba(20,30,60,.06);--mono:ui-monospace,"JetBrains Mono","SFMono-Regular",Menlo,Consolas,monospace;color-scheme:light}
+:root[data-theme="dark"],:root[data-theme="midnight"]{--bg:#08090e;--panel:#0f121a;--soft:#151925;--text:#e8ecf6;--muted:#7d879f;--border:#1d2232;--up:#2ee59d;--down:#ff5c6c;--accent:#a78bfa;--warn:#fbbf24;--gold:#fbbf24;--shadow:0 1px 0 rgba(255,255,255,.03) inset,0 10px 30px rgba(0,0,0,.45);color-scheme:dark}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#08090e;--panel:#0f121a;--soft:#151925;--text:#e8ecf6;--muted:#7d879f;--border:#1d2232;--up:#2ee59d;--down:#ff5c6c;--accent:#a78bfa;--warn:#fbbf24;--gold:#fbbf24;--shadow:0 1px 0 rgba(255,255,255,.03) inset,0 10px 30px rgba(0,0,0,.45);color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:0 16px}
+:root[data-theme="dark"] body,:root[data-theme="midnight"] body{background:radial-gradient(1100px 520px at 72% -8%,rgba(167,139,250,.10),transparent 70%),radial-gradient(900px 480px at 8% 108%,rgba(34,211,238,.06),transparent 70%),var(--bg);background-attachment:fixed}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) body{background:radial-gradient(1100px 520px at 72% -8%,rgba(167,139,250,.10),transparent 70%),radial-gradient(900px 480px at 8% 108%,rgba(34,211,238,.06),transparent 70%),var(--bg);background-attachment:fixed}}
+main{max-width:1320px;margin:0 auto;padding:16px 0 40px}
+.pos{color:var(--up)}.neg{color:var(--down)}.dim{color:var(--muted)}
+.top{display:flex;flex-wrap:wrap;gap:10px;justify-content:flex-end;align-items:center;margin-bottom:10px}
+.seg{display:inline-flex;border:1px solid var(--border);border-radius:9px;overflow:hidden}
+.seg button{border:0;background:transparent;color:var(--muted);padding:6px 11px;font:600 12px var(--mono);letter-spacing:.4px;text-transform:uppercase;cursor:pointer}
+.seg button.on{background:var(--accent);color:#fff}
+select{border:1px solid var(--border);background:var(--panel);color:var(--text);border-radius:9px;padding:6px 10px;font:inherit;font-size:13px;max-width:100%}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:16px;box-shadow:var(--shadow);min-width:0;text-align:center;padding:16px 14px}
+.k{font:700 11px var(--mono);letter-spacing:1.4px;text-transform:uppercase;color:var(--gold)}
+.hero{padding:18px 14px 14px}.hero .v{font-size:40px;font-weight:900;line-height:1.1;font-variant-numeric:tabular-nums}
+.hero .s{color:var(--muted);font-size:12.5px;margin-top:4px}.hero .s b{color:var(--text)}
+.grid4{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px;margin:12px 0}
+.grid5{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,210px),1fr));gap:12px;margin:12px 0}
+.big .v{font-size:30px;font-weight:900;font-variant-numeric:tabular-nums;line-height:1.2}
+.big .s,.stat .s{color:var(--muted);font-size:11.5px;margin-top:3px;font-variant-numeric:tabular-nums}
+.stat{padding:20px 12px}.stat .v{font-size:32px;font-weight:900;line-height:1.15;font-variant-numeric:tabular-nums;margin-top:6px}
+.spark{width:100%;height:46px;display:block;margin-top:8px}
+.bars{display:flex;gap:6px;align-items:flex-end;height:64px;margin-top:10px}
+.bars div{flex:1 1 0;display:flex;flex-direction:column;justify-content:flex-end;align-items:stretch;font:10px var(--mono);color:var(--muted);height:100%}
+.bars i{display:block;border-radius:4px 4px 1px 1px;min-height:2px}.bars i.pos{background:var(--up)}.bars i.neg{background:var(--down)}.bars i.zero{background:var(--border)}
+.bars span{margin-top:3px}
+.days{background:var(--panel);border:1px solid var(--border);border-radius:16px;box-shadow:var(--shadow);padding:14px}
+.days h2{margin:0 0 10px;font:800 12px var(--mono);letter-spacing:1.4px;text-transform:uppercase;color:var(--gold)}
+.dbars{display:flex;gap:4px;align-items:center;height:170px}
+.dbars div{flex:1 1 0;height:100%;position:relative;min-width:6px}
+.dbars i{position:absolute;left:0;right:0;border-radius:3px}.dbars i.pos{background:var(--up)}.dbars i.neg{background:var(--down)}
+.dbars .zl{position:absolute;left:0;right:0;height:1px;background:var(--border)}
+.daxis{display:flex;justify-content:space-between;font:10.5px var(--mono);color:var(--muted);margin-top:6px}
+.err{color:var(--down)}.empty{padding:30px;text-align:center;color:var(--muted)}
+</style>
+</head>
+<body>
+<main>
+  <div class="top">
+    <select id="strategy" aria-label="Strategy"><option value="">All strategies</option></select>
+    <div class="seg" id="mode" aria-label="Mode"><button type="button" data-v="live">Live</button><button type="button" data-v="paper">Paper</button></div>
+  </div>
+  <div id="out"><div class="empty">Loading…</div></div>
+</main>
+<script>
+(function(){
+'use strict';
+function $(id){return document.getElementById(id)}
+function esc(v){return String(v==null?'':v).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+function num(v){if(v===null||v===undefined||v==='')return null;var n=Number(v);return Number.isFinite(n)?n:null}
+function inr(v){var n=num(v);if(n===null)return '—';return (n<0?'-':'')+'₹'+Math.abs(n).toLocaleString('en-IN',{maximumFractionDigits:0})}
+function sgn(v){var n=num(v);if(n===null)return '—';return (n>0?'+':'')+inr(n)}
+function short(v){var n=num(v);if(n===null)return '';var a=Math.abs(n),s=n<0?'-':'';return s+(a>=1e5?(a/1e5).toFixed(1)+'L':a>=1e3?(a/1e3).toFixed(1)+'k':a.toFixed(0))}
+function cls(v){var n=num(v);return n===null||n===0?'':(n>0?'pos':'neg')}
+function hhmm(iso){if(!iso)return '';var d=new Date(iso);return isNaN(d)?'':d.toLocaleTimeString('en-GB',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit'})}
+function dayName(day){if(!day)return '';var d=new Date(String(day).slice(0,10)+'T12:00:00+05:30');return isNaN(d)?day:d.toLocaleDateString('en-GB',{timeZone:'Asia/Kolkata',weekday:'short',day:'numeric',month:'short'}).toLowerCase()}
+function store(k,v){try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch(e){return null}}
+(function(){var t=store('algo-theme');if(t==='light'||t==='dark'||t==='midnight')document.documentElement.setAttribute('data-theme',t)})();
+var params=new URLSearchParams(location.search);
+var state={mode:params.get('mode')||store('overview-mode')||'live',strategy:params.get('strategy')||''};
+if(['live','paper'].indexOf(state.mode)<0)state.mode='live';
+var status={},names={};
+var BUILTIN={EXISTING:'Nifty Quick Scalp',SENSEX_EXISTING:'Sensex Quick Scalp',NIFTY_INDEX_CONSENSUS:'Nifty Supertrend (N2)',SENSEX_INDEX_CONSENSUS:'Sensex ST'};
+function nameOf(id){return names[id]||BUILTIN[id]||id}
+$('mode').addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;state.mode=b.getAttribute('data-v');store('overview-mode',state.mode);state.strategy='';load()});
+$('strategy').addEventListener('change',function(){state.strategy=this.value;load()});
+
+function spark(points){
+  if(!points.length)return '';
+  var vals=[0].concat(points.map(function(p){return p.value})),mx=Math.max.apply(null,vals),mn=Math.min.apply(null,vals);if(mx===mn){mx+=1;mn-=1}
+  var W=300,H=46,x=function(i){return i*W/Math.max(1,vals.length-1)},y=function(v){return 3+(H-6)*(mx-v)/(mx-mn)};
+  var d=vals.map(function(v,i){return (i?'L':'M')+x(i).toFixed(1)+','+y(v).toFixed(1)}).join(' ');
+  var col=vals[vals.length-1]>=0?'var(--up)':'var(--down)';
+  return '<svg class="spark" viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none" aria-hidden="true"><path d="'+d+'" fill="none" stroke="'+col+'" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>';
+}
+function bars(items,label){
+  var mx=Math.max.apply(null,items.map(function(i){return Math.abs(i.net||0)}).concat([1]));
+  return '<div class="bars">'+items.map(function(i){var n=num(i.net)||0;
+    return '<div title="'+esc(label(i))+' '+esc(sgn(n))+' · '+i.trades+' trades"><span>'+(n?esc(short(n)):'')+'</span><i class="'+(n>0?'pos':n<0?'neg':'zero')+'" style="height:'+Math.max(2,Math.abs(n)/mx*44).toFixed(0)+'px"></i><span>'+esc(label(i))+'</span></div>'}).join('')+'</div>';
+}
+function vs(now,last){var a=num(now),b=num(last);if(a===null||b===null)return '';var d=a-b;return (d>=0?'↑ ':'↓ ')+inr(Math.abs(d))+' vs last'}
+function stat(k,v,c,s){return '<div class="card stat"><div class="k">'+k+'</div><div class="v '+(c||'')+'">'+v+'</div><div class="s">'+s+'</div></div>'}
+
+var seq=0;
+function load(){
+  Array.prototype.forEach.call($('mode').children,function(b){b.className=b.getAttribute('data-v')===state.mode?'on':''});
+  var q=new URLSearchParams({execution_mode:state.mode});if(state.strategy)q.set('strategy_id',state.strategy);
+  history.replaceState(null,'','/overview?'+new URLSearchParams(Object.assign({mode:state.mode},state.strategy?{strategy:state.strategy}:{})).toString());
+  var mine=++seq;
+  Promise.all([fetch('/api/record?'+q.toString(),{cache:'no-store'}).then(function(r){return r.json()}),
+               fetch('/api/status',{cache:'no-store'}).then(function(r){return r.ok?r.json():{}}).catch(function(){return {}})])
+  .then(function(res){if(mine!==seq)return;status=res[1]||{};
+    (status.deployments||[]).forEach(function(row){if(row.deployment&&row.deployment.name)names[row.strategy_id]=row.deployment.name});
+    if(!res[0].ok){$('out').innerHTML='<div class="card err">'+esc(res[0].error||'Unavailable')+'</div>';return}
+    render(res[0]);
+  }).catch(function(){if(mine===seq)$('out').innerHTML='<div class="card err">The overview is unavailable</div>'});
+}
+function render(d){
+  $('strategy').innerHTML='<option value="">All '+esc(state.mode)+' strategies</option>'+(d.strategies||[]).map(function(s){
+    return '<option value="'+esc(s.strategy_id)+'"'+(s.strategy_id===state.strategy?' selected':'')+'>'+esc(nameOf(s.strategy_id))+' · '+s.trades+'</option>'}).join('');
+  var r=d.result,s=d.session,p=d.periods,hl=d.high_low;
+  if(!r.trades&&!r.open_legs){$('out').innerHTML='<div class="card empty">No '+esc(state.mode)+' trades yet.</div>';return}
+  // Floating and open count come from the live status (whole mode; per strategy only when it is a built-in or deployment card).
+  var led=(status.pnl_by_mode||{})[state.mode]||{},floating=state.strategy?null:num(led.open_pnl),openN=state.strategy?r.open_legs:(num(led.open_count)!==null?num(led.open_count):r.open_legs);
+  var career=r.booked+(floating||0),today=p.today,todayNet=(num(today.net)||0)+(floating||0);
+  var html='<div class="card hero"><div class="v '+cls(career)+'">'+esc(sgn(career))+'</div><div class="s">since <b>'+esc(dayName(s.first_day))+'</b> · '+r.trades+' trades · '+(r.win_rate==null?'—':Math.round(r.win_rate)+'%')+' win · '+s.traded_days+' days · avg <b class="'+cls(d.avg_day)+'">'+esc(sgn(d.avg_day))+'</b>/day · today <b class="'+cls(todayNet)+'">'+esc(sgn(todayNet))+'</b>'+
+    ' (booked '+esc(sgn(today.net))+(floating!==null?' · floating '+esc(sgn(floating)):'')+') · '+openN+' open</div></div>';
+  html+='<div class="grid4">'+
+    '<div class="card big"><div class="k">Career</div><div class="v '+cls(career)+'">'+esc(sgn(career))+'</div><div class="s">since '+esc(dayName(s.first_day))+' · '+r.trades+' trades · '+(r.win_rate==null?'—':Math.round(r.win_rate)+'%')+' win · '+esc(sgn(d.avg_day))+'/day</div>'+
+      '<div class="s">booked '+esc(sgn(r.booked))+(floating!==null?' · floating '+esc(sgn(floating)):'')+'</div>'+spark(d.equity)+'</div>'+
+    '<div class="card big"><div class="k">Today</div><div class="v '+cls(todayNet)+'">'+esc(sgn(todayNet))+'</div><div class="s">booked '+esc(sgn(today.net))+(floating!==null?' · floating '+esc(sgn(floating)):'')+' · '+openN+' open · '+today.trades+'t'+(today.win_rate!=null?' · '+Math.round(today.win_rate)+'%':'')+'</div>'+
+      '<div class="s">▲ '+esc(sgn(today.high))+(today.high_at?' '+esc(hhmm(today.high_at)):'')+' · ▼ '+esc(sgn(today.low))+(today.kept_pct!=null?' · kept '+Math.round(today.kept_pct)+'%':'')+'</div></div>'+
+    '<div class="card big"><div class="k">This week</div><div class="v '+cls(p.this_week.net)+'">'+esc(sgn(p.this_week.net))+'</div><div class="s">'+p.this_week.trades+' trades · '+esc(vs(p.this_week.net,p.last_week.net))+'</div>'+
+      bars(p.this_week.days,function(i){return ['MON','TUE','WED','THU','FRI'][p.this_week.days.indexOf(i)]})+'</div>'+
+    '<div class="card big"><div class="k">This month</div><div class="v '+cls(p.this_month.net)+'">'+esc(sgn(p.this_month.net))+'</div><div class="s">'+p.this_month.trades+' trades · '+esc(vs(p.this_month.net,p.last_month.net))+'</div>'+
+      bars(p.this_month.weeks,function(i){return dayName(i.week_of).replace(/^\w+ /,'')})+'</div></div>';
+  var st=p.streak,ce=d.sides.ce,pe=d.sides.pe;
+  html+='<div class="grid5">'+
+    stat('Win rate',r.win_rate==null?'—':Math.round(r.win_rate)+'%','',r.trades+' trades all-time')+
+    stat('Streak',st.count?st.count+' '+st.kind:'—',st.kind==='W'?'pos':st.kind==='L'?'neg':'','best run '+r.longest_win_run+' · worst '+r.longest_loss_run)+
+    stat('Avg day',esc(sgn(d.avg_day)),cls(d.avg_day),'over '+s.traded_days+' trading days')+
+    stat('Max loss',p.worst_trade?esc(sgn(p.worst_trade.pnl)):'—','neg',p.worst_trade?esc(String(p.worst_trade.symbol||'').toLowerCase())+' · '+esc(dayName(p.worst_trade.date)):'')+
+    stat('Best day',p.best_day?esc(sgn(p.best_day.pnl)):'—',p.best_day?cls(p.best_day.pnl):'',p.best_day?esc(dayName(p.best_day.date)):'')+
+    stat('Worst day',p.worst_day?esc(sgn(p.worst_day.pnl)):'—',p.worst_day?cls(p.worst_day.pnl):'',p.worst_day?esc(dayName(p.worst_day.date)):'')+
+    stat('Deepest dip',hl.max_drawdown?'-'+esc(inr(hl.max_drawdown)):'—','neg','from a high water')+
+    stat('CE / PE',esc(sgn(ce.net)),cls(ce.net),'calls · puts <b class="'+cls(pe.net)+'">'+esc(sgn(pe.net))+'</b>')+
+    stat('High water',p.high_water?esc(sgn(p.high_water.value)):'—','pos',p.high_water?'career peak · '+esc(dayName(p.high_water.time)):'never above zero')+
+    stat('Lowest',p.lowest?esc(sgn(p.lowest.value)):'—','neg',p.lowest?'career low · '+esc(dayName(p.lowest.time)):'never below zero')+
+    stat('Profit factor',r.profit_factor==null?'—':r.profit_factor.toFixed(2),'','expectancy '+esc(sgn(r.expectancy))+'/trade')+
+    stat('W / L',r.wins+'W · '+r.losses+'L','','avg '+esc(sgn(r.avg_win))+' / '+esc(sgn(r.avg_loss)))+
+    stat('Costs ≈',p.costs?'-'+esc(inr(p.costs)):'—','neg','≈'+esc(inr(p.costs_per_trade))+'/trade · estimate')+
+    stat('Net after costs',esc(sgn(p.net_after_costs)),cls(p.net_after_costs),'booked minus the estimate')+
+    '</div>';
+  var days=p.last30,mx=Math.max.apply(null,days.map(function(x){return Math.abs(x.pnl)}).concat([1]));
+  html+='<section class="days"><h2>The days · last '+days.length+'</h2><div class="dbars">'+days.map(function(x){var h=Math.abs(x.pnl)/mx*48;
+    return '<div title="'+esc(dayName(x.date))+' '+esc(sgn(x.pnl))+' · '+x.trades+' trades"><span class="zl" style="top:50%"></span><i class="'+(x.pnl>=0?'pos':'neg')+'" style="'+(x.pnl>=0?'bottom:50%':'top:50%')+';height:'+Math.max(1,h).toFixed(1)+'%"></i></div>'}).join('')+'</div>'+
+    '<div class="daxis"><span>'+esc(days.length?dayName(days[0].date):'')+'</span><span>'+esc(days.length?dayName(days[days.length-1].date):'')+'</span></div></section>';
+  $('out').innerHTML=html;
+}
+load();
+})();
+</script>
+<script src="/assets/nav.js"></script>
+</body>
+</html>

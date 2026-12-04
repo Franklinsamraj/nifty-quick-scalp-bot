@@ -14,8 +14,34 @@ from test_dual_workers import make_test_settings
 
 NOW = datetime(2026, 9, 23, 10, 0, tzinfo=ZoneInfo("Asia/Kolkata"))
 CLASSES = [ExistingStrategyWorker, VwmaStrategyWorker, MaCrossoverWorker]
-CONTROLS = dict(entry_lots=4, target_points=10, sl_points=8, trailing_mode="SUPERTREND",
-                trailing_lots=2, partial_exit_lots=1, partial_target_points=5)
+
+
+@pytest.mark.parametrize('cls', CLASSES)
+@pytest.mark.parametrize('mode', ['SUPERTREND_10_2_1M', 'MA_CROSSOVER_1M'])
+def test_open_position_indicator_trails_only_selected_lots(cls, mode, tmp_path, monkeypatch):
+    worker = make_worker(cls, tmp_path, monkeypatch)
+    worker.update_trade_controls(dict(entry_lots=3, trailing_mode='VWAP_1M' if cls is ExistingStrategyWorker else 'OFF', trailing_lots=0))
+    enter(worker)
+    pos = worker.position
+    if mode == 'MA_CROSSOVER_1M':
+        monkeypatch.setattr('quick_scalp_live.ma_crossover_strategy.values',
+                            lambda bars: SimpleNamespace(trend='UP', ema9=100, sma20=90))
+    worker.configure_trailing(mode, 2)
+    tick(worker, pos.target_price)
+    assert worker.position is pos
+    assert pos.remaining_quantity == 2 * 65
+    if mode == 'MA_CROSSOVER_1M':
+        monkeypatch.setattr('quick_scalp_live.ma_crossover_strategy.values',
+                            lambda bars: SimpleNamespace(trend='DOWN', ema9=90, sma20=100))
+    monkeypatch.setattr('quick_scalp_live.trade_controls.calculate_supertrend',
+                        lambda *args: SimpleNamespace(trend='DOWN', supertrend=112))
+    bar = Candle('1001', NOW, 110, 111, 102, 105, 100)
+    worker._option_bars(pos).append(bar)
+    worker.plan_candle(bar, NOW + timedelta(minutes=1))
+    assert worker.position is None
+CONTROLS = dict(entry_lots=4, target_points=10, sl_points=8,
+                reentry_target_points=12, reentry_sl_points=6, trailing_mode="SUPERTREND",
+                trailing_lots=2, partial_exit_lots=0, partial_target_points=5)
 
 
 def make_worker(cls, tmp_path, monkeypatch):
@@ -83,21 +109,18 @@ def red_candle(worker, monkeypatch):
 
 
 @pytest.mark.parametrize("cls", [VwmaStrategyWorker, MaCrossoverWorker])
-def test_controls_drive_real_entries_partial_target_and_trail(cls, tmp_path, monkeypatch):
+def test_controls_drive_real_entries_fixed_target_and_trail(cls, tmp_path, monkeypatch):
     worker = make_worker(cls, tmp_path, monkeypatch)
     worker.update_trade_controls(CONTROLS)
     enter(worker)
     pos = worker.position
-    assert (pos.lots, pos.target_price, pos.hard_stop_price) == (4, 110, 92)
+    assert (pos.lots, pos.target_price, pos.hard_stop_price) == (4, 112, 92)
     assert pos.exit_plan["trend"] == "UP"
     tick(worker, 105)
-    assert pos.remaining_quantity == 3*65
-    assert pos.exit_plan["partial_done"]
-    tick(worker, 105)
-    assert pos.remaining_quantity == 3*65
-    tick(worker, 111)
-    assert pos.remaining_quantity == 2*65
+    assert pos.remaining_quantity == 4*65
     tick(worker, 112)
+    assert pos.remaining_quantity == 2*65
+    tick(worker, 113)
     assert pos.remaining_quantity == 2*65
     # The exact per-trade allocation survives persistence, independent of settings.
     restored = Position.from_dict(pos.to_dict())
@@ -116,7 +139,7 @@ def test_flip_first_leaves_fixed_lots_and_stop_still_works(cls, tmp_path, monkey
     red_candle(worker, monkeypatch)
     assert worker.position.remaining_quantity == 2*65
     assert worker.position.exit_plan["trail_remaining"] == 0
-    tick(worker, 111)
+    tick(worker, 112)
     assert worker.position is None
     enter(worker)
     assert worker.position.exit_plan["trail_remaining"] == 2
@@ -124,38 +147,25 @@ def test_flip_first_leaves_fixed_lots_and_stop_still_works(cls, tmp_path, monkey
     assert worker.position is None
 
 
-@pytest.mark.parametrize("cls", CLASSES)
-def test_failed_partial_is_not_repeated_and_recovered_state_blocks_duplicates(cls, tmp_path, monkeypatch):
-    worker = make_worker(cls, tmp_path, monkeypatch)
-    worker.update_trade_controls(CONTROLS)
-    enter(worker)
-    calls = []
-    def fail(*args, **kwargs):
-        calls.append(1)
-        raise RuntimeError("unknown order outcome")
-    monkeypatch.setattr(worker.broker, "partial_close", fail)
-    tick(worker, 105)
-    tick(worker, 105)
-    assert len(calls) == 1
-    assert worker.position.exit_plan["pending"]
-    assert not worker.position.exit_plan["partial_done"]
-    saved = worker.store.load_day(NOW.date(), "paper", worker.strategy_id)["position"]
-    assert saved.exit_plan["pending"]
-    with pytest.raises(ValueError, match="pending"):
-        worker.configure_supertrend(1)
+def test_partial_exit_settings_are_rejected(tmp_path, monkeypatch):
+    worker = make_worker(MaCrossoverWorker, tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match="Partial exits are disabled"):
+        worker.update_trade_controls({**CONTROLS, "partial_exit_lots": 1})
 
 
 @pytest.mark.parametrize("bad", [
-    {"entry_lots": 1.5}, {"entry_lots": 0}, {"target_points": float("nan")},
+    {"entry_lots": 1.5}, {"entry_lots": 0}, {"sl_points": float("nan")},
     {"sl_points": 0}, {"trailing_lots": 5}, {"trailing_lots": 0},
-    {"partial_exit_lots": 3}, {"partial_target_points": 10}, {"trailing_mode": "BOGUS"},
+    {"partial_exit_lots": 3}, {"trailing_mode": "BOGUS"},
+    {"retrace_multiplier": 0}, {"retrace_multiplier": float("nan")},
 ])
 def test_invalid_controls_do_not_modify_saved_document(tmp_path, monkeypatch, bad):
     worker = make_worker(MaCrossoverWorker, tmp_path, monkeypatch)
     worker.update_trade_controls(CONTROLS)
+    before = worker.trade_controls()
     with pytest.raises(ValueError):
         worker.update_trade_controls(bad)
-    assert worker.trade_controls() == CONTROLS
+    assert worker.trade_controls() == before
 
 
 @pytest.mark.parametrize("cls", CLASSES)
@@ -163,14 +173,43 @@ def test_settings_recover_and_remain_separate_by_mode(cls, tmp_path, monkeypatch
     worker = make_worker(cls, tmp_path, monkeypatch)
     worker.update_trade_controls(CONTROLS)
     recovered = make_worker(cls, tmp_path, monkeypatch)
-    expected = {**CONTROLS, "sl_points": 0, "trailing_mode": "VWAP_1M"} if cls is ExistingStrategyWorker else CONTROLS
-    assert recovered.trade_controls() == expected
+    expected = {**CONTROLS, "trailing_mode": "SUPERTREND_1M", "retrace_multiplier": 1.5,
+                "funds_percent": 0, "st_exit_rule": "OFF", "st_partial_rule": "OFF",
+                "st_partial_lots": 0, "strike_premium_min": 0, "strike_premium_max": 0,
+                "strike_rank": "VOLUME", "profit_lock_after": 0.0, "profit_lock_points": 1.0, "strike_rule": "ITM+1", "call_strike_offset": 0, "put_strike_offset": 0} if cls is ExistingStrategyWorker else {
+        **CONTROLS,
+        "target_points": 12,
+        "reentry_target_points": 10,
+        "reentry_sl_points": 8,
+        "second_reentry_target_points": 8,
+        "target_multiplier": 1.5,
+        "retrace_multiplier": 1.5,
+    }
+    assert recovered.trade_controls() == {**expected, 'retrace_percent': 0,
+                                          'target_percent': 0, 'exit_ladder': []}
     recovered.mode = "live"
     assert recovered.trade_controls()["trailing_mode"] == ("VWAP_1M" if cls is ExistingStrategyWorker else "OFF")
     recovered.mode = "paper"
     enter(recovered)
-    with pytest.raises(ValueError, match="flat"):
-        recovered.update_trade_controls({"entry_lots": 1})
+    position = recovered.position
+    original = (position.target_price, position.hard_stop_price, dict(position.exit_plan))
+    result = recovered.update_trade_controls({"entry_lots": 3, "target_points": 20})
+    assert result["ok"] and "open position keeps" in result["message"]
+    assert (position.target_price, position.hard_stop_price, position.exit_plan) == original
+    assert recovered.trade_controls()["entry_lots"] == 3
+    assert recovered.trade_controls()["target_points"] == (20 if cls is ExistingStrategyWorker else 12)
+
+
+@pytest.mark.parametrize("cls", [VwmaStrategyWorker, MaCrossoverWorker])
+def test_target_multiplier_controls_future_entry_targets(cls, tmp_path, monkeypatch):
+    worker = make_worker(cls, tmp_path, monkeypatch)
+    worker.update_trade_controls({**CONTROLS, "target_multiplier": 2.0})
+    controls = worker.trade_controls()
+    assert controls["target_multiplier"] == 2.0
+    assert controls["target_points"] == 16.0
+    assert controls["reentry_target_points"] == 14.0
+    assert controls["second_reentry_target_points"] == 12.0
+    assert worker.cycle_entry_distances() == (16.0, 8.0)
 
 
 def test_controls_endpoint_validates_and_routes_strategy():
@@ -195,3 +234,116 @@ def test_s1_settings_preserve_day_pnl(tmp_path, monkeypatch):
     worker.update_trade_controls(CONTROLS)
     enter(worker)
     assert worker.risk.realized_pnl == -123
+
+
+@pytest.mark.parametrize('strategy_id', ['EXISTING', 'SENSEX_EXISTING'])
+def test_open_fixed_sl_overrides_vwap_and_survives_restore(tmp_path, monkeypatch, strategy_id):
+    worker = make_worker(ExistingStrategyWorker, tmp_path, monkeypatch)
+    worker.strategy_id = strategy_id
+    enter(worker)
+    pos = worker.position
+    assert worker.modify_position(stop_price=90)['ok']
+    assert Position.from_dict(pos.to_dict()).exit_plan['fixed_sl_overrides_vwap']
+    bar = Candle('1001', NOW, 95, 96, 91, 92, 100)
+    worker.on_completed_candle(bar)
+    assert worker.position is pos
+    tick(worker, 89)
+    assert worker.position is None
+
+
+def test_explicit_vwap_selection_restores_candle_exit(tmp_path, monkeypatch):
+    worker = make_worker(ExistingStrategyWorker, tmp_path, monkeypatch)
+    enter(worker)
+    worker.modify_position(stop_price=90)
+    worker.configure_trailing('VWAP_1M', 1)
+    assert not worker.position.exit_plan.get('fixed_sl_overrides_vwap')
+    worker.on_completed_candle(Candle('1001', NOW, 95, 96, 91, 92, 100))
+    assert worker.position is None
+
+
+def test_open_position_retrace_points_are_editable_and_trigger_s1_exit(tmp_path, monkeypatch):
+    worker = make_worker(ExistingStrategyWorker, tmp_path, monkeypatch)
+    worker.update_trade_controls({**CONTROLS, "sl_points": 10})
+    enter(worker)
+    assert worker.position.exit_plan["retrace_points"] == pytest.approx(15)
+    assert worker.modify_retrace_points(3)["ok"]
+    assert worker.position.exit_plan["retrace_points"] == pytest.approx(3)
+    tick(worker, worker.position.entry_price + 5)
+    tick(worker, worker.position.entry_price + 2)
+    assert worker.position is None
+
+
+def test_quick_scalp_funds_sizing_never_asks_the_broker_margin_calculator(tmp_path, monkeypatch):
+    worker = make_worker(ExistingStrategyWorker, tmp_path, monkeypatch)
+    worker.mode = 'live'
+    def no_margin(*args, **kwargs):
+        raise AssertionError('Quick Scalp must not use the margin calculator')
+    worker.broker.affordable_lots = no_margin
+    worker.broker.prewarm_entry_budget = no_margin
+    worker._available_entry_funds = lambda: 26000.0
+    worker.runtime_funds_percent = 100
+    instrument = next(iter(worker.contracts.values()))
+    # 26000 - 1% buffer - Rs 50 reserve, at premium 100 x lot 65 => 3 whole lots
+    assert worker._funds_entry_lots(instrument, 100.0) == 3
+    assert not hasattr(worker, '_warm_entry_margin')
+
+
+def build_quick_scalp(tmp_path, **overrides):
+    settings = make_test_settings(tmp_path, live_confirmation="I_UNDERSTAND_REAL_ORDERS", **overrides)
+    return ExistingStrategyWorker(
+        settings, StateStore(settings.state_database), PaperBroker(),
+        TelegramBot("", "", lambda: {}, lambda a, p: {}),
+        live_broker=PaperBroker(), paper_broker=PaperBroker())
+
+
+def test_quick_scalp_restart_keeps_the_saved_lots_target_and_sl(tmp_path):
+    """Regression: saved controls used to revert to defaults after a restart."""
+    worker = build_quick_scalp(tmp_path)
+    assert (worker.runtime_lots, worker.runtime_target_points, worker.runtime_trailing_sl_points) == (1, 10.0, 0.0)
+    assert worker.update_trade_controls(dict(entry_lots=4, target_points=15, sl_points=7))['ok']
+
+    reborn = build_quick_scalp(tmp_path)                      # simulated service restart
+    assert (reborn.runtime_lots, reborn.runtime_target_points, reborn.runtime_trailing_sl_points) == (4, 15.0, 7.0)
+    assert reborn.strategy.trailing_sl_points == 7.0 and reborn.risk.trailing_sl_points == 7.0
+    # What the dashboard shows and what the next entry uses now agree.
+    shown = reborn.trade_controls()
+    assert (shown['entry_lots'], shown['target_points'], shown['sl_points']) == (4, 15.0, 7.0)
+
+    # The post-restart pause persists runtime state; it must not write defaults back.
+    reborn.persist_runtime()
+    third = build_quick_scalp(tmp_path)
+    assert (third.runtime_lots, third.runtime_target_points, third.runtime_trailing_sl_points) == (4, 15.0, 7.0)
+    third.reset_day(NOW.date())                               # the daily rollover keeps them too
+    assert (third.runtime_lots, third.runtime_target_points) == (4, 15.0)
+
+
+def test_quick_scalp_controls_follow_the_mode_they_were_saved_in(tmp_path):
+    worker = build_quick_scalp(tmp_path)
+    worker.update_trade_controls(dict(entry_lots=2, target_points=11, sl_points=5))      # paper
+    worker.store.save_runtime_settings('live', dict(
+        entry_lots=6, target_points=20, sl_points=9, reentry_target_points=20, reentry_sl_points=9,
+        trailing_mode='VWAP_1M', trailing_lots=0, partial_exit_lots=0, partial_target_points=5.0,
+        retrace_multiplier=1.5, retrace_percent=0), worker.strategy_id + '_CONTROLS')
+
+    worker.set_mode('live')
+    assert (worker.runtime_lots, worker.runtime_target_points, worker.runtime_trailing_sl_points) == (6, 20, 9)
+    saved = worker.store.load_runtime_settings('live', worker.strategy_id)
+    assert saved['lots'] == 6 and saved['sl_points'] == 9     # persisted the loaded values, not stale ones
+    worker.set_mode('paper')
+    assert (worker.runtime_lots, worker.runtime_target_points, worker.runtime_trailing_sl_points) == (2, 11, 5)
+
+    fresh = build_quick_scalp(tmp_path)                       # a mode with nothing saved keeps its defaults
+    fresh.store.clear_runtime_settings('live', fresh.strategy_id + '_CONTROLS')
+    fresh.store.clear_runtime_settings('paper', fresh.strategy_id + '_CONTROLS')
+    fresh.runtime_lots = 3
+    fresh.set_mode('live')
+    assert fresh.runtime_lots == 3
+
+
+def test_quick_scalp_ignores_a_corrupt_saved_controls_document(tmp_path):
+    settings = make_test_settings(tmp_path)
+    store = StateStore(settings.state_database)
+    store.save_runtime_settings('paper', {'entry_lots': 'banana'}, 'EXISTING_CONTROLS')   # missing keys + junk
+    worker = ExistingStrategyWorker(settings, store, PaperBroker(),
+                                    TelegramBot("", "", lambda: {}, lambda a, p: {}))
+    assert (worker.runtime_lots, worker.runtime_target_points) == (1, 10.0)               # boots on defaults

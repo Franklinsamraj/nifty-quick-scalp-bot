@@ -32,4 +32,4 @@ testpaths = ["tests"]
 addopts = "-q"
 
 [tool.setuptools.package-data]
-quick_scalp_live = ["dashboard.html"]
+quick_scalp_live = ["dashboard.html", "simulation.html", "admin.html", "updated_dashboard.html", "strategy.html", "trades.html", "record.html", "overview.html", "funnel.html", "clock.html", "rulebook.html", "setups.html", "screener.html", "static/*"]

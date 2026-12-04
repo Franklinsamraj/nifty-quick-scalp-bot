@@ -35,10 +35,27 @@ Write-Host "Uploading token update helper to Lightsail..." -ForegroundColor Cyan
 if ($LASTEXITCODE -ne 0) { throw "Helper upload failed; token was not changed." }
 
 try {
-    Write-Host "Updating AWS token and restarting service..." -ForegroundColor Cyan
-    $token | & ssh @sshOptions $remote 'sudo -n python3 /home/ubuntu/update_remote_token.py && sudo -n systemctl restart nifty-quick-scalp && sudo -n systemctl status nifty-quick-scalp --no-pager'
-    if ($LASTEXITCODE -ne 0) { throw "Remote update or restart failed; inspect the service on AWS." }
-    Write-Host "AWS token updated and service restarted." -ForegroundColor Green
+    # The running service validates and applies the token live (no restart, strategies
+    # keep their state). Only if the service is down is the token written to disk
+    # and the service restarted.
+    Write-Host "Applying the new token to the running service..." -ForegroundColor Cyan
+    $token | & ssh @sshOptions $remote 'sudo -n python3 /home/ubuntu/update_remote_token.py'
+    $code = $LASTEXITCODE
+    if ($code -eq 0) {
+        Write-Host "AWS token applied live; feeds reconnected without a restart." -ForegroundColor Green
+    }
+    elseif ($code -eq 3) {
+        Write-Host "Service was not running; token saved. Restarting service..." -ForegroundColor Yellow
+        & ssh @sshOptions $remote 'sudo -n systemctl restart nifty-quick-scalp && sudo -n systemctl status nifty-quick-scalp --no-pager'
+        if ($LASTEXITCODE -ne 0) { throw "Restart failed; inspect the service on AWS." }
+        Write-Host "AWS token saved and service restarted." -ForegroundColor Green
+    }
+    elseif ($code -eq 2) {
+        throw "Dhan rejected the token; nothing was changed on AWS."
+    }
+    else {
+        throw "Token update failed (exit $code); inspect the service on AWS."
+    }
 }
 finally {
     & ssh @sshOptions $remote 'rm -f /home/ubuntu/update_remote_token.py'

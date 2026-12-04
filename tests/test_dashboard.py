@@ -3,6 +3,7 @@ from datetime import date
 from fastapi.testclient import TestClient
 
 from quick_scalp_live.dashboard import DashboardServer
+from quick_scalp_live.store import StateStore
 
 
 def test_dashboard_auth_status_and_control_header():
@@ -36,6 +37,14 @@ def test_dashboard_auth_status_and_control_header():
     assert response.status_code == 200
     assert calls == [("pause", {})]
 
+    response = client.post("/risk/exit-and-reset", auth=("operator", "a-long-dashboard-password"),
+                           headers={"X-Requested-With": "quick-scalp-dashboard"},
+                           json={"strategy_id": "ALL"})
+    assert response.status_code == 200
+    assert calls[-1] == ("exit_and_reset", {"strategy_id": "ALL"})
+    assert client.post("/risk/exit-and-reset", auth=("operator", "a-long-dashboard-password"),
+                       json={"strategy_id": "ALL"}).status_code == 403
+
     token = "new-dhan-access-token-value-1234567890"
     response = client.put(
         "/api/credentials/access-token",
@@ -44,6 +53,7 @@ def test_dashboard_auth_status_and_control_header():
         json={"access_token": token})
     assert response.status_code == 200
     assert calls[-1] == ("update_access_token", {"access_token": token})
+
 
     response = client.post(
         "/api/operations/reset-dhan-connections",
@@ -58,6 +68,44 @@ def test_dashboard_auth_status_and_control_header():
         headers={"X-Requested-With": "quick-scalp-dashboard"})
     assert response.status_code == 200
     assert calls[-1] == ("restart_service", {})
+
+    for route, action in (("emergency-halt", "emergency_halt"),
+                          ("resume-monitoring", "resume_monitoring")):
+        response = client.post(
+            "/api/operations/" + route,
+            auth=("operator", "a-long-dashboard-password"),
+            headers={"X-Requested-With": "quick-scalp-dashboard"})
+        assert response.status_code == 200
+        assert calls[-1] == (action, {})
+    response = client.post(
+        "/api/operations/clear-bot-state",
+        auth=("operator", "a-long-dashboard-password"),
+        headers={"X-Requested-With": "quick-scalp-dashboard"},
+        json={"confirmation": "CLEAR BOT STATE"})
+    assert response.status_code == 200
+    assert calls[-1] == ("clear_bot_state", {"confirmation": "CLEAR BOT STATE"})
+    assert client.post(
+        "/api/operations/emergency-halt",
+        auth=("operator", "a-long-dashboard-password")).status_code == 403
+    dashboard = client.get(
+        "/", auth=("operator", "a-long-dashboard-password")).text
+    assert 'id="overall-live-funds"' in dashboard
+    assert "function overallLiveFunds(status)" in dashboard
+
+
+def test_performance_endpoint_uses_read_only_store_analytics(tmp_path):
+    store = StateStore(tmp_path / "performance.sqlite3")
+    server = DashboardServer("127.0.0.1", 8787, "operator",
+                             "a-long-dashboard-password", lambda: {},
+                             lambda *_: {"ok": True}, store=store)
+    client = TestClient(server.app)
+    response = client.get("/api/performance?start=2026-11-01&end=2026-11-30",
+                          auth=("operator", "a-long-dashboard-password"))
+    assert response.status_code == 200
+    assert response.json()["metrics"]["trade_count"] == 0
+    assert response.json()["costs"]["status"] == "UNAVAILABLE"
+    assert client.get("/api/performance?start=bad-date",
+                      auth=("operator", "a-long-dashboard-password")).status_code == 422
 
 
 def test_dashboard_multi_strategy_and_risk_endpoints():
@@ -74,8 +122,8 @@ def test_dashboard_multi_strategy_and_risk_endpoints():
                 "phase": "MONITORING",
                 "realized_pnl": 500.0,
             },
-            "vwma_strategy": {
-                "strategy_id": "NIFTY_VWMA",
+            "ma_crossover_strategy": {
+                "strategy_id": "NIFTY_MA_CROSSOVER",
                 "product_type": "MARGIN",
                 "enabled": True,
                 "phase": "CALL_ARMED",
@@ -110,13 +158,12 @@ def test_dashboard_multi_strategy_and_risk_endpoints():
     r_strat = client.get("/strategies", auth=auth)
     assert r_strat.status_code == 200
     data = r_strat.json()
-    assert len(data["strategies"]) == 6
+    assert len(data["strategies"]) == 7
     assert data["strategies"][0]["strategy_id"] == "EXISTING"
-    assert data["strategies"][1]["strategy_id"] == "NIFTY_VWMA"
-    assert data["strategies"][2]["strategy_id"] == "NIFTY_MA_CROSSOVER"
-    assert data["strategies"][3]["strategy_id"] == "SENSEX_EXISTING"
-    assert data["strategies"][4]["strategy_id"] == "SENSEX_VWMA"
-    assert data["strategies"][5]["strategy_id"] == "SENSEX_MA_CROSSOVER"
+    assert data["strategies"][1]["strategy_id"] == "NIFTY_MA_CROSSOVER"
+    assert all(row["strategy_id"] != "NIFTY_15MIN_IB" for row in data["strategies"])
+    assert data["strategies"][2]["strategy_id"] == "SENSEX_EXISTING"
+    assert data["strategies"][3]["strategy_id"] == "SENSEX_MA_CROSSOVER"
 
     # Test S3 trail-sma9
     r_ma_sma9 = client.post("/strategies/ma-crossover/trail-sma9", auth=auth, headers=headers)
@@ -126,7 +173,7 @@ def test_dashboard_multi_strategy_and_risk_endpoints():
     # 2. /strategies/vwma/status
     r_vwm = client.get("/strategies/vwma/status", auth=auth)
     assert r_vwm.status_code == 200
-    assert r_vwm.json()["strategy_id"] == "NIFTY_VWMA"
+    assert r_vwm.json() == {}
 
     # 3. /strategies/vwma/conditions
     r_cond = client.get("/strategies/vwma/conditions", auth=auth)
@@ -142,6 +189,36 @@ def test_dashboard_multi_strategy_and_risk_endpoints():
     r_exit_all = client.post("/risk/emergency-exit-all", auth=auth, headers=headers)
     assert r_exit_all.status_code == 200
     assert ("emergency_exit_all", {}) in calls
+
+    r_exit_paper = client.post("/risk/exit-paper-positions", auth=auth, headers=headers)
+    assert r_exit_paper.status_code == 200
+    assert ("exit_paper_positions", {}) in calls
+
+    r_one_exit = client.post(
+        "/positions/exit", auth=auth, headers=headers,
+        json={"strategy_id": "NIFTY_VWMA", "trade_id": "trade-123"})
+    assert r_one_exit.status_code == 200
+    assert calls[-1] == ("exit_live_position", {
+        "strategy_id": "NIFTY_VWMA", "trade_id": "trade-123"})
+    assert client.post(
+        "/positions/exit", auth=auth,
+        json={"strategy_id": "NIFTY_VWMA", "trade_id": "trade-123"}).status_code == 403
+
+    r_clear_stale = client.post(
+        "/positions/clear-stale", auth=auth, headers=headers,
+        json={"strategy_id": "NIFTY_INDEX_CONSENSUS", "trade_id": "stale-123",
+              "confirmation": "CLEAR STALE ORDER"})
+    assert r_clear_stale.status_code == 200
+    assert calls[-1] == ("clear_stale_position", {
+        "strategy_id": "NIFTY_INDEX_CONSENSUS", "trade_id": "stale-123",
+        "confirmation": "CLEAR STALE ORDER"})
+
+    r_profit = client.put(
+        "/positions/pnl-target", auth=auth, headers=headers,
+        json={"strategy_id": "NIFTY_VWMA", "threshold": 2000})
+    assert r_profit.status_code == 200
+    assert calls[-1] == ("position_pnl_target", {
+        "strategy_id": "NIFTY_VWMA", "threshold": 2000})
 
     policy = {
         "allow_parallel_strategy_positions": False,

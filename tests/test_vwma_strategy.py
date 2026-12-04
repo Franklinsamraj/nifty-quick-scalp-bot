@@ -172,7 +172,7 @@ def test_fixed_stop_and_partial_target():
 
     # 2. Check fixed stop loss
     exit_reason_sl = strategy.check_live_exits(89.5, datetime(2026, 9, 7, 10, 5, tzinfo=IST))
-    assert exit_reason_sl == "VWMA Fixed Stop Loss"
+    assert exit_reason_sl == "Fixed SL Hit"
 
 
 def test_mandatory_1510_exit():
@@ -194,9 +194,9 @@ def test_mandatory_1510_exit():
     )
     strategy.on_entry_filled(pos)
 
-    # At 15:10 IST, mandatory exit triggers
+    # Clock time alone never exits an open position.
     exit_reason = strategy.check_live_exits(105.0, datetime(2026, 9, 7, 15, 10, tzinfo=IST))
-    assert exit_reason == "15:10 Mandatory Exit"
+    assert exit_reason is None
 
 
 def test_trailing_sl_candle_exit():

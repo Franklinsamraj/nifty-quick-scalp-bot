@@ -22,18 +22,40 @@ def parser() -> argparse.ArgumentParser:
         prog="nifty-quick-scalp",
         description="Dhan NIFTY ITM+1 09:15-high/VWAP trading service")
     root.add_argument("command", nargs="?", default="run",
-                      choices=("run", "preflight", "status"))
+                      choices=("run", "preflight", "status", "screener", "screener-rebuild", "screener-stock-backfill",
+                               "stock-executor"))
     root.add_argument("--config", default="config.yaml",
                       help="YAML config path (default: config.yaml)")
     root.add_argument("--mode", choices=("paper", "live"),
                       help="paper is default; live also requires LIVE_TRADING_CONFIRM")
     root.add_argument("--lots", type=int, help="number of exchange lots")
     root.add_argument("--verbose", action="store_true")
+    root.add_argument("--day", default="", help="screener-rebuild: YYYY-MM-DD (a past day) or 'today' after 15:31")
     return root
 
 
 def main(argv: list[str] | None = None) -> None:
     args = parser().parse_args(argv)
+    if args.command == "screener":
+        # Its own process and log stream (journald); it never places orders.
+        from .screener import main as screener_main
+        screener_main(args.config)
+        return
+    if args.command == "screener-stock-backfill":
+        # A past day's stocks paper book replayed from the simulator's saved bars; never places orders.
+        from .screener import stock_backfill_main
+        print(json.dumps(stock_backfill_main(args.config, args.day), indent=2, default=str))
+        return
+    if args.command == "stock-executor":
+        # Its own process: copies the screener's stocks paper book to Zerodha (off / dry_run / live).
+        from .stock_executor import main as executor_main
+        executor_main(args.config)
+        return
+    if args.command == "screener-rebuild":
+        # A past day's screener Supertrend replay from Dhan history; never places orders.
+        from .screener import rebuild_main
+        print(json.dumps(rebuild_main(args.config, args.day), indent=2, default=str))
+        return
     try:
         # Preflight itself does not place orders, so it can inspect static-IP setup
         # without requiring the live-order unlock phrase.

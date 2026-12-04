@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rulebook Lab</title>
+<style>
+:root{--bg:#f4f6fb;--panel:#fff;--soft:#f0f3fa;--text:#16213a;--muted:#6b7794;--border:#e1e6f2;--up:#16a34a;--down:#dc2626;--accent:#4f46e5;--gold:#b45309;
+  --shadow:0 1px 2px rgba(20,30,60,.06),0 6px 20px rgba(20,30,60,.06);--mono:ui-monospace,"JetBrains Mono","SFMono-Regular",Menlo,Consolas,monospace;color-scheme:light}
+:root[data-theme="dark"],:root[data-theme="midnight"]{--bg:#08090e;--panel:#0f121a;--soft:#151925;--text:#e8ecf6;--muted:#7d879f;--border:#1d2232;--up:#2ee59d;--down:#ff5c6c;--accent:#a78bfa;--gold:#fbbf24;
+  --shadow:0 1px 0 rgba(255,255,255,.03) inset,0 10px 30px rgba(0,0,0,.45);color-scheme:dark}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#08090e;--panel:#0f121a;--soft:#151925;--text:#e8ecf6;--muted:#7d879f;--border:#1d2232;--up:#2ee59d;--down:#ff5c6c;--accent:#a78bfa;--gold:#fbbf24;
+  --shadow:0 1px 0 rgba(255,255,255,.03) inset,0 10px 30px rgba(0,0,0,.45);color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:0 16px}
+:root[data-theme="dark"] body,:root[data-theme="midnight"] body{background:radial-gradient(1100px 520px at 72% -8%,rgba(167,139,250,.10),transparent 70%),radial-gradient(900px 480px at 8% 108%,rgba(34,211,238,.06),transparent 70%),var(--bg);background-attachment:fixed}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) body{background:radial-gradient(1100px 520px at 72% -8%,rgba(167,139,250,.10),transparent 70%),radial-gradient(900px 480px at 8% 108%,rgba(34,211,238,.06),transparent 70%),var(--bg);background-attachment:fixed}}
+main{max-width:1320px;margin:0 auto;padding:16px 0 40px}
+.pos{color:var(--up)}.neg{color:var(--down)}.dim{color:var(--muted)}
+h1{margin:0;font-size:20px}h1 small{display:block;font:500 12px system-ui,sans-serif;color:var(--muted)}
+.filters{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:flex-end;margin:12px 0}
+.flabel{display:flex;flex-direction:column;gap:4px;font:700 10px var(--mono);letter-spacing:1.2px;text-transform:uppercase;color:var(--muted)}
+.seg{display:inline-flex;border:1px solid var(--border);border-radius:9px;overflow:hidden}
+.seg button{border:0;background:transparent;color:var(--muted);padding:6px 10px;font:600 12px var(--mono);letter-spacing:.4px;text-transform:uppercase;cursor:pointer}
+.seg button.on{background:var(--accent);color:#fff}
+.presets{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0 0 14px}
+.presets .k{font:700 10px var(--mono);letter-spacing:1.2px;text-transform:uppercase;color:var(--muted);margin-right:4px}
+.chip{border:1px solid var(--border);background:var(--panel);color:var(--text);border-radius:999px;padding:5px 12px;font:600 12px system-ui,sans-serif;cursor:pointer}
+.chip.on{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 16%,transparent)}
+.chip:disabled{opacity:.45;cursor:default}
+.layout{display:grid;grid-template-columns:minmax(280px,360px) minmax(0,1fr);gap:14px;align-items:start}
+@media (max-width:980px){.layout{grid-template-columns:minmax(0,1fr)}#out{order:-1}}
+.panel{background:var(--panel);border:1px solid var(--border);border-radius:16px;box-shadow:var(--shadow);padding:14px 16px;min-width:0}
+.panel h2{margin:0 0 10px;font:800 12px var(--mono);letter-spacing:1.4px;text-transform:uppercase;color:var(--gold)}
+.panel h2 .dim{font-weight:500;letter-spacing:.3px;text-transform:none;font-family:system-ui,sans-serif}
+.grp{border-top:1px solid var(--border);padding:10px 0 4px}.grp:first-of-type{border-top:0;padding-top:0}
+.grp h3{margin:0 0 8px;font:700 10.5px var(--mono);letter-spacing:1.2px;text-transform:uppercase;color:var(--muted)}
+.row{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 8px;font-size:13px}
+.row input[type=number],.row input[type=time]{width:110px;border:1px solid var(--border);background:var(--soft);color:var(--text);border-radius:8px;padding:5px 8px;font:inherit;font-size:13px}
+.row input.on{border-color:var(--accent)}
+.days{display:flex;gap:4px}
+.days button{border:1px solid var(--border);background:var(--soft);color:var(--muted);border-radius:7px;padding:3px 7px;font:600 11px var(--mono);cursor:pointer}
+.days button.on{border-color:var(--down);color:var(--down);text-decoration:line-through}
+.toggle{display:flex;align-items:center;gap:8px;font-size:13px;margin:0 0 8px;cursor:pointer}
+.toggle input{accent-color:var(--accent);width:16px;height:16px}
+.desks{max-height:210px;overflow:auto;border:1px solid var(--border);border-radius:10px;padding:6px 8px;background:var(--soft)}
+.desks label{display:flex;gap:8px;align-items:center;font-size:12.5px;padding:3px 0;cursor:pointer}
+.desks label span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.desks label small{color:var(--muted);font:11px var(--mono)}
+.desks input{accent-color:var(--accent)}
+.note{color:var(--muted);font-size:12px;margin:6px 0 0}
+.acts{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+.btn{border:1px solid var(--border);background:var(--panel);color:var(--text);border-radius:9px;padding:6px 12px;font:600 12px system-ui,sans-serif;cursor:pointer}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.head{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 14px}
+.head .big{font-size:34px;font-weight:900;font-variant-numeric:tabular-nums;line-height:1.15}
+.head .vs{color:var(--muted);font-size:13px}.head .vs b{color:var(--text)}
+.tag{display:inline-block;font:700 11px var(--mono);letter-spacing:.6px;text-transform:uppercase;border-radius:7px;padding:2px 8px;border:1px solid currentColor}
+.sub{color:var(--muted);font-size:12.5px;margin:4px 0 10px}.sub b{color:var(--text)}
+.chart{display:block;width:100%;height:auto}
+.chart .ax{font:600 10px var(--mono);fill:var(--muted)}
+.chart .zl{stroke:var(--border)}
+.chart .tr{fill:none;stroke:var(--muted);stroke-width:1.8;stroke-dasharray:5 4}
+.chart .rl{fill:none;stroke:var(--accent);stroke-width:2.4}
+.chart .gap{opacity:.16}
+.legend{display:flex;gap:14px;font-size:12px;color:var(--muted);margin:4px 0 8px}
+.legend i{display:inline-block;width:18px;height:0;border-top:2px solid var(--accent);vertical-align:middle;margin-right:6px}
+.legend i.d{border-top:2px dashed var(--muted)}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:10px;margin-top:12px}
+.tile{background:var(--soft);border-radius:12px;padding:10px 12px;min-width:0}
+.tile .k{font:700 10px var(--mono);letter-spacing:1.1px;text-transform:uppercase;color:var(--gold)}
+.tile .v{font-size:17px;font-weight:800;font-variant-numeric:tabular-nums;margin-top:3px}.tile .v span{white-space:nowrap}
+.tile .s{color:var(--muted);font-size:11.5px;font-variant-numeric:tabular-nums}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:12.5px;min-width:760px}
+th{text-align:left;font:700 10.5px var(--mono);letter-spacing:1px;text-transform:uppercase;color:var(--muted);padding:0 10px 6px 0;border-bottom:1px solid var(--border);white-space:nowrap}
+td{padding:7px 10px 7px 0;border-bottom:1px solid var(--border);vertical-align:top;font-variant-numeric:tabular-nums}
+tr:last-child td{border-bottom:0}
+td.n,th.n{text-align:right}
+td small{display:block;color:var(--muted);font-size:11px}
+.halves{font:700 13px var(--mono);letter-spacing:2px}
+.halves .y{color:var(--up)}.halves .x{color:var(--down)}
+.err{color:var(--down)}.empty{padding:30px;text-align:center;color:var(--muted)}
+.busy{opacity:.55;transition:opacity .2s}
+</style>
+</head>
+<body>
+<main>
+  <h1>Rulebook lab<small>What if you had followed a rule? Real closed legs replayed under rules you switch on · display only, it never changes how the bot trades</small></h1>
+  <div class="filters">
+    <div class="flabel">When<div class="seg" id="days"><button type="button" data-v="30">30D</button><button type="button" data-v="90">90D</button><button type="button" data-v="180">180D</button><button type="button" data-v="365">1Y</button><button type="button" data-v="all">All</button></div></div>
+    <div class="flabel">Index<div class="seg" id="index"><button type="button" data-v="all">Both</button><button type="button" data-v="NIFTY">Nifty</button><button type="button" data-v="SENSEX">Sensex</button></div></div>
+    <div class="flabel">Book<div class="seg" id="mode"><button type="button" data-v="all">All</button><button type="button" data-v="live">Live</button><button type="button" data-v="paper">Paper</button></div></div>
+  </div>
+  <div class="presets" id="presets"><span class="k">Start from</span></div>
+  <div class="layout">
+    <section class="panel" aria-label="The rulebook" id="rules">
+      <h2>The rulebook</h2>
+      <div class="grp"><h3>What runs</h3><div class="desks" id="desks"><span class="dim">Loading desks…</span></div>
+        <div class="acts" style="margin-top:6px"><button class="btn" type="button" id="desksAll">All desks</button><button class="btn" type="button" id="desksNone">None</button></div></div>
+      <div class="grp"><h3>When</h3>
+        <div class="row"><label for="start_after">No entries before</label><input type="time" id="start_after" min="09:15" max="15:30" step="300"></div>
+        <div class="row"><label for="stop_from">No new entries from</label><input type="time" id="stop_from" min="09:15" max="15:30" step="300"></div>
+        <div class="row"><span>Skip weekdays</span><div class="days" id="skip_weekdays"><button type="button" data-v="0">Mon</button><button type="button" data-v="1">Tue</button><button type="button" data-v="2">Wed</button><button type="button" data-v="3">Thu</button><button type="button" data-v="4">Fri</button></div></div>
+      </div>
+      <div class="grp"><h3>Known at 09:15</h3>
+        <label class="toggle"><input type="checkbox" id="skip_expiry"> Skip expiry days <span class="dim">(the contract expires that day)</span></label>
+        <p class="note">Skipping gap-open days needs the index's 09:15 open against the previous close, which the bot does not store yet.</p>
+      </div>
+      <div class="grp"><h3>How much</h3>
+        <div class="row"><label for="max_legs">Max legs a day</label><input type="number" id="max_legs" min="1" step="1" placeholder="off"></div>
+        <div class="row"><label for="day_stop">Stop for the day at a booked loss of ₹</label><input type="number" id="day_stop" min="1" step="500" placeholder="off"></div>
+        <div class="row"><label for="day_target">Stop for the day at a booked profit of ₹</label><input type="number" id="day_target" min="1" step="500" placeholder="off"></div>
+        <div class="row"><label for="leg_cap">Book a leg at +₹</label><input type="number" id="leg_cap" min="1" step="500" placeholder="off"></div>
+        <div class="row"><label for="tilt">Tilt stop after losses in a row</label><input type="number" id="tilt" min="1" step="1" placeholder="off"></div>
+        <div class="row"><label for="cooldown">Cool-down after a loss (minutes)</label><input type="number" id="cooldown" min="1" step="1" placeholder="off"></div>
+        <p class="note" id="capNote">Book a leg at +₹ uses the leg's recorded high, so legs without one stay as traded.</p>
+      </div>
+      <div class="acts"><button class="btn primary" type="button" id="saveMine">Save as my rulebook</button><button class="btn" type="button" id="reset">Clear rules</button></div>
+    </section>
+    <div id="out"><div class="panel empty">Loading…</div></div>
+  </div>
+</main>
+<script>
+(function(){
+'use strict';
+function $(id){return document.getElementById(id)}
+function esc(v){return String(v==null?'':v).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+function num(v){if(v===null||v===undefined||v==='')return null;var n=Number(v);return Number.isFinite(n)?n:null}
+function inr(v){var n=num(v);if(n===null)return '—';return (n<0?'-':'')+'₹'+Math.abs(n).toLocaleString('en-IN',{maximumFractionDigits:0})}
+function sgn(v){var n=num(v);if(n===null)return '—';return (n>0?'+':'')+inr(n)}
+function short(v){var n=num(v);if(n===null)return '';var a=Math.abs(n),s=n<0?'-':n>0?'+':'';return s+(a>=1e5?(a/1e5).toFixed(1)+'L':a>=1e3?(a/1e3).toFixed(1)+'k':a.toFixed(0))}
+function cls(v){var n=num(v);return n===null||n===0?'':(n>0?'pos':'neg')}
+function pct(v){var n=num(v);return n===null?'—':Math.round(n)+'%'}
+function dayName(day){if(!day)return '';var d=new Date(String(day).slice(0,10)+'T12:00:00+05:30');return isNaN(d)?day:d.toLocaleDateString('en-GB',{timeZone:'Asia/Kolkata',day:'numeric',month:'short'})}
+function store(k,v){try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch(e){return null}}
+(function(){var t=store('algo-theme');if(t==='light'||t==='dark'||t==='midnight')document.documentElement.setAttribute('data-theme',t)})();
+var names={},BUILTIN={EXISTING:'Nifty Quick Scalp',SENSEX_EXISTING:'Sensex Quick Scalp',NIFTY_INDEX_CONSENSUS:'Nifty Supertrend (N2)',SENSEX_INDEX_CONSENSUS:'Sensex ST'};
+function nameOf(id){return names[id]||BUILTIN[id]||id}
+
+var FIELDS=['start_after','stop_from','max_legs','day_stop','day_target','leg_cap','tilt','cooldown'];
+var PRESETS=[['As traded',{}],['No entries from 13:30',{stop_from:'13:30'}],['Book a leg at +₹10k',{leg_cap:10000}],['Morning only',{stop_from:'12:00'}],
+  ['Day stop −₹15k',{day_stop:15000}],['3 legs a day',{max_legs:3}],['Tilt guard',{tilt:3,cooldown:10}],['Combined',{stop_from:'13:30',day_stop:15000,tilt:3}]];
+var OPTS={days:['30','90','180','365','all'],index:['all','NIFTY','SENSEX'],mode:['all','live','paper']};
+var params=new URLSearchParams(location.search);
+var filt={days:'all',index:'all',mode:'live'},replay=params.get('replay')==='alone'?'alone':'whole';
+Object.keys(OPTS).forEach(function(k){var v=params.get(k);if(OPTS[k].indexOf(v)>=0)filt[k]=v});
+var rules={desks:null,skip_weekdays:[],skip_expiry:false};FIELDS.forEach(function(f){rules[f]=''});
+function rulesFrom(src){var r={desks:null,skip_weekdays:[],skip_expiry:false};FIELDS.forEach(function(f){r[f]=src[f]!=null?String(src[f]):''});
+  if(src.desks)r.desks=Array.isArray(src.desks)?src.desks.slice():String(src.desks).split(',').filter(Boolean);
+  if(src.skip_weekdays)r.skip_weekdays=(Array.isArray(src.skip_weekdays)?src.skip_weekdays:String(src.skip_weekdays).split(',')).filter(function(x){return x!==''}).map(String);
+  r.skip_expiry=src.skip_expiry===true||src.skip_expiry==='1'||src.skip_expiry==='true';return r}
+(function(){var o={};params.forEach(function(v,k){o[k]=v});rules=rulesFrom(o)})();
+function mine(){try{return JSON.parse(store('rulebook-mine')||'null')}catch(e){return null}}
+function sameRules(a,b){return JSON.stringify(rulesFrom(a))===JSON.stringify(rulesFrom(b))}
+
+function syncInputs(){
+  FIELDS.forEach(function(f){var el=$(f);if(el.value!==rules[f])el.value=rules[f];el.classList.toggle('on',!!rules[f])});
+  $('skip_expiry').checked=!!rules.skip_expiry;
+  Array.prototype.forEach.call($('skip_weekdays').children,function(b){b.className=rules.skip_weekdays.indexOf(b.getAttribute('data-v'))>=0?'on':''});
+  Array.prototype.forEach.call($('desks').querySelectorAll('input'),function(c){c.checked=!rules.desks||rules.desks.indexOf(c.value)>=0});
+  Object.keys(OPTS).forEach(function(k){Array.prototype.forEach.call($(k).children,function(b){b.className=b.getAttribute('data-v')===filt[k]?'on':''})});
+  renderPresets();
+}
+function renderPresets(){
+  var m=mine(),host=$('presets');
+  host.innerHTML='<span class="k">Start from</span>'+PRESETS.map(function(p,i){return '<button class="chip'+(sameRules(p[1],rules)?' on':'')+'" type="button" data-p="'+i+'">'+esc(p[0])+'</button>'}).join('')+
+    '<button class="chip'+(m&&sameRules(m,rules)?' on':'')+'" type="button" data-p="mine"'+(m?'':' disabled title="Save a rulebook first"')+'>Your rulebook</button>';
+}
+$('presets').addEventListener('click',function(e){var b=e.target.closest('button[data-p]');if(!b||b.disabled)return;var p=b.getAttribute('data-p');
+  rules=rulesFrom(p==='mine'?(mine()||{}):PRESETS[Number(p)][1]);syncInputs();load()});
+FIELDS.forEach(function(f){$(f).addEventListener('input',function(){rules[f]=this.value.trim();this.classList.toggle('on',!!rules[f]);renderPresets();soon()})});
+$('skip_expiry').addEventListener('change',function(){rules.skip_expiry=this.checked;renderPresets();load()});
+$('skip_weekdays').addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;var v=b.getAttribute('data-v'),i=rules.skip_weekdays.indexOf(v);
+  if(i>=0)rules.skip_weekdays.splice(i,1);else rules.skip_weekdays.push(v);syncInputs();load()});
+$('desks').addEventListener('change',function(){var all=$('desks').querySelectorAll('input'),on=[];
+  Array.prototype.forEach.call(all,function(c){if(c.checked)on.push(c.value)});rules.desks=on.length===all.length?null:on;renderPresets();load()});
+$('desksAll').addEventListener('click',function(){rules.desks=null;syncInputs();load()});
+$('desksNone').addEventListener('click',function(){rules.desks=[];syncInputs();load()});
+$('reset').addEventListener('click',function(){rules=rulesFrom({});syncInputs();load()});
+$('saveMine').addEventListener('click',function(){store('rulebook-mine',JSON.stringify(rules));renderPresets();this.textContent='Saved';var b=this;setTimeout(function(){b.textContent='Save as my rulebook'},1400)});
+Object.keys(OPTS).forEach(function(k){$(k).addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;filt[k]=b.getAttribute('data-v');
+  if(k!=='days')rules.desks=null;deskSig='';syncInputs();load()})});
+
+var timer=null;function soon(){clearTimeout(timer);timer=setTimeout(load,350)}
+function query(){
+  var q=new URLSearchParams({execution_mode:filt.mode,days:filt.days,index:filt.index,replay:replay});
+  FIELDS.forEach(function(f){if(rules[f])q.set(f,rules[f])});
+  if(rules.desks)q.set('desks',rules.desks.join(','));
+  if(rules.skip_weekdays.length)q.set('skip_weekdays',rules.skip_weekdays.join(','));
+  if(rules.skip_expiry)q.set('skip_expiry','1');
+  return q;
+}
+var seq=0,deskSig='';
+function load(){
+  var q=query(),mineSeq=++seq,view=new URLSearchParams(q);view.set('mode',filt.mode);view.delete('execution_mode');
+  history.replaceState(null,'','/rulebook?'+view.toString());
+  $('out').classList.add('busy');
+  fetch('/api/rulebook?'+q.toString(),{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){
+    if(mineSeq!==seq)return;$('out').classList.remove('busy');
+    if(!d.ok){$('out').innerHTML='<div class="panel err">'+esc(d.error||'Unavailable')+'</div>';return}
+    renderDesks(d.strategies);render(d);
+  }).catch(function(){if(mineSeq===seq){$('out').classList.remove('busy');$('out').innerHTML='<div class="panel err">The rulebook lab is unavailable</div>'}});
+}
+function renderDesks(list){
+  var sig=JSON.stringify(list);if(sig===deskSig)return;deskSig=sig;
+  $('desks').innerHTML=list.length?list.map(function(s){return '<label title="'+esc(s.strategy_id)+'"><input type="checkbox" value="'+esc(s.strategy_id)+'"'+(!rules.desks||rules.desks.indexOf(s.strategy_id)>=0?' checked':'')+'><span>'+esc(nameOf(s.strategy_id))+'</span><small>'+s.legs+'</small></label>'}).join(''):'<span class="dim">No closed legs in this range.</span>';
+}
+function chart(curve){
+  if(curve.length<2)return '';
+  var W=900,H=240,L=58,R=12,T=14,B=26,vals=[0];curve.forEach(function(p){vals.push(p.traded,p.rule)});
+  var mx=Math.max.apply(null,vals),mn=Math.min.apply(null,vals);if(mx===mn){mx+=1;mn-=1}
+  var x=function(i){return L+i*(W-L-R)/(curve.length-1)},y=function(v){return T+(H-T-B)*(mx-v)/(mx-mn)};
+  var tr=curve.map(function(p,i){return (i?'L':'M')+x(i).toFixed(1)+','+y(p.traded).toFixed(1)}).join(' ');
+  var rl=curve.map(function(p,i){return (i?'L':'M')+x(i).toFixed(1)+','+y(p.rule).toFixed(1)}).join(' ');
+  var gaps='';for(var i=1;i<curve.length;i++){var a=curve[i-1],b=curve[i],up=(a.rule+b.rule)>=(a.traded+b.traded);
+    gaps+='<path class="gap" fill="var(--'+(up?'up':'down')+')" d="M'+x(i-1).toFixed(1)+','+y(a.rule).toFixed(1)+'L'+x(i).toFixed(1)+','+y(b.rule).toFixed(1)+'L'+x(i).toFixed(1)+','+y(b.traded).toFixed(1)+'L'+x(i-1).toFixed(1)+','+y(a.traded).toFixed(1)+'Z"/>'}
+  var ticks='',step=Math.max(1,Math.ceil(curve.length/7));
+  curve.forEach(function(p,i){if(i%step===0||i===curve.length-1)ticks+='<text class="ax" x="'+x(i).toFixed(1)+'" y="'+(H-8)+'" text-anchor="'+(i===0?'start':i===curve.length-1?'end':'middle')+'">'+esc(dayName(p.date))+'</text>'});
+  [mx,0,mn].forEach(function(v){ticks+='<text class="ax" x="'+(L-8)+'" y="'+(y(v)+3).toFixed(1)+'" text-anchor="end">'+esc(short(v))+'</text>'});
+  return '<div class="legend"><span><i class="d"></i>as traded</span><span><i></i>the rulebook</span></div><div class="scroll"><svg class="chart" style="min-width:560px" viewBox="0 0 '+W+' '+H+'" role="img" aria-label="Cumulative P&amp;L, as traded against the rulebook">'+
+    '<line class="zl" x1="'+L+'" x2="'+(W-R)+'" y1="'+y(0).toFixed(1)+'" y2="'+y(0).toFixed(1)+'"/>'+gaps+'<path class="tr" d="'+tr+'"/><path class="rl" d="'+rl+'"/>'+ticks+'</svg></div>';
+}
+function halves(h){if(!h)return '<span class="dim">—</span>';return '<span class="halves">'+h.map(function(m){return '<span class="'+(m==='✓'?'y':m==='✗'?'x':'')+'">'+esc(m)+'</span>'}).join(' ')+'</span>'}
+function verdictText(v,nlegs){
+  if(!v||!v.enough)return 'under 20 legs: no verdict';
+  if(v.day_test===null)return 'no change to test';
+  return 'day test <b>'+v.day_test+'%</b> · halves '+halves(v.halves);
+}
+function render(d){
+  var t=d.traded,r=d.rulebook,c=d.count,chg=d.change;
+  if(!c.legs){$('out').innerHTML='<div class="panel empty">No closed legs for these filters.</div>';return}
+  var tag=!d.active||!chg&&!c.skipped?'<span class="tag dim">no change</span>':chg>0?'<span class="tag pos">'+esc(sgn(chg))+' better</span>':chg<0?'<span class="tag neg">'+esc(inr(Math.abs(chg)))+' worse</span>':'<span class="tag dim">same P&amp;L</span>';
+  var tile=function(k,a,b,fmt,better){var fa=fmt(a),fb=fmt(b),diff=a!==b&&a!=null&&b!=null;
+    return '<div class="tile"><div class="k">'+k+'</div><div class="v">'+(diff?'<span class="dim">'+esc(fa)+'</span> → <span class="'+(better?(better(a,b)?'pos':'neg'):'')+'">'+esc(fb)+'</span>':'<span>'+esc(fb)+'</span>')+'</div></div>'};
+  var hi=function(a,b){return b>a},lo=function(a,b){return b<a};
+  var html='<section class="panel" style="margin-bottom:14px" aria-label="The result"><h2>The result</h2>'+
+    '<div class="head"><span class="big '+cls(r.pnl)+'">'+esc(sgn(r.pnl))+'</span><span class="vs">under the rulebook · <b class="'+cls(t.pnl)+'">'+esc(sgn(t.pnl))+'</b> as traded</span>'+tag+'</div>'+
+    '<div class="sub"><b>'+c.skipped+'</b> of '+c.legs+' legs skipped · over '+c.days+' trading days'+(c.capped?' · '+c.capped+' booked early at the leg target':'')+(c.open_skipped?' · '+c.open_skipped+' open not counted':'')+
+      (d.active?' · '+verdictText(d.verdict,c.legs):'')+'</div>'+
+    chart(d.curve)+
+    '<div class="tiles">'+
+      tile('P&amp;L',t.pnl,r.pnl,sgn,hi)+tile('Legs',t.legs,r.legs,String,null)+
+      tile('Win rate',t.win_rate,r.win_rate,pct,hi)+tile('Worst day',t.worst_day,r.worst_day,sgn,hi)+
+      tile('Deepest dip',t.deepest_dip,r.deepest_dip,function(v){return v?'-'+inr(v):'₹0'},lo)+
+      tile('Green days',t.green_days,r.green_days,function(v){return v+' / '+t.days},hi)+
+    '</div></section>';
+  html+='<section class="panel" aria-label="Every setting"><h2>Every setting <span class="dim">· one row per desk and book</span></h2>'+
+    '<div class="flabel" style="margin:0 0 10px">Replay<div class="seg" id="replay"><button type="button" data-v="alone"'+(d.replay==='alone'?' class="on"':'')+'>Each setting alone</button><button type="button" data-v="whole"'+(d.replay==='whole'?' class="on"':'')+'>Inside the whole book</button></div></div>'+
+    '<div class="scroll"><table><thead><tr><th>Setting</th><th>Book</th><th class="n">Legs kept</th><th class="n">As traded</th><th class="n">Rulebook</th><th class="n">Change</th><th class="n">Day test</th><th>Halves</th></tr></thead><tbody>'+
+    d.settings.map(function(s){return '<tr><td>'+esc(nameOf(s.strategy_id))+'<small>'+esc(s.strategy_id)+' · '+esc(dayName(s.first_day))+(s.first_day!==s.last_day?' – '+esc(dayName(s.last_day)):'')+'</small></td>'+
+      '<td>'+esc(s.mode.toUpperCase())+'</td><td class="n">'+s.kept+' / '+s.legs+'</td><td class="n '+cls(s.traded)+'">'+esc(sgn(s.traded))+'</td><td class="n '+cls(s.rule)+'">'+esc(sgn(s.rule))+'</td>'+
+      '<td class="n '+cls(s.change)+'">'+(s.change?esc(sgn(s.change)):'<span class="dim">—</span>')+'</td>'+
+      '<td class="n">'+(!s.enough?'<span class="dim" title="Under 20 legs: no verdict">—</span>':s.day_test===null?'<span class="dim">—</span>':s.day_test+'%')+'</td><td>'+(s.enough?halves(s.halves):'<span class="dim">—</span>')+'</td></tr>'}).join('')+
+    '</tbody></table></div>'+
+    '<p class="note">A setting here is one desk in one book; the bot does not keep a history of parameter changes, so a desk whose settings changed is still one row. '+
+      'Each setting alone replays the day rules on that desk by itself; inside the whole book applies them across every desk at once and slices the result. '+
+      'Day test: the share of '+400+' reshuffled sets of days on which the rulebook stays ahead. Halves: ✓ helped · ✗ hurt, older days then newer. Under 20 legs there is no verdict. '+
+      'Day rules only see exits that happened before each entry, so a leg already open when a stop triggers is kept as it closed.</p></section>';
+  $('out').innerHTML=html;
+  $('replay').addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;replay=b.getAttribute('data-v');load()});
+}
+fetch('/api/status',{cache:'no-store'}).then(function(r){return r.ok?r.json():{}}).catch(function(){return {}}).then(function(s){
+  ((s||{}).deployments||[]).forEach(function(row){if(row.deployment&&row.deployment.name)names[row.strategy_id]=row.deployment.name});
+  syncInputs();load();
+});
+})();
+</script>
+<script src="/assets/nav.js"></script>
+</body>
+</html>

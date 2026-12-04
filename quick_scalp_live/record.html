@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Record</title>
+<style>
+:root{--bg:#f4f6fb;--panel:#fff;--soft:#f0f3fa;--text:#16213a;--muted:#6b7794;--border:#e1e6f2;--up:#16a34a;--down:#dc2626;--accent:#4f46e5;--warn:#b45309;--ce:#0891b2;--pe:#dc2626;--nifty:#2563eb;--sensex:#d97706;--shadow:0 1px 2px rgba(20,30,60,.06),0 6px 20px rgba(20,30,60,.06);--mono:ui-monospace,"JetBrains Mono","SFMono-Regular",Menlo,Consolas,monospace;color-scheme:light}
+:root[data-theme="dark"],:root[data-theme="midnight"]{--bg:#08090e;--panel:#0f121a;--soft:#151925;--text:#e8ecf6;--muted:#7d879f;--border:#1d2232;--up:#2ee59d;--down:#ff5c6c;--accent:#a78bfa;--warn:#fbbf24;--ce:#22d3ee;--pe:#ff5c6c;--nifty:#60a5fa;--sensex:#fbbf24;--shadow:0 1px 0 rgba(255,255,255,.03) inset,0 10px 30px rgba(0,0,0,.45);color-scheme:dark}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#08090e;--panel:#0f121a;--soft:#151925;--text:#e8ecf6;--muted:#7d879f;--border:#1d2232;--up:#2ee59d;--down:#ff5c6c;--accent:#a78bfa;--warn:#fbbf24;--ce:#22d3ee;--pe:#ff5c6c;--nifty:#60a5fa;--sensex:#fbbf24;--shadow:0 1px 0 rgba(255,255,255,.03) inset,0 10px 30px rgba(0,0,0,.45);color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:0 16px}
+:root[data-theme="dark"] body,:root[data-theme="midnight"] body{background:radial-gradient(1100px 520px at 72% -8%,rgba(167,139,250,.10),transparent 70%),radial-gradient(900px 480px at 8% 108%,rgba(34,211,238,.06),transparent 70%),var(--bg);background-attachment:fixed}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) body{background:radial-gradient(1100px 520px at 72% -8%,rgba(167,139,250,.10),transparent 70%),radial-gradient(900px 480px at 8% 108%,rgba(34,211,238,.06),transparent 70%),var(--bg);background-attachment:fixed}}
+main{max-width:1500px;margin:0 auto;padding:16px 0 40px}
+.pos{color:var(--up)}.neg{color:var(--down)}.dim{color:var(--muted)}.warnc{color:var(--warn)}
+.top{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:flex-end;justify-content:space-between;margin-bottom:12px}
+.top h1{margin:0;font-size:20px}.top .sub{color:var(--muted);font-size:12px;margin-top:2px}
+.filters{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+select,input{border:1px solid var(--border);background:var(--panel);color:var(--text);border-radius:9px;padding:6px 10px;font:inherit;font-size:13px;min-width:0;max-width:100%}
+.seg{display:inline-flex;border:1px solid var(--border);border-radius:9px;overflow:hidden}
+.seg button{border:0;background:transparent;color:var(--muted);padding:6px 11px;font:600 12px var(--mono);letter-spacing:.4px;text-transform:uppercase;cursor:pointer}
+.seg button.on{background:var(--accent);color:#fff}
+.btn{border:1px solid var(--border);background:var(--panel);color:var(--text);border-radius:9px;padding:6px 12px;font:inherit;font-size:13px;cursor:pointer}
+.btn:hover{border-color:var(--accent)}
+.panel{background:var(--panel);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow);margin-bottom:14px;min-width:0}
+.ph{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:baseline;justify-content:space-between;padding:11px 14px;border-bottom:1px solid var(--border)}
+.ph h2{margin:0;font:800 12px var(--mono);letter-spacing:1.2px;text-transform:uppercase;display:flex;gap:8px;align-items:center}
+.ph h2::before{content:"";width:3px;height:14px;border-radius:2px;background:var(--accent)}
+.ph .note{color:var(--muted);font-size:12px}
+.ph .net{font-size:22px;font-weight:800;font-variant-numeric:tabular-nums}
+.pb{padding:12px 14px}
+.label{font:700 10px var(--mono);letter-spacing:.9px;text-transform:uppercase;color:var(--muted)}
+/* five headline tiles */
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:10px}
+.tile{background:var(--soft);border:1px solid var(--border);border-radius:12px;min-width:0}
+.tile .th{padding:10px 12px 8px;border-bottom:1px solid var(--border)}
+.tile .th .label{display:block}.tile .th b{display:block;font-size:24px;font-weight:800;font-variant-numeric:tabular-nums;margin-top:2px}
+.tile .th small{color:var(--muted);font-size:12px}
+.tile.res .label{color:var(--up)}.tile.side .label{color:var(--ce)}.tile.hl .label{color:var(--down)}.tile.cap .label{color:var(--warn)}
+.kv{list-style:none;margin:0;padding:6px 12px 10px;font-size:12.5px}
+.kv li{display:flex;justify-content:space-between;gap:10px;padding:3px 0;border-bottom:1px dashed color-mix(in srgb,var(--border) 70%,transparent)}
+.kv li:last-child{border-bottom:0}.kv li span{color:var(--muted)}.kv li b{font-variant-numeric:tabular-nums;text-align:right}
+.kv h5{margin:6px 0 2px;font:800 11px var(--mono);letter-spacing:.8px}
+/* equity curve */
+.curve{width:100%;height:220px;display:block}
+.curvecap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px 14px;font:12px var(--mono);color:var(--muted);margin-top:6px}
+/* how far each trade ran */
+.sum4{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:10px}
+.sum4 b{display:block;font-size:20px;font-weight:800;font-variant-numeric:tabular-nums}.sum4 small{color:var(--muted);font-size:11.5px}
+.ranrow{display:grid;grid-template-columns:44px 1fr 96px;gap:10px;align-items:center;font:12px var(--mono);padding:3px 0}
+.rantrack{position:relative;height:8px}
+.rantrack .mid{position:absolute;left:50%;top:-3px;bottom:-3px;width:1px;background:var(--border)}
+.rantrack .neg,.rantrack .peak{position:absolute;top:2px;height:4px;border-radius:3px}
+.rantrack .neg{background:var(--down);opacity:.8}.rantrack .peak{background:var(--up);opacity:.55}
+.rantrack .tick{position:absolute;top:-3px;width:3px;height:14px;border-radius:2px;transform:translateX(-50%);background:var(--text)}
+.ranrow .v{text-align:right;font-variant-numeric:tabular-nums}
+/* by hour */
+.hours{display:flex;gap:6px;align-items:flex-end;min-height:150px;overflow-x:auto;padding-top:6px}
+.hour{flex:1 1 0;min-width:64px;display:flex;flex-direction:column;align-items:stretch;justify-content:flex-end;text-align:center;font:11px var(--mono);color:var(--muted)}
+.hour i{display:block;border-radius:6px 6px 2px 2px;min-height:3px}.hour i.pos{background:var(--up)}.hour i.neg{background:var(--down)}
+.hour b{font-size:12px;margin-top:4px}
+/* day by day */
+.days{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,270px),1fr));gap:10px}
+.day{background:var(--soft);border:1px solid var(--border);border-left:3px solid var(--border);border-radius:12px;padding:10px 12px;font-size:12px}
+.day.up{border-left-color:var(--up)}.day.down{border-left-color:var(--down)}
+.day .dh{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.day .dh b{font-size:13px}.day .dh .p{font-size:20px;font-weight:800;font-variant-numeric:tabular-nums}
+.day .ds{display:flex;justify-content:space-between;color:var(--muted);margin-top:2px}
+.daybar{position:relative;height:6px;border-radius:4px;background:var(--panel);margin:10px 0 6px}
+.daybar i{position:absolute;top:0;bottom:0;border-radius:4px}
+.daybar .z{position:absolute;top:-3px;bottom:-3px;width:1px;background:var(--muted)}
+.daybar .f{position:absolute;top:-4px;width:3px;height:14px;border-radius:2px;transform:translateX(-50%);background:var(--text)}
+.day .dl{display:flex;justify-content:space-between;gap:6px;font-variant-numeric:tabular-nums}
+/* what ended them */
+.reason{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;padding:6px 0;border-bottom:1px solid var(--border);font-size:12.5px}
+.reason:last-child{border-bottom:0}.reason .rb{grid-column:1/-1;height:4px;border-radius:3px;background:var(--panel)}
+.reason .rb i{display:block;height:100%;border-radius:3px}
+/* edge cards */
+.lev{display:grid;grid-template-columns:minmax(150px,200px) 1fr;gap:12px 18px;align-items:center}
+.lev .big{font-size:38px;font-weight:900;color:var(--accent);line-height:1}
+.levbar{display:grid;grid-template-columns:70px 1fr 80px;gap:8px;align-items:center;font:12px var(--mono);margin:4px 0}
+.levbar .t{height:8px;border-radius:5px;background:var(--soft);overflow:hidden}.levbar .t i{display:block;height:100%;border-radius:5px}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,210px),1fr));gap:10px}
+.ec{background:var(--soft);border:1px solid var(--border);border-left:3px solid var(--border);border-radius:12px;padding:10px 12px;font-size:12px;min-width:0}
+.ec.up{border-left-color:var(--up)}.ec.down{border-left-color:var(--down)}
+.ec .eh{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.ec .eh b{font:800 13px var(--mono)}.ec .eh .p{font-size:17px;font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap}
+.ec .share{height:4px;border-radius:3px;background:var(--panel);margin:7px 0}.ec .share i{display:block;height:100%;border-radius:3px}
+.ec .three{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin:4px 0 8px}
+.ec .three span{display:block;font:700 9.5px var(--mono);letter-spacing:.7px;color:var(--muted)}.ec .three b{font-variant-numeric:tabular-nums}
+.split{display:flex;height:4px;border-radius:3px;overflow:hidden;background:var(--panel);margin-bottom:8px}
+.split i{display:block;height:100%}.split .c{background:var(--ce)}.split .p{background:var(--pe)}
+.tags{display:flex;flex-wrap:wrap;gap:4px}
+.tag{border-radius:999px;padding:1px 8px;font:600 11px var(--mono);border:1px solid var(--border);color:var(--muted);white-space:nowrap}
+.tag.ce{color:var(--ce);border-color:color-mix(in srgb,var(--ce) 45%,var(--border))}
+.tag.pe{color:var(--pe);border-color:color-mix(in srgb,var(--pe) 45%,var(--border))}
+.tag.k{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 45%,var(--border))}
+.foot{color:var(--muted);font-size:12px;margin-top:10px}
+.openrow{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;padding:7px 0;border-bottom:1px solid var(--border);font-size:12.5px}
+.openrow:last-child{border-bottom:0}
+.pill{border-radius:6px;padding:1px 7px;font:700 11px var(--mono);border:1px solid var(--border)}
+.pill.ce{color:var(--ce);border-color:var(--ce)}.pill.pe{color:var(--pe);border-color:var(--pe)}
+.empty{padding:30px;text-align:center;color:var(--muted)}
+.err{color:var(--down);font-size:13px}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:14px}
+@media print{body{padding:0}#app-nav,.filters{display:none!important}body.has-app-nav{padding-left:0!important}.panel{break-inside:avoid}}
+</style>
+</head>
+<body>
+<main>
+  <div class="top">
+    <div><h1>The record</h1><div class="sub" id="sub">Results across days, from the trade log</div></div>
+    <div class="filters">
+      <select id="strategy" aria-label="Strategy"><option value="">All strategies</option></select>
+      <div class="seg" id="mode" role="tablist" aria-label="Mode"><button type="button" data-v="live">Live</button><button type="button" data-v="paper">Paper</button></div>
+      <div class="seg" id="range" aria-label="Date range"><button type="button" data-v="1">Today</button><button type="button" data-v="7">7D</button><button type="button" data-v="30">30D</button><button type="button" data-v="all">All</button></div>
+      <button type="button" class="btn" id="print" title="Print or save as PDF">PDF</button>
+    </div>
+  </div>
+  <div id="out"><div class="empty">Loading…</div></div>
+</main>
+<script>
+(function(){
+'use strict';
+function $(id){return document.getElementById(id)}
+function esc(v){return String(v==null?'':v).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+function num(v){if(v===null||v===undefined||v==='')return null;var n=Number(v);return Number.isFinite(n)?n:null}
+function inr(v,d){var n=num(v);if(n===null)return '—';return (n<0?'-':'')+'₹'+Math.abs(n).toLocaleString('en-IN',{minimumFractionDigits:d||0,maximumFractionDigits:d||0})}
+function sgn(v,d){var n=num(v);if(n===null)return '—';return (n>0?'+':'')+inr(n,d)}
+function short(v){var n=num(v);if(n===null)return '—';var a=Math.abs(n),s=n<0?'-':'';return s+'₹'+(a>=1e7?(a/1e7).toFixed(2)+'Cr':a>=1e5?(a/1e5).toFixed(2)+'L':a>=1e3?(a/1e3).toFixed(1)+'k':a.toFixed(0))}
+function cls(v){var n=num(v);return n===null||n===0?'':(n>0?'pos':'neg')}
+function pct(v,d){var n=num(v);return n===null?'—':n.toFixed(d==null?0:d)+'%'}
+function hhmm(iso){if(!iso)return '—';var d=new Date(iso);return isNaN(d)?'—':d.toLocaleTimeString('en-GB',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit'})}
+function dayName(day){var d=new Date(day+'T12:00:00+05:30');return isNaN(d)?day:d.toLocaleDateString('en-GB',{timeZone:'Asia/Kolkata',weekday:'short',day:'numeric',month:'short'})}
+function istDate(offsetDays){var d=new Date(Date.now()-offsetDays*86400000);return d.toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'})}
+function store(k,v){try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch(e){return null}}
+(function(){var t=store('algo-theme');if(t==='light'||t==='dark'||t==='midnight')document.documentElement.setAttribute('data-theme',t)})();
+
+var params=new URLSearchParams(location.search);
+var state={strategy:params.get('strategy')||'',mode:(params.get('mode')||store('record-mode')||'live'),range:params.get('range')||store('record-range')||'all'};
+if(['live','paper'].indexOf(state.mode)<0)state.mode='live';
+if(['1','7','30','all'].indexOf(state.range)<0)state.range='all';
+var names={},data=null;
+var BUILTIN={EXISTING:'Nifty Quick Scalp',SENSEX_EXISTING:'Sensex Quick Scalp',NIFTY_INDEX_CONSENSUS:'Nifty Supertrend (N2)',
+  SENSEX_INDEX_CONSENSUS:'Sensex ST',NIFTY_MA_CROSSOVER:'Nifty MA',SENSEX_MA_CROSSOVER:'Sensex MA',NIFTY_VWMA:'Nifty VWMA',SENSEX_VWMA:'Sensex VWMA',
+  NIFTY_SUPERTREND:'Nifty Supertrend',SENSEX_SUPERTREND:'Sensex Supertrend',NIFTY_ST_ARM:'Nifty ST arm'};
+function nameOf(id){return names[id]||BUILTIN[id]||id}
+
+function syncControls(){
+  Array.prototype.forEach.call($('mode').children,function(b){b.className=b.getAttribute('data-v')===state.mode?'on':''});
+  Array.prototype.forEach.call($('range').children,function(b){b.className=b.getAttribute('data-v')===state.range?'on':''});
+  var q=new URLSearchParams();if(state.strategy)q.set('strategy',state.strategy);q.set('mode',state.mode);q.set('range',state.range);
+  history.replaceState(null,'','/record?'+q.toString());
+}
+$('mode').addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;state.mode=b.getAttribute('data-v');store('record-mode',state.mode);state.strategy='';load()});
+$('range').addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;state.range=b.getAttribute('data-v');store('record-range',state.range);load()});
+$('strategy').addEventListener('change',function(){state.strategy=this.value;load()});
+$('print').addEventListener('click',function(){window.print()});
+
+fetch('/api/status',{cache:'no-store'}).then(function(r){return r.ok?r.json():{}}).then(function(s){
+  (s.deployments||[]).forEach(function(row){if(row.deployment&&row.deployment.name)names[row.strategy_id]=row.deployment.name});
+  if(data)render(data);
+}).catch(function(){});
+
+var seq=0;
+function load(){
+  syncControls();
+  var q=new URLSearchParams({execution_mode:state.mode});
+  if(state.strategy)q.set('strategy_id',state.strategy);
+  if(state.range!=='all')q.set('start',istDate(Number(state.range)-1));
+  var mine=++seq;$('out').style.opacity='.55';
+  fetch('/api/record?'+q.toString(),{cache:'no-store'}).then(function(r){return r.json().then(function(b){return {ok:r.ok,b:b}})}).then(function(res){
+    if(mine!==seq)return;$('out').style.opacity='';
+    if(!res.ok||!res.b.ok){$('out').innerHTML='<div class="panel pb err">'+esc(res.b.error||'The record is unavailable')+'</div>';return}
+    data=res.b;render(data);
+  }).catch(function(){if(mine===seq){$('out').style.opacity='';$('out').innerHTML='<div class="panel pb err">The record is unavailable</div>'}});
+}
+
+function pickerHtml(list){
+  return '<option value="">All '+esc(state.mode)+' strategies</option>'+list.map(function(s){
+    return '<option value="'+esc(s.strategy_id)+'"'+(s.strategy_id===state.strategy?' selected':'')+'>'+esc(nameOf(s.strategy_id))+' · '+s.trades+' trade'+(s.trades===1?'':'s')+'</option>'}).join('');
+}
+function kv(rows){return '<ul class="kv">'+rows.map(function(r){return r[0]==='h'?'<h5 style="color:'+r[2]+'">'+esc(r[1])+'</h5>':'<li><span>'+esc(r[0])+'</span><b class="'+(r[2]||'')+'">'+r[1]+'</b></li>'}).join('')+'</ul>'}
+function tile(kind,label,head,small,rows){return '<div class="tile '+kind+'"><div class="th"><span class="label">'+label+'</span><b class="'+(head[1]||'')+'">'+head[0]+'</b><small>'+small+'</small></div>'+kv(rows)+'</div>'}
+function wl(s){return s.trades+' ('+s.wins+'W / '+s.losses+'L)'}
+function hold(m){var n=num(m);if(n===null)return '—';return n>=60?Math.floor(n/60)+'h '+Math.round(n%60)+'m':n.toFixed(0)+'m'}
+
+function render(d){
+  $('strategy').innerHTML=pickerHtml(d.strategies||[]);
+  var r=d.result,s=d.session,hl=d.high_low,cap=d.capital,ce=d.sides.ce,pe=d.sides.pe;
+  var who=state.strategy?nameOf(state.strategy):'All '+state.mode+' strategies';
+  $('sub').innerHTML=esc(who)+(s.started?' · since '+esc(s.started.slice(0,10))+' · '+s.traded_days+' trading day'+(s.traded_days===1?'':'s'):'')+(d.truncated?' · <span class="warnc">first 5,000 trades only</span>':'');
+  if(!r.trades&&!r.open_legs){$('out').innerHTML='<div class="panel empty">No '+esc(state.mode)+' trades in this range.</div>';return}
+  var openNote=r.open_legs?' + '+r.open_legs+' open leg'+(r.open_legs===1?'':'s'):'';
+  var html='<section class="panel"><div class="ph"><h2>The record <span class="dim" style="font-weight:600;text-transform:none;letter-spacing:0">'+esc(who)+'</span></h2>'+
+    '<span class="note">'+r.trades+' trades · '+pct(r.win_rate)+' win · booked '+esc(sgn(r.booked))+openNote+'</span><span class="net '+cls(r.booked)+'">'+esc(sgn(r.booked))+'</span></div><div class="pb"><div class="tiles">'+
+    tile('ses','Session',[s.traded_days+'d'],'traded since '+esc(s.first_day||'—'),[
+      ['started',esc((s.started||'').replace('T',' ').slice(0,19))],['running for',s.running_days+' day'+(s.running_days===1?'':'s')],
+      ['traded on',s.traded_days+' day'+(s.traded_days===1?'':'s')],['mode',esc(state.mode.toUpperCase())],['last trading day',esc(s.last_day||'—')]])+
+    tile('res','Result',[esc(sgn(r.booked)),cls(r.booked)],'booked'+openNote,[
+      ['booked (closed trades)',esc(sgn(r.booked)),cls(r.booked)],['trades',wl(r)],['win rate',pct(r.win_rate,1),cls((num(r.win_rate)||0)-50)],
+      ['profit factor',r.profit_factor==null?'—':r.profit_factor.toFixed(2),r.profit_factor==null?'':(r.profit_factor>=1?'pos':'neg')],
+      ['expectancy / trade',esc(sgn(r.expectancy)),cls(r.expectancy)],['avg win / loss',esc(inr(r.avg_win))+' / '+esc(inr(r.avg_loss))],
+      ['best / worst',esc(sgn(r.best))+' / '+esc(sgn(r.worst))],['avg hold',hold(r.avg_hold_minutes)],
+      ['longest win / loss run',r.longest_win_run+'W / '+r.longest_loss_run+'L']])+
+    tile('side','CE vs PE',[ce.trades+' / '+pe.trades],'CE trades / PE trades',[
+      ['h','CE','var(--ce)'],['trades',wl(ce)],['win rate',pct(ce.win_rate,1)],['net',esc(sgn(ce.net)),cls(ce.net)],
+      ['h','PE','var(--pe)'],['trades',wl(pe)],['win rate',pct(pe.win_rate,1)],['net',esc(sgn(pe.net)),cls(pe.net)]])+
+    tile('hl','High / Low',[esc(inr(hl.max_drawdown)),'neg'],'worst fall from a peak',[
+      ['peak equity',esc(sgn(hl.peak_equity)),cls(hl.peak_equity)],['trough equity',esc(sgn(hl.trough_equity)),cls(hl.trough_equity)],
+      ['max drawdown',esc(inr(hl.max_drawdown)),'neg'],['best day',esc(sgn(hl.best_day)),cls(hl.best_day)],['worst day',esc(sgn(hl.worst_day)),cls(hl.worst_day)],
+      ['best intraday high',esc(sgn(hl.best_intraday_high)),cls(hl.best_intraday_high)],['worst intraday low',esc(sgn(hl.worst_intraday_low)),cls(hl.worst_intraday_low)],
+      ['green / red days',hl.green_days+' / '+hl.red_days]])+
+    tile('cap','Capital',[esc(inr(cap.peak_deployed))],'most ever in the market at once',[
+      ['peak deployed',esc(inr(cap.peak_deployed))],['return on that',pct(cap.return_pct,2),cls(cap.return_pct)],
+      ['avg per leg',esc(inr(cap.avg_per_leg))],['turnover',esc(inr(cap.turnover))]])+
+    '</div></div></section>';
+  html+='<section class="panel"><div class="ph"><h2>Equity curve</h2><span class="note">running total after each closed trade</span></div><div class="pb">'+curveSvg(d.equity,hl)+'</div></section>';
+  html+='<div class="two">'+ranHtml(d.ran)+hoursHtml(d.by_hour)+'</div>';
+  html+='<section class="panel"><div class="ph"><h2>Day by day</h2><span class="note">'+d.days.length+' day'+(d.days.length===1?'':'s')+(d.days.length>60?' · latest 60':'')+'</span></div><div class="pb"><div class="days">'+d.days.slice(0,60).map(dayHtml).join('')+'</div></div></section>';
+  html+='<section class="panel"><div class="ph"><h2>What ended them</h2><span class="note">exit reasons</span></div><div class="pb">'+reasonsHtml(d.exit_reasons)+'</div></section>';
+  html+=edgeHtml(d.edge);
+  if(r.open&&r.open.length)html+='<section class="panel"><div class="ph"><h2>Still open</h2></div><div class="pb">'+r.open.map(function(t){var c=t.side==='CALL';
+    return '<div class="openrow"><span class="dim">'+hhmm(t.entered)+'</span><span class="pill '+(c?'ce':'pe')+'">'+(c?'CE':'PE')+'</span><b>'+esc(t.symbol)+'</b><span class="dim">in ₹'+num(t.entry).toFixed(2)+' · '+t.quantity+' qty</span>'+(state.strategy?'':'<span class="dim">'+esc(nameOf(t.strategy_id))+'</span>')+'</div>'}).join('')+'</div></section>';
+  $('out').innerHTML=html;
+}
+
+function curveSvg(points,hl){
+  if(!points.length)return '<div class="empty">No closed trades yet</div>';
+  var W=1000,H=220,P=14,vals=[0].concat(points.map(function(p){return p.value})),mx=Math.max.apply(null,vals),mn=Math.min.apply(null,vals);
+  if(mx===mn){mx+=1;mn-=1}
+  var x=function(i){return P+(W-2*P)*i/Math.max(1,vals.length-1)},y=function(v){return P+(H-2*P)*(mx-v)/(mx-mn)};
+  var line=vals.map(function(v,i){return (i?'L':'M')+x(i).toFixed(1)+','+y(v).toFixed(1)}).join(' ');
+  var last=vals[vals.length-1],col=last>=0?'var(--up)':'var(--down)';
+  var area=line+' L'+x(vals.length-1).toFixed(1)+','+y(0).toFixed(1)+' L'+x(0).toFixed(1)+','+y(0).toFixed(1)+' Z';
+  var dot=function(i,c){return '<circle cx="'+x(i).toFixed(1)+'" cy="'+y(vals[i]).toFixed(1)+'" r="5" fill="'+c+'"/>'};
+  var svg='<svg class="curve" viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none" role="img" aria-label="Equity curve">'+
+    '<line x1="'+P+'" x2="'+(W-P)+'" y1="'+y(0).toFixed(1)+'" y2="'+y(0).toFixed(1)+'" stroke="var(--border)" stroke-dasharray="4 4"/>'+
+    '<path d="'+area+'" fill="'+col+'" opacity=".10"/><path d="'+line+'" fill="none" stroke="'+col+'" stroke-width="2.2" vector-effect="non-scaling-stroke"/>'+
+    (hl.peak_trade?dot(hl.peak_trade,'var(--up)'):'')+(hl.trough_trade?dot(hl.trough_trade,'var(--down)'):'')+dot(vals.length-1,col)+'</svg>';
+  return svg+'<div class="curvecap"><span><span class="pos">● peak '+esc(sgn(hl.peak_equity))+'</span>'+(hl.peak_trade?' trade '+hl.peak_trade:'')+
+    ' · <span class="neg">● trough '+esc(sgn(hl.trough_equity))+'</span>'+(hl.trough_trade?' trade '+hl.trough_trade:'')+'</span><span>now <b class="'+cls(last)+'">'+esc(sgn(last))+'</b> after '+points.length+' trade'+(points.length===1?'':'s')+'</span></div>';
+}
+function ranHtml(ran){
+  var head='<section class="panel"><div class="ph"><h2>How far each trade ran</h2><span class="note">entry → best point, with where it closed · '+ran.covered+' of '+ran.of+' trades have a recorded high</span></div><div class="pb">';
+  if(!ran.covered)return head+'<div class="empty">No closed trade in this range has a recorded option high. Open a trade from the dashboard for its full autopsy.</div></div></section>';
+  var worstLoss=Math.min.apply(null,ran.trades.map(function(t){return t.pnl}).concat([0]));
+  var mx=Math.max.apply(null,ran.trades.map(function(t){return Math.max(t.peak_profit,Math.abs(t.pnl))}).concat([1]));
+  var at=function(v){return 50+v/mx*50};
+  var row=function(t){
+    var negW=t.pnl<0?Math.abs(t.pnl)/mx*50:0;
+    return '<div class="ranrow"><span style="color:'+(/^CE/.test(t.label)?'var(--ce)':'var(--pe)')+'">'+esc(t.label)+'</span><div class="rantrack"><span class="mid"></span>'+
+      (negW?'<span class="neg" style="left:'+(50-negW).toFixed(1)+'%;width:'+negW.toFixed(1)+'%"></span>':'')+
+      '<span class="peak" style="left:50%;width:'+(t.peak_profit/mx*50).toFixed(1)+'%"></span><span class="tick" style="left:'+at(t.pnl).toFixed(1)+'%" title="closed '+esc(sgn(t.pnl))+' · peak '+esc(sgn(t.peak_profit))+'"></span></div>'+
+      '<span class="v '+cls(t.pnl)+'">'+esc(sgn(t.pnl))+'</span></div>'};
+  // The latest 15 trades stay visible; older ones fold away so the panel keeps its height.
+  var latest=ran.trades.slice(-15),older=ran.trades.slice(0,-15);
+  var rows=(older.length?'<details class="older"><summary class="dim" style="cursor:pointer;font-size:12px;margin-bottom:4px">Show '+older.length+' older trade'+(older.length===1?'':'s')+'</summary>'+older.map(row).join('')+'</details>':'')+latest.map(row).join('');
+  return head+'<div class="sum4"><div><span class="label">Available at peak</span><b class="pos">'+esc(inr(ran.available))+'</b><small>sum of every trade at its best moment</small></div>'+
+    '<div><span class="label">Actually booked</span><b class="'+cls(ran.booked)+'">'+esc(sgn(ran.booked))+'</b><small>what the exits kept</small></div>'+
+    '<div><span class="label">Given back</span><b class="warnc">'+esc(inr(ran.given_back))+'</b><small>the gap the exit rule cost</small></div>'+
+    '<div><span class="label">Worst close</span><b class="neg">'+esc(sgn(worstLoss))+'</b><small>deepest closed loss shown</small></div></div>'+rows+
+    '<div class="foot">Green: how far it ran in profit. Tick: where it closed. Red: a closed loss. Lows inside a trade are in each trade\'s autopsy on the dashboard.</div></div></section>';
+}
+function hoursHtml(hours){
+  var head='<section class="panel"><div class="ph"><h2>When it made money</h2><span class="note">by entry hour</span></div><div class="pb">';
+  if(!hours.length)return head+'<div class="empty">No closed trades</div></div></section>';
+  var mx=Math.max.apply(null,hours.map(function(h){return Math.abs(h.net)}).concat([1]));
+  return head+'<div class="hours">'+hours.map(function(h){
+    return '<div class="hour"><i class="'+(h.net>=0?'pos':'neg')+'" style="height:'+Math.max(3,Math.abs(h.net)/mx*120).toFixed(0)+'px"></i><b class="'+cls(h.net)+'">'+esc(short(h.net))+'</b><span>'+String(h.hour).padStart(2,'0')+':00</span><span>'+h.trades+'T · '+h.wins+'W</span></div>'}).join('')+'</div></div></section>';
+}
+function dayHtml(d){
+  var lo=Math.min(0,d.low),hi=Math.max(0,d.high),span=hi-lo||1,at=function(v){return (v-lo)/span*100};
+  return '<div class="day '+(d.pnl>0?'up':d.pnl<0?'down':'')+'"><div class="dh"><b>'+esc(dayName(d.date))+' <span class="dim" style="font-weight:500">'+hhmm(d.first)+'–'+hhmm(d.last)+'</span></b><span class="p '+cls(d.pnl)+'">'+esc(sgn(d.pnl))+'</span></div>'+
+    '<div class="ds"><span>'+d.trades+'T <span class="pos">'+d.wins+'W</span> / <span class="neg">'+d.losses+'L</span> '+pct(d.win_rate)+'</span><span>cum '+esc(sgn(d.cumulative))+'</span></div>'+
+    '<div class="daybar"><i style="left:'+at(d.low).toFixed(1)+'%;width:'+(at(0)-at(d.low)).toFixed(1)+'%;background:var(--down);opacity:.7"></i><i style="left:'+at(0).toFixed(1)+'%;width:'+(at(d.high)-at(0)).toFixed(1)+'%;background:var(--up);opacity:.7"></i>'+
+    '<span class="z" style="left:'+at(0).toFixed(1)+'%"></span><span class="f" style="left:'+at(d.pnl).toFixed(1)+'%" title="closed the day at '+esc(sgn(d.pnl))+'"></span></div>'+
+    '<div class="dl"><span class="neg">low '+esc(sgn(d.low))+'</span><span class="warnc">gave back '+esc(inr(d.gave_back))+'</span><span class="pos">high '+esc(sgn(d.high))+'</span></div></div>';
+}
+function reasonsHtml(rows){
+  if(!rows.length)return '<div class="empty">No closed trades</div>';
+  var mx=Math.max.apply(null,rows.map(function(r){return Math.abs(r.net)}).concat([1]));
+  return rows.map(function(r){return '<div class="reason"><span><b>'+esc(r.reason)+'</b> <span class="dim">· '+r.trades+' trade'+(r.trades===1?'':'s')+' · '+r.wins+'W · '+pct(r.win_rate)+'</span></span><b class="'+cls(r.net)+'">'+esc(sgn(r.net))+'</b>'+
+    '<div class="rb"><i style="width:'+Math.max(1,Math.abs(r.net)/mx*100).toFixed(1)+'%;background:'+(r.net>=0?'var(--up)':'var(--down)')+'"></i></div></div>'}).join('');
+}
+function edgeCard(title,c,mx){
+  var total=c.ce_trades+c.pe_trades||1;
+  return '<div class="ec '+(c.net>0?'up':c.net<0?'down':'')+'"><div class="eh"><b>'+esc(title)+'</b><span class="p '+cls(c.net)+'">'+esc(sgn(c.net))+'</span></div>'+
+    '<div class="share"><i style="width:'+Math.max(2,Math.abs(c.net)/mx*100).toFixed(1)+'%;background:'+(c.net>=0?'var(--up)':'var(--down)')+'"></i></div>'+
+    '<div class="three"><div><span>TRADES</span><b>'+c.trades+'</b></div><div><span>WIN</span><b class="warnc">'+pct(c.win_rate)+'</b></div><div><span>PER TRADE</span><b class="'+cls(c.per_trade)+'">'+esc(sgn(c.per_trade))+'</b></div></div>'+
+    '<div class="split" title="'+c.ce_trades+' CE / '+c.pe_trades+' PE"><i class="c" style="width:'+(c.ce_trades/total*100).toFixed(1)+'%"></i><i class="p" style="width:'+(c.pe_trades/total*100).toFixed(1)+'%"></i></div>'+
+    '<div class="tags"><span class="tag ce">CE '+esc(short(c.ce_net))+'</span><span class="tag pe">PE '+esc(short(c.pe_net))+'</span>'+
+    (c.capture!=null?'<span class="tag k" title="premium points per index point in the trade\'s favour, over '+c.index_covered+' trades with index levels">capture '+c.capture+'</span>':'')+
+    (c.prem_per_point!=null?'<span class="tag k" title="premium moved per index point, entry to exit">prem/pt '+c.prem_per_point+'</span>':'')+'</div></div>';
+}
+function edgeHtml(e){
+  var lev=e.leverage,html='';
+  html+='<section class="panel"><div class="ph"><h2>Leverage — premium vs index</h2><span class="note">'+lev.trades+' trade'+(lev.trades===1?'':'s')+' with both index levels recorded</span></div><div class="pb">';
+  if(lev.multiplier==null)html+='<div class="empty">Index levels at entry and exit are recorded from 17 Nov 2026; no trade in this range has both.</div>';
+  else{var mxp=Math.max(lev.abs_premium_pct,lev.abs_index_pct)||1;
+    html+='<div class="lev"><div><span class="label">Avg move multiplier</span><div class="big">'+lev.multiplier+'×</div><span class="dim" style="font-size:12px">premium % per index %</span></div><div>'+
+      '<div class="levbar"><span class="label">Index</span><div class="t"><i style="width:'+Math.max(0.5,lev.abs_index_pct/mxp*100).toFixed(2)+'%;background:var(--ce)"></i></div><b style="text-align:right">'+lev.abs_index_pct.toFixed(3)+'%</b></div>'+
+      '<div class="levbar"><span class="label">Premium</span><div class="t"><i style="width:'+Math.max(0.5,lev.abs_premium_pct/mxp*100).toFixed(2)+'%;background:var(--accent)"></i></div><b style="text-align:right">'+lev.abs_premium_pct.toFixed(2)+'%</b></div>'+
+      '<div class="foot" style="margin-top:6px">On average the index moved '+lev.abs_index_pct.toFixed(3)+'% entry to exit and the premium moved '+lev.abs_premium_pct.toFixed(2)+'%. That multiplier is what an option buys — and it cuts both ways on the losers. Signed averages: index '+(lev.index_pct>0?'+':'')+lev.index_pct+'%, premium '+(lev.premium_pct>0?'+':'')+lev.premium_pct+'%.</div></div></div>'}
+  html+='</div></section>';
+  var bmx=Math.max.apply(null,e.bands.map(function(b){return Math.abs(b.net)}).concat([1]));
+  html+='<section class="panel"><div class="ph"><h2>By entry premium</h2><span class="note">'+e.bands.length+' band'+(e.bands.length===1?'':'s')+'</span></div><div class="pb"><div class="cards">'+
+    e.bands.map(function(b){return edgeCard(b.band,b,bmx)}).join('')+'</div><div class="foot">Bucketed by what was paid for the contract. A ₹40 option is mostly time value and decays fast; a ₹300 one barely moves in percentage terms. No P&amp;L total shows this cut.</div></div></section>';
+  var smx=Math.max.apply(null,e.symbols.map(function(b){return Math.abs(b.net)}).concat([1]));
+  html+='<section class="panel"><div class="ph"><h2>By symbol</h2><span class="note">'+e.symbols.length+' symbol'+(e.symbols.length===1?'':'s')+'</span></div><div class="pb"><div class="cards">'+
+    e.symbols.map(function(b){return edgeCard(b.symbol,b,smx)}).join('')+'</div></div></section>';
+  return html;
+}
+load();
+})();
+</script>
+<script src="/assets/nav.js"></script>
+</body>
+</html>

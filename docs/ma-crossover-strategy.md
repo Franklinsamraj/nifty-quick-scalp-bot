@@ -1,8 +1,6 @@
 # MA Crossover Strategy
 
-The canonical Strategy 3 entry, re-entry, trailing, and exit rules are now kept
-in:
-
-- `docs/ma-crossover-entry-exit.md`
-
-Keep this file as a short pointer for older links.
+The maintained canonical specification is
+[Strategy 3 - EMA9 / SMA14 Multi-Timeframe Crossover](ma-crossover-entry-exit.md).
+It covers the complete entry matrix, alignment gates, staged re-entry targets
+and lots, the SL-only retrace rule, trailing modes, and operational safeguards.

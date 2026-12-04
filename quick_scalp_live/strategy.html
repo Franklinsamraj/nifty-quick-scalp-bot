@@ -1,0 +1,637 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Strategy Deployments</title>
+<style>
+:root{--bg:#f4f6fb;--panel:#fff;--soft:#f0f3fa;--text:#16213a;--muted:#6b7794;--border:#e1e6f2;--up:#16a34a;--down:#dc2626;--accent:#4f46e5;--warn:#b45309;--shadow:0 1px 2px rgba(20,30,60,.06),0 6px 20px rgba(20,30,60,.06);color-scheme:light}
+:root[data-theme="dark"],:root[data-theme="midnight"]{--bg:#0d1220;--panel:#151c2f;--soft:#1b2440;--text:#e6ebf7;--muted:#8f9bb8;--border:#263050;--up:#34d399;--down:#f87171;--accent:#818cf8;--warn:#fbbf24;--shadow:0 1px 2px rgba(0,0,0,.4),0 8px 24px rgba(0,0,0,.35);color-scheme:dark}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0d1220;--panel:#151c2f;--soft:#1b2440;--text:#e6ebf7;--muted:#8f9bb8;--border:#263050;--up:#34d399;--down:#f87171;--accent:#818cf8;--warn:#fbbf24;--shadow:0 1px 2px rgba(0,0,0,.4),0 8px 24px rgba(0,0,0,.35);color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:0 16px}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+.top{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;padding:16px 0 8px;max-width:1300px;margin:0 auto}
+.brand h1{margin:0;font-size:20px}.brand p{margin:2px 0 0;color:var(--muted);font-size:12px}
+nav{display:flex;flex-wrap:wrap;gap:8px}
+.btn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--border);background:var(--panel);color:var(--text);border-radius:10px;padding:7px 12px;font:inherit;font-size:13px;cursor:pointer;text-decoration:none}
+.btn:hover{border-color:var(--accent);text-decoration:none}.btn:disabled{opacity:.5;cursor:not-allowed}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}.btn.danger{color:var(--down);border-color:color-mix(in srgb,var(--down) 50%,var(--border))}
+.btn.armed{background:var(--down);border-color:var(--down);color:#fff}
+.pill{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:3px 10px;font-size:11px;font-weight:600;border:1px solid var(--border);background:var(--soft);color:var(--muted);white-space:nowrap}
+.pill i{width:7px;height:7px;border-radius:50%;background:var(--muted);display:inline-block}.pill.ok i{background:var(--up)}.pill.warn i{background:var(--warn)}
+.pill.paper{color:var(--accent)}
+main{max-width:1300px;margin:0 auto;padding-bottom:40px;display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-items:start}
+.panel{background:var(--panel);border:1px solid var(--border);border-radius:16px;box-shadow:var(--shadow);padding:16px;min-width:0}
+.panel h2{margin:0 0 4px;font-size:16px}.hint{color:var(--muted);font-size:12px;margin:0 0 12px}
+.notice{grid-column:1/-1;background:color-mix(in srgb,var(--warn) 12%,var(--panel));border:1px solid color-mix(in srgb,var(--warn) 45%,var(--border));border-radius:12px;padding:10px 14px;font-size:13px}
+.types{display:grid;gap:8px;margin-bottom:12px}
+.type{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--border);border-radius:12px;padding:10px 12px;cursor:pointer;background:var(--soft)}
+.type input{margin-top:3px}.type.on{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,var(--panel))}
+.type b{display:block}.type span{color:var(--muted);font-size:12px}
+label{display:block;font-size:12px;color:var(--muted);margin:10px 0 3px;font-weight:600}
+input[type=text],input[type=number],select{width:100%;border:1px solid var(--border);background:var(--panel);color:var(--text);border-radius:9px;padding:8px 10px;font:inherit}
+input:focus,select:focus{outline:2px solid color-mix(in srgb,var(--accent) 50%,transparent);border-color:var(--accent)}
+.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:0 12px}
+.field small{display:block;color:var(--muted);font-size:11px;margin-top:2px}
+.field label.chk{display:flex;gap:6px;align-items:flex-start;font-size:11.5px;color:var(--muted);font-weight:400;margin-top:4px;cursor:pointer}
+.field label.chk input{width:auto;margin:2px 0 0;flex:none}
+.mode{display:flex;gap:8px;margin:6px 0}
+.mode label{margin:0;display:flex;gap:6px;align-items:center;border:1px solid var(--border);border-radius:9px;padding:7px 10px;color:var(--text);font-weight:600;flex:1}
+.mode label.off{opacity:.5}
+.err{display:none;margin:10px 0 0;padding:8px 10px;border-radius:9px;background:color-mix(in srgb,var(--down) 12%,var(--panel));border:1px solid var(--down);font-size:13px}.err.on{display:block}
+.ok-msg{display:none;margin:10px 0 0;padding:8px 10px;border-radius:9px;background:color-mix(in srgb,var(--up) 12%,var(--panel));border:1px solid var(--up);font-size:13px}.ok-msg.on{display:block}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.dep{border:1px solid var(--border);border-radius:14px;padding:12px 14px;margin-bottom:12px;background:var(--panel)}
+.dep header{display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:flex-start}
+.dep h3{margin:0;font-size:15px}.dep .sub{color:var(--muted);font-size:12px}
+.tags{display:flex;gap:6px;flex-wrap:wrap}
+.kv{display:flex;flex-wrap:wrap;gap:4px 18px;margin:8px 0;font-size:13px}.kv span{color:var(--muted)}.kv b{font-variant-numeric:tabular-nums}
+.pos{color:var(--up)}.neg{color:var(--down)}
+.edit{display:none;margin-top:8px;border-top:1px dashed var(--border);padding-top:8px}.edit.on{display:block}
+.cap{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:6px}
+.empty{border:1px dashed var(--border);border-radius:14px;padding:24px;text-align:center;color:var(--muted)}
+details.retired{margin-top:10px;color:var(--muted)}details.retired summary{cursor:pointer;font-size:13px}
+details.retired div{padding:6px 0;font-size:13px}
+/* ---- page layout: portrait (one card per row) or landscape (a grid of cards) ---- */
+.layout{display:inline-flex;border:1px solid var(--border);border-radius:10px;overflow:hidden;background:var(--panel)}
+.layout button{border:0;background:transparent;color:var(--muted);padding:7px 12px;font:inherit;font-size:13px;font-weight:600;cursor:pointer;display:inline-flex;gap:7px;align-items:center}
+.layout button+button{border-left:1px solid var(--border)}
+.layout button.on{background:var(--accent);color:#fff}
+.layout svg{width:14px;height:14px}
+.phead{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px}
+.phead h2{margin:0}
+.nm{display:block}
+.autoname{border:1px dashed var(--border);border-radius:10px;padding:8px 10px;font-weight:700;font-size:13px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;min-height:20px}
+.dim{color:var(--muted);font-weight:400}
+/* reference for choosing a target: how far past trades went in their favour, by days to expiry */
+.mref{border:1px solid var(--border);border-radius:12px;padding:8px 10px;margin:10px 0;font-size:12.5px}
+.mref[hidden]{display:none}
+.mref h4{margin:0 0 4px;font-size:12px;text-transform:uppercase;letter-spacing:.5px;color:var(--muted)}
+.mref table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.mref{overflow-x:auto}
+.mref th,.mref td{text-align:right;padding:3px 4px;border-bottom:1px solid var(--border);white-space:nowrap}
+.mref th{white-space:normal;vertical-align:bottom}
+.mref th:first-child,.mref td:first-child{text-align:left}
+.mref th{font-size:11px;color:var(--muted);font-weight:600}
+.mref td.lo{color:var(--down,#e5484d)}.mref td.hi{color:var(--up,#22c55e)}
+.mref p{margin:6px 0 0;color:var(--muted);font-size:11.5px}
+.bi{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;padding:6px 0}
+.bi .btn{padding:4px 10px;font-size:12px}
+body.landscape .top,body.landscape main{max-width:none}
+body.landscape #list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,480px),1fr));gap:12px;align-items:start}
+body.landscape #list>.dtable,body.landscape #list>.empty{grid-column:1/-1}
+body.landscape .dep{margin-bottom:0}
+body.landscape .dep.editing{grid-column:1/-1}   /* a card being edited takes the full width */
+
+body.landscape .dep .actions{gap:6px;margin-top:10px}
+body.landscape .dep .actions .btn{padding:5px 9px;font-size:12.5px;border-radius:9px}
+/* ---- new deployment: a centred dialog, opened from "+ New deployment" ---- */
+dialog.dlg{border:0;padding:0;background:transparent;color:var(--text);width:min(1480px,calc(100vw - 40px));max-width:none;max-height:calc(100vh - 32px);overflow:visible}
+dialog.dlg::backdrop{background:rgba(5,8,18,.62);backdrop-filter:blur(2px)}
+.dlg .dpanel{display:flex;flex-direction:column;max-height:calc(100vh - 32px);padding:0;overflow:hidden}
+.dlg .dhead{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding:16px 20px 12px;border-bottom:1px solid var(--border)}
+.dlg .dhead h2{margin:0;font-size:18px}.dlg .dhead .hint{margin:4px 0 0}
+.dlg .x{border:1px solid var(--border);background:var(--soft);color:var(--muted);border-radius:9px;width:32px;height:32px;font-size:18px;line-height:1;cursor:pointer;flex:none}
+.dlg .x:hover{color:var(--text);border-color:var(--accent)}
+.dlg .dbody{overflow:auto;padding:14px 20px 18px}
+.dlg .step{font:700 11px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.8px;text-transform:uppercase;color:var(--muted);margin:6px 0 8px}
+.dlg .step b{color:var(--accent);margin-right:6px}
+.dlg .types{grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px}
+.dlg .type{padding:8px 10px}
+.dlg .type span{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.dlg .row2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start}
+.dlg .row2 .mref{margin:0}
+@media (max-width:1100px){.dlg .row2{grid-template-columns:1fr}}
+/* long help texts: two lines in the dialog, in full on hover or while the field has focus */
+.fgroup .field small,.fgroup .field .ht{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.fgroup .field:focus-within small,.fgroup .field:focus-within .ht{display:block;overflow:visible}
+.dlg .nm{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px;align-items:end;margin:0}
+.dlg .nm label{margin-top:0}
+.dlg .dfoot{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px 20px;border-top:1px solid var(--border);background:var(--soft)}
+.dlg .dfoot .err{flex:1 1 100%;margin:0 0 4px}
+.dlg .dfoot .sp{flex:1}
+.dlg .dfoot .note{color:var(--muted);font-size:12px}
+@media (max-width:700px){.dlg .nm{grid-template-columns:1fr}.dlg .dhead,.dlg .dbody,.dlg .dfoot{padding-left:14px;padding-right:14px}}
+.capr{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+#newOk{margin:0 0 10px}
+.pill.live{color:#fff;background:var(--down);border-color:var(--down)}
+.field.wide{grid-column:1/-1}
+/* settings sections side by side, newspaper style: up to three columns, short sections fill in
+   beside long ones; each section is a box with its heading on top and its fields two to a row */
+.fgroups{columns:3 360px;column-gap:14px}
+.fgroup{break-inside:avoid;display:block;border:1px solid var(--border);border-radius:12px;padding:8px 12px 12px;margin:0 0 14px;background:color-mix(in srgb,var(--soft) 45%,var(--panel))}
+.fgroup>h4{margin:2px 0 0;font:700 11px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.7px;text-transform:uppercase;color:var(--accent);display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+.fgroup>h4 small{font:400 11.5px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;letter-spacing:0;text-transform:none;color:var(--muted)}
+.fgroup .fields{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))!important}
+.fgroup .lad .lr{grid-template-columns:20px 1.3fr .9fr 1fr .8fr}
+.lad{display:grid;gap:6px;margin-top:2px}
+.lad .lr{display:grid;grid-template-columns:22px 1.2fr 1fr 1.1fr 1fr;gap:6px;align-items:center;font-size:12px}
+.lad .lr b{color:var(--muted)}
+.lad select,.lad input{padding:6px 7px!important;font-size:12px!important}
+.group{display:inline-flex;gap:6px;align-items:center;font-size:12px;color:var(--muted);margin-top:4px}
+.mode label.live-on{border-color:var(--down)}
+@media (max-width:520px){.lad .lr{grid-template-columns:20px 1fr 1fr}}
+/* ---- deployment filters and the cards / table switch ---- */
+.dfilters{display:flex;flex-direction:column;gap:8px;margin:0 0 12px}
+.drow{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.fchips{display:inline-flex;flex-wrap:wrap;border:1px solid var(--border);border-radius:10px;overflow:hidden;background:var(--panel)}
+.fchips button,.vswitch button{border:0;background:transparent;color:var(--muted);padding:6px 10px;font:600 12px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.3px;text-transform:uppercase;cursor:pointer;white-space:nowrap}
+.fchips button+button,.vswitch button+button{border-left:1px solid var(--border)}
+.fchips button b{color:var(--text);margin-left:4px}
+.fchips button.on,.vswitch button.on{background:var(--accent);color:#fff}.fchips button.on b{color:#fff}
+.vswitch{display:inline-flex;border:1px solid var(--border);border-radius:10px;overflow:hidden;margin-left:auto}
+.drow input[type=search],.drow select{width:auto;min-width:0;padding:6px 9px;font-size:12.5px;border-radius:9px;border:1px solid var(--border);background:var(--panel);color:var(--text);font-family:inherit}
+.drow input[type=search]{flex:1 1 180px;max-width:260px}
+.drow select{flex:0 1 auto;max-width:180px}
+.drow select.set{border-color:var(--accent);color:var(--accent)}
+.fact{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px;color:var(--muted)}
+.fact .fc{display:inline-flex;gap:6px;align-items:center;border:1px solid var(--accent);color:var(--text);border-radius:999px;padding:2px 4px 2px 10px;font-size:12px}
+.fact .fc b{font:700 10px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.6px;color:var(--muted)}
+.fact .fc button{border:0;background:var(--soft);color:var(--muted);border-radius:50%;width:18px;height:18px;line-height:18px;padding:0;cursor:pointer;font-size:12px}
+.fact .clear{border:0;background:transparent;color:var(--accent);cursor:pointer;font:inherit;font-size:12px;padding:2px 4px}
+.fact .count{margin-left:auto;font:600 12px ui-monospace,Menlo,Consolas,monospace}
+.dtable{overflow-x:auto;border:1px solid var(--border);border-radius:14px}
+.dtable table{width:100%;border-collapse:collapse;font-size:12.5px;min-width:880px}
+.dtable th{text-align:left;font:700 10px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.8px;text-transform:uppercase;color:var(--muted);padding:9px 10px;border-bottom:1px solid var(--border);background:var(--soft);white-space:nowrap}
+.dtable td{padding:8px 10px;border-bottom:1px solid var(--border);vertical-align:middle;font-variant-numeric:tabular-nums;white-space:nowrap}
+.dtable td:first-child{white-space:normal;min-width:180px}
+.dtable tr.editrow td{white-space:normal}
+.dtable tr:last-child td{border-bottom:0}
+.dtable td.n{text-align:right}
+.dtable td small{display:block;color:var(--muted);font-size:11px}
+.dtable .acts{display:flex;gap:5px;flex-wrap:nowrap}
+.dtable .acts .btn{padding:4px 9px;font-size:12px;border-radius:8px;white-space:nowrap}
+.dtable tr.editrow td{background:var(--soft);padding:10px 14px}
+.dtable tr.editrow .edit{margin-top:0;border-top:0;padding-top:0}
+</style>
+</head>
+<body>
+<div class="top">
+  <div class="brand"><h1>Strategies</h1><p>Run variations of your strategies side by side, each with its own parameters, in Live or Paper</p></div>
+  <nav>
+    <div class="layout" id="layout" role="group" aria-label="Page layout">
+      <button type="button" data-l="portrait" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="6" y="3" width="12" height="18" rx="2"/></svg>Portrait</button>
+      <button type="button" data-l="landscape" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"/></svg>Landscape</button>
+    </div>
+    <a class="btn primary" href="/updated">Dashboard</a>
+    <button class="btn" id="theme" type="button">Theme</button>
+  </nav>
+</div>
+<main>
+  <div class="notice"><b>Paper</b> variations use live market data with simulated fills and never place orders. <b>Live</b> variations place real orders: they need a confirmation, start paused, count toward the live P&amp;L lock, and are capped (<span id="liveCaps">5 live · 10 lots each</span>). Live N2 variations with identical entry settings share <b>one combined entry order</b> to save brokerage; each still gets its own position, stop and exit plan. Entry windows follow each strategy's built-in rules.</div>
+
+  <dialog class="dlg" id="newDlg" aria-labelledby="new-h">
+   <section class="panel dpanel" id="newPanel">
+    <div class="dhead"><div><h2 id="new-h">New deployment</h2>
+      <p class="hint">Pick a strategy and set its size, target and exits. The name is generated from the settings, every trade keeps a copy of them for reviews, and it starts paused so you can check it first.</p></div>
+      <button class="x" id="newClose" type="button" aria-label="Close">&times;</button></div>
+    <div class="dbody">
+      <div class="step"><b>1</b>Strategy</div>
+      <div class="types" id="types" role="radiogroup" aria-label="Strategy type"></div>
+      <div class="step"><b>2</b>Book and name</div>
+      <div class="row2"><div class="nm"><div><label>Name <small class="dim">set from the settings</small></label>
+      <div class="autoname" id="autoName" aria-live="polite">—</div></div>
+      <div><label>Mode</label>
+      <div class="mode" id="modeBox"><label><input type="radio" name="mode" value="paper" checked> Paper</label><label><input type="radio" name="mode" value="live"> Live <span class="pill live">real orders</span></label></div></div></div>
+      <div class="mref" id="moveRef" hidden></div></div>
+      <div class="step"><b>3</b>Settings</div>
+      <div id="newFields"></div>
+    </div>
+    <div class="dfoot"><div class="err" id="newErr" role="alert"></div>
+      <span class="note">Starts paused · press Start on its card when ready</span><span class="sp"></span>
+      <button class="btn" id="reset" type="button">Reset form</button><button class="btn" id="newCancel" type="button">Cancel</button><button class="btn primary" id="deploy" type="button">Deploy to paper</button></div>
+   </section>
+  </dialog>
+
+  <section class="panel" aria-labelledby="list-h">
+    <div class="cap"><h2 id="list-h" style="margin:0">Deployments</h2><div class="capr"><span class="pill" id="cap">0 of 10 active</span><button class="btn primary" id="newOpen" type="button" aria-haspopup="dialog">+ New deployment</button></div></div>
+    <div class="ok-msg" id="newOk" role="status"></div>
+    <div class="dfilters" id="dfilters">
+      <div class="drow"><div class="fchips" id="fBook" role="group" aria-label="Book"></div><div class="fchips" id="fState" role="group" aria-label="State"></div>
+        <div class="vswitch" id="fView" role="group" aria-label="View"><button type="button" data-v="cards">Cards</button><button type="button" data-v="table">Table</button></div></div>
+      <div class="drow"><input type="search" id="fQ" placeholder="Find by name or id" aria-label="Find a deployment by name or id">
+        <select id="fIndex" aria-label="Index"></select><select id="fType" aria-label="Type"></select><select id="fStrike" aria-label="Strike"></select><select id="fLots" aria-label="Size"></select><select id="fExit" aria-label="Exit"></select></div>
+      <div class="fact" id="fActive" aria-live="polite"></div>
+    </div>
+    <div id="list"></div>
+    <details class="retired" id="retiredBox" hidden><summary id="retiredSum">Retired</summary><div id="retired"></div></details>
+    <details class="retired" id="builtinBox" hidden><summary id="builtinSum">Built-in strategies</summary><p class="hint">The built-in Quick Scalp and N2 are templates: parked, they take no entries and stay off the dashboard. Run them as deployments instead. A parked one that still holds a position keeps managing it.</p><div id="builtins"></div></details>
+  </section>
+</main>
+<script>
+(function(){
+'use strict';
+var DATA={types:{},params:{},deployments:[],max:10}, status=null, selected=null, editOpen={}, armed={}, busy=false;
+function $(id){return document.getElementById(id)}
+function esc(v){return String(v==null?'':v).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+function num(v){var n=Number(v);return Number.isFinite(n)?n:null}
+function inr(v){var n=num(v);if(n===null)return '—';return (n>0?'+':n<0?'-':'')+'₹'+Math.abs(n).toLocaleString('en-IN',{maximumFractionDigits:0})}
+function cls(v){var n=num(v);return !n?'':(n>0?'pos':'neg')}
+/* ---------- page layout (per-viewer preference) ---------- */
+var layout='portrait';
+try{var savedLayout=localStorage.getItem('strategy-layout');if(savedLayout==='landscape'||savedLayout==='portrait')layout=savedLayout}catch(e){}
+function applyLayout(){
+  document.body.classList.toggle('landscape',layout==='landscape');
+  Array.prototype.forEach.call($('layout').children,function(b){var on=b.getAttribute('data-l')===layout;b.className=on?'on':'';b.setAttribute('aria-pressed',on?'true':'false')});
+}
+$('layout').addEventListener('click',function(e){var b=e.target.closest('button[data-l]');if(!b)return;layout=b.getAttribute('data-l');try{localStorage.setItem('strategy-layout',layout)}catch(x){}applyLayout()});
+applyLayout();
+/* ---------- new deployment dialog (the form keeps its values between openings) ---------- */
+function openNew(){var d=$('newDlg');msg('newErr','');if(!d.open){if(d.showModal)d.showModal();else d.setAttribute('open','')}
+  var on=document.querySelector('#types input:checked')||document.querySelector('#types input');if(on)on.focus()}
+function closeNew(){var d=$('newDlg');if(d.open){if(d.close)d.close();else d.removeAttribute('open')}}
+$('newOpen').addEventListener('click',openNew);
+$('newClose').addEventListener('click',closeNew);$('newCancel').addEventListener('click',closeNew);
+$('newDlg').addEventListener('click',function(e){if(e.target===this)closeNew()});   // a click on the backdrop
+document.addEventListener('click',function(e){if(e.target.closest('[data-new]'))openNew()});
+function getTheme(){try{return localStorage.getItem('algo-theme')}catch(e){return null}}
+function applyTheme(t){var r=document.documentElement;if(t==='light'||t==='dark'||t==='midnight')r.setAttribute('data-theme',t);else r.removeAttribute('data-theme')}
+$('theme').addEventListener('click',function(){var cur=document.documentElement.getAttribute('data-theme')||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light');var n=cur==='light'?'dark':'light';try{localStorage.setItem('algo-theme',n)}catch(e){}applyTheme(n)});
+applyTheme(getTheme());
+
+function call(method,url,body){
+  return fetch(url,{method:method,cache:'no-store',headers:{'X-Requested-With':'quick-scalp-dashboard','Content-Type':'application/json'},body:body?JSON.stringify(body):undefined})
+   .then(function(r){return r.json().catch(function(){return {}}).then(function(j){if(!r.ok||j.ok===false)throw new Error(j.detail||j.error||('Request failed ('+r.status+')'));return j})});
+}
+var BASE_KEY={QS_NIFTY:'existing_strategy',QS_SENSEX:'sensex_existing_strategy',N2:'index_consensus_strategy',ST3_NIFTY:'index_consensus_strategy'};  // Sensex ST starts from its own defaults
+var DESC={QS_NIFTY:'Buys the strike that clears the 09:15 high and VWAP on Nifty options.',QS_SENSEX:'The same Quick Scalp rules on Sensex options.',N2:'Enters Nifty options on completed-candle Supertrend alignment; exits by your chosen Supertrend rule.',
+  ST_SENSEX:'N2\'s rules on Sensex weekly options: Sensex 5m + 3m and Nifty 50 3m Supertrend (21,1) arm, option 1m confirmation; strike by ATM ± offset, premium or delta.',
+  ST3_NIFTY:'N2 without the 5m gate: Nifty 3m Supertrend (21,1) arm plus the option 1m pair (selected green, opposite red). Exits, strikes and sizing as N2.'};
+
+/* ---------- form generation from the server schema ---------- */
+function defaults(kind){
+  var out={},base=(status&&status[BASE_KEY[kind]]&&status[BASE_KEY[kind]].trade_controls)||{};
+  (DATA.params[kind]||[]).forEach(function(p){out[p.key]=base[p.key]!=null?base[p.key]:p.default});
+  return fundsView(out,base.funds_percent);
+}
+// Supertrend (21,1) reversal rules a Quick Scalp ladder level can wait for (from the schema's st_rules).
+var LADDER_ST_LABEL={INDEX_ST_3M:'index 3m ST',INDEX_ST_5M:'index 5m ST',HELD_ST_1M:'held strike 1m ST',HELD_ST_3M:'held strike 3m ST',HELD_ST_5M:'held strike 5m ST'};
+function ladderHtml(id,value,stRules){
+  var lv=Array.isArray(value)?value:[],h='<div class="lad" id="'+id+'" data-k="exit_ladder" data-kind="ladder">';
+  for(var i=0;i<3;i++){var l=lv[i]||{},trig=l.trigger==='st'?'st:'+l.rule:l.trigger==='percent'?'percent':'points';
+    var opts='<option value="points"'+(trig==='points'?' selected':'')+'>+ points</option><option value="percent"'+(trig==='percent'?' selected':'')+'>+ % premium</option>';
+    (stRules||[]).forEach(function(r){opts+='<option value="st:'+esc(r)+'"'+(trig==='st:'+r?' selected':'')+'>on '+esc(LADDER_ST_LABEL[r]||r)+' reversal</option>'});
+    h+='<div class="lr" data-row><b>T'+(i+1)+'</b><select data-l="trigger" aria-label="T'+(i+1)+' target type">'+opts+'</select>'+
+      '<input data-l="value" type="number" min="0" step="any" inputmode="decimal" placeholder="'+(l.trigger==='st'?'—':'target')+'" aria-label="T'+(i+1)+' target" value="'+esc(l.value!=null&&l.trigger!=='st'?l.value:'')+'"'+(l.trigger==='st'?' disabled':'')+'>'+
+      '<select data-l="qty" aria-label="T'+(i+1)+' quantity type"><option value="lots"'+(l.qty!=='percent'?' selected':'')+'>lots</option><option value="percent"'+(l.qty==='percent'?' selected':'')+'>% of open</option></select>'+
+      '<input data-l="amount" type="number" min="0" step="any" inputmode="decimal" placeholder="exit" aria-label="T'+(i+1)+' quantity" value="'+esc(l.amount!=null?l.amount:'')+'"></div>'}
+  return h+'</div>';
+}
+function readLadder(el){
+  var out=[];
+  Array.prototype.forEach.call(el.querySelectorAll('[data-row]'),function(r,i){
+    var g=function(k){return r.querySelector('[data-l="'+k+'"]').value},v=g('value'),a=g('amount'),trig=g('trigger');
+    if(trig.indexOf('st:')===0){
+      if(a==='')throw new Error('Ladder T'+(i+1)+': enter the quantity for the Supertrend level');
+      out.push({trigger:'st',rule:trig.slice(3),qty:g('qty'),amount:Number(a)});return;
+    }
+    if(v===''&&a==='')return;
+    if(v===''||a==='')throw new Error('Ladder T'+(i+1)+': enter both the target and the quantity');
+    out.push({trigger:g('trigger'),value:Number(v),qty:g('qty'),amount:Number(a)});
+  });
+  return out;
+}
+function applyShowIf(root){
+  Array.prototype.forEach.call(root.querySelectorAll('[data-show-if]'),function(f){
+    var cond=JSON.parse(f.getAttribute('data-show-if')),ok=Object.keys(cond).every(function(k){var el=root.querySelector('[data-k="'+k+'"]');if(!el)return false;var want=cond[k];return Array.isArray(want)?want.map(String).indexOf(String(el.value))>=0:String(el.value)===String(want)});
+    f.hidden=!ok;
+  });
+}
+function fieldHtml(prefix,p,value){
+  var id=prefix+'_'+p.key,attrs=p.show_if?' data-show-if="'+esc(JSON.stringify(p.show_if))+'"':'';
+  if(p.kind==='ladder')return '<div class="field wide"'+attrs+'><label for="'+id+'">'+esc(p.label)+'</label>'+ladderHtml(id,value,p.st_rules)+(p.help?'<small title="'+esc(p.help)+'">'+esc(p.help)+'</small>':'')+'</div>';
+  var h='<div class="field"'+attrs+'><label for="'+id+'">'+esc(p.label)+'</label>';
+  if(p.kind==='bool')return '<div class="field"'+attrs+'><label for="'+id+'">'+esc(p.label)+'</label><label class="chk"><input type="checkbox" id="'+id+'" data-k="'+p.key+'" data-kind="bool"'+(value===true||value==='true'||value===1?' checked':'')+'> <span class="ht" title="'+esc(p.help||'')+'">'+(p.help?esc(p.help):'on')+'</span></label></div>';
+  if(p.kind==='select'){h+='<select id="'+id+'" data-k="'+p.key+'" data-kind="select">'+p.options.map(function(o){return '<option value="'+esc(o)+'"'+(String(o)===String(value)?' selected':'')+'>'+esc(o)+'</option>'}).join('')+'</select>'}
+  else{h+='<input type="number" id="'+id+'" data-k="'+p.key+'" data-kind="'+p.kind+'" value="'+esc(value)+'"'+(p.min!=null?' min="'+p.min+'"':'')+(p.max!=null?' max="'+p.max+'"':'')+' step="'+(p.kind==='int'?'1':'any')+'" inputmode="decimal">'}
+  return h+(p.help?'<small title="'+esc(p.help)+'">'+esc(p.help)+'</small>':'')+'</div>';
+}
+/* ---------- settings grouped into sections (size, strike, entry, profit booking, exits) ---------- */
+var FIELD_GROUPS=[
+  ['size','Size','lots or a share of funds',['entry_lots','funds_percent']],
+  ['strike','Strike','which option is bought',['strike_rule','strike_mode','call_strike_offset','put_strike_offset','target_premium','target_delta','premium_use','strike_premium_min','strike_premium_max','strike_rank']],
+  ['entry','Entry checks','extra conditions before an entry',['option_3m_selected','option_3m_opposite']],
+  ['book','Profit booking','target, ladder, partial, runner',['target_points','target_percent','exit_ladder','partial_exit_lots','partial_exit_price','partial_exit_rule','runner','st_partial_rule','st_partial_lots']],
+  ['exits','Stop and exits','stop-loss, profit lock, trail, retrace',['sl_points','profit_lock_after','profit_lock_points','exit_rule','trailing_mode','trailing_lots','st_exit_rule','retrace_points','retrace_percent','retrace_multiplier']]];
+function groupedFields(prefix,specs,valueOf,stacked){
+  var placed={},html='';
+  FIELD_GROUPS.concat([['other','Other','',null]]).forEach(function(g){
+    var mine=specs.filter(function(p){return !placed[p.key]&&(g[3]?g[3].indexOf(p.key)>=0:true)});
+    if(!mine.length)return;
+    mine.forEach(function(p){placed[p.key]=1});
+    html+='<section class="fgroup" data-group="'+g[0]+'"><h4>'+esc(g[1])+(g[2]?'<small>'+esc(g[2])+'</small>':'')+'</h4><div class="fields">'+
+      mine.map(function(p){return fieldHtml(prefix,p,valueOf(p))}).join('')+'</div></section>';
+  });
+  return '<div class="fgroups'+(stacked?' stack':'')+'">'+html+'</div>';
+}
+function readFields(root){
+  var out={};
+  Array.prototype.forEach.call(root.querySelectorAll('[data-k]'),function(el){
+    var k=el.getAttribute('data-k'),kind=el.getAttribute('data-kind');
+    if(kind==='ladder'){out[k]=readLadder(el);return}
+    if(el.closest('[data-show-if]')&&el.closest('[data-show-if]').hidden)return;
+    if(kind==='bool'){out[k]=!!el.checked;return}
+    if(kind==='select'){var o=el.value;out[k]=/^-?\d+(\.\d+)?$/.test(o)?Number(o):o}
+    else{if(el.value==='')throw new Error('Enter a value for '+el.previousSibling.textContent);out[k]=Number(el.value)}
+  });
+  return out;
+}
+function renderTypes(){
+  var keys=Object.keys(DATA.types);if(!selected&&keys.length)selected=keys[0];
+  $('types').innerHTML=keys.map(function(k){return '<label class="type'+(k===selected?' on':'')+'"><input type="radio" name="type" value="'+k+'"'+(k===selected?' checked':'')+'><div><b>'+esc(DATA.types[k].label)+'</b><span title="'+esc(DESC[k]||'')+'">'+esc(DESC[k]||'')+'</span></div></label>'}).join('');
+  renderNewFields(false);
+}
+function renderNewFields(keepValues){
+  var vals=keepValues?safeRead($('newFields')):defaults(selected);
+  $('newFields').innerHTML=groupedFields('new',DATA.params[selected]||[],function(p){return vals[p.key]!=null?vals[p.key]:p.default});
+  applyShowIf($('newFields'));
+  formChanged();loadMoveRef();
+}
+/* ---------- generated name + move reference for the new deployment ---------- */
+var nameTimer=null,nameSeq=0;
+function previewName(){
+  var params;try{params=readFields($('newFields'))}catch(e){return}
+  var seq=++nameSeq;
+  call('POST','/api/deployments/name-preview',{type:selected,params:params}).then(function(r){if(seq===nameSeq)$('autoName').textContent=r.name||'—'}).catch(function(){});
+}
+function formChanged(){clearTimeout(nameTimer);nameTimer=setTimeout(previewName,250);renderMoveRef()}
+$('newFields').addEventListener('input',formChanged);$('newFields').addEventListener('change',formChanged);
+var MOVE=null,moveKey='';
+function loadMoveRef(){
+  if(!selected)return;
+  var index=/SENSEX/.test(selected)?'SENSEX':'NIFTY',family=/^QS_/.test(selected)?'QS':'ST',key=index+'|'+family;
+  if(key===moveKey&&MOVE){renderMoveRef();return}
+  moveKey=key;MOVE=null;
+  fetch('/api/move-reference?index='+index+'&family='+family+'&days=30',{cache:'no-store'}).then(function(r){return r.ok?r.json():null})
+    .then(function(j){if(moveKey===key){MOVE=j;renderMoveRef()}}).catch(function(){});
+}
+// The target the form would book first, in points: the first points level of the ladder, else the final target.
+function formTarget(){
+  var root=$('newFields'),row=root.querySelector('[data-row]');
+  if(row){var trig=row.querySelector('[data-l="trigger"]').value,v=Number(row.querySelector('[data-l="value"]').value);if(trig==='points'&&v>0)return v}
+  var t=root.querySelector('[data-k="target_points"]'),pc=root.querySelector('[data-k="target_percent"]');
+  if(pc&&Number(pc.value)>0)return null;
+  return t&&Number(t.value)>0?Number(t.value):null;
+}
+function renderMoveRef(){
+  var box=$('moveRef');
+  if(!MOVE||!MOVE.ok||!MOVE.legs){box.hidden=!MOVE||!MOVE.ok;if(MOVE&&MOVE.ok)box.innerHTML='<h4>Best move after entry</h4><p>No closed '+esc(MOVE.index)+' '+(MOVE.family==='QS'?'Quick Scalp':'ST')+' trades in the last '+esc(MOVE.days)+' days yet.</p>';return}
+  var t=formTarget();
+  var rows=MOVE.buckets.filter(function(b){return b.legs}).map(function(b){
+    var hit=t!=null?Math.round(100*b.moves.filter(function(m){return m>=t}).length/b.legs):null;
+    return '<tr><td>'+esc(b.label)+'</td><td>'+b.legs+'</td><td>'+(b.median_premium!=null?'₹'+esc(b.median_premium):'—')+'</td><td><b>'+esc(b.median_move)+'</b> pts</td>'+
+      (t!=null?'<td class="'+(hit<60?'lo':hit>=80?'hi':'')+'">'+hit+'%</td>':'')+'</tr>'}).join('');
+  box.innerHTML='<h4>Best move after entry · '+esc(MOVE.index)+' '+(MOVE.family==='QS'?'Quick Scalp':'ST aligned')+' · live, last '+esc(MOVE.days)+' days</h4>'+
+    '<table><thead><tr><th>Days to expiry</th><th>Trades</th><th>Premium</th><th>Median best move</th>'+(t!=null?'<th>Reached +'+esc(t)+'</th>':'')+'</tr></thead><tbody>'+rows+'</tbody></table>'+
+    '<p>Best move = highest premium after entry − entry price. A target the market reaches less often turns more trades into trail or stop exits. '+(t==null?'Enter a points target to see how often it was reached.':'')+'</p>';
+  box.hidden=false;
+}
+['change','input'].forEach(function(t){document.addEventListener(t,function(e){var root=e.target.closest&&e.target.closest('.fields');if(root)applyShowIf(root)})});
+document.addEventListener('change',function(e){var sel=e.target;if(!sel.matches||!sel.matches('[data-l="trigger"]'))return;
+  var st=sel.value.indexOf('st:')===0,input=sel.closest('[data-row]').querySelector('[data-l="value"]');input.disabled=st;input.placeholder=st?'—':'target';if(st)input.value=''});
+// Funds mode is decided by the SAVED setting only; the hidden field keeps a sensible starting %.
+function fundsView(vals,saved){if(!('funds_percent' in vals))return vals;if(Number(saved)>0){vals.entry_lots=0;vals.funds_percent=Number(saved)}else vals.funds_percent=50;return vals}
+function currentMode(){var r=document.querySelector('input[name=mode]:checked');return r?r.value:'paper'}
+function syncMode(){var live=currentMode()==='live';$('deploy').textContent=live?'Deploy to LIVE':'Deploy to paper';$('deploy').className='btn '+(live?'armed':'primary');
+  Array.prototype.forEach.call($('modeBox').children,function(l){l.className=(live&&l.querySelector('input').value==='live')?'live-on':''})}
+$('modeBox').addEventListener('change',syncMode);
+function safeRead(root){try{return readFields(root)}catch(e){return defaults(selected)}}
+$('types').addEventListener('change',function(e){if(e.target.name==='type'){selected=e.target.value;renderTypes()}});
+$('reset').addEventListener('click',function(){renderNewFields(false);msg('newErr','');msg('newOk','')});
+function msg(id,text){var el=$(id);el.textContent=text||'';el.className=(id==='newOk'?'ok-msg':'err')+(text?' on':'')}
+$('deploy').addEventListener('click',function(){
+  msg('newErr','');msg('newOk','');
+  var params,name=$('autoName').textContent;
+  try{params=readFields($('newFields'))}catch(e){msg('newErr',e.message);return}
+  var mode=currentMode(),body={type:selected,mode:mode,params:params};
+  if(mode==='live'){if(!window.confirm('Deploy "'+name+'" to LIVE? It places real orders once you press Start.'))return;body.confirm='LIVE'}
+  var b=$('deploy');b.disabled=true;
+  call('POST','/api/deployments',body).then(function(r){
+    closeNew();msg('newOk',r.message||'Deployed');clearTimeout(window.__okT);window.__okT=setTimeout(function(){msg('newOk','')},10000);return load();
+  }).catch(function(e){msg('newErr',e.message)}).then(function(){b.disabled=false});
+});
+
+/* ---------- deployment list ---------- */
+function stateOf(row){
+  if(row.manual_paused)return ['PAUSED','warn'];
+  if(row.position)return ['IN TRADE','ok'];
+  var ph=row.phase;
+  return [!ph||ph==='INITIALIZING'||ph==='MONITORING'?'RUNNING':ph.replace(/_/g,' '),'ok'];
+}
+function depHtml(row){
+  var d=row.deployment,id=row.strategy_id,st=stateOf(row),p=row.position,open=!!p,tc=row.trade_controls||{},paused=!!row.manual_paused;
+  var specs=DATA.params[d.type]||[];
+  var vals={};specs.forEach(function(s){vals[s.key]=tc[s.key]!=null?tc[s.key]:s.default});
+  fundsView(vals,tc.funds_percent);
+  var mode=String(row.mode||d.mode||'paper').toLowerCase(),other=mode==='live'?'paper':'live';
+  var h='<article class="dep'+(editOpen[id]?' editing':'')+'" data-id="'+esc(id)+'"><header><div><h3>'+esc(d.name)+'</h3><div class="sub">'+esc(d.label)+' · '+esc(id)+(d.source?' · copy of '+esc(d.source):'')+'</div></div><div class="tags"><span class="pill '+mode+'">'+mode.toUpperCase()+'</span><span class="pill '+st[1]+'"><i></i>'+esc(st[0])+'</span></div></header>';
+  var grp=GROUPS[id];if(grp&&grp.length>1)h+='<div class="group">Shares one entry order with: '+esc(grp.filter(function(x){return x!==id}).map(function(x){return NAMES[x]||x}).join(', '))+'</div>';
+  h+='<div class="kv"><div><span>Booked </span><b class="'+cls(row.realized_pnl)+'">'+esc(inr(row.realized_pnl))+'</b></div>';
+  var tgt=Number(tc.target_percent)>0?tc.target_percent+'%':(tc.target_points!=null?tc.target_points+' pts':'—');
+  var strike=tc.strike_mode==='PREMIUM'?'≈₹'+tc.target_premium+(tc.premium_use==='TRADE'?' (order only)':' (signal + order)'):(tc.call_strike_offset!=null?'ATM'+(tc.call_strike_offset||tc.put_strike_offset?' ±offset':''):'');
+  var lad=(tc.exit_ladder||[]).map(function(l){return (l.trigger==='st'?(LADDER_ST_LABEL[l.rule]||l.rule):'+'+l.value+(l.trigger==='percent'?'%':''))+'→'+l.amount+(l.qty==='percent'?'%':'L')}).join(' ');
+  h+='<div><span>Lots </span><b>'+esc(Number(tc.funds_percent)>0?tc.funds_percent+'% of funds':(tc.entry_lots!=null?tc.entry_lots:'—'))+'</b></div><div><span>Target </span><b>'+esc(tgt)+'</b></div><div><span>SL </span><b>'+esc(tc.sl_points!=null?tc.sl_points:'—')+'</b></div>'+
+     (lad?'<div><span>Ladder </span><b>'+esc(lad)+'</b></div>':'')+(tc.exit_rule?'<div><span>Trail </span><b>'+esc(tc.exit_rule)+'</b></div>':'')+(strike?'<div><span>Strike </span><b>'+esc(strike)+'</b></div>':'');
+  h+='<div><span>Position </span><b>'+(open?esc((p.symbol||'')+' @ '+Number(p.entry_price).toFixed(2)):'flat')+'</b></div></div>';
+  var mon=['CALL','PUT'].map(function(side){var c=(row.legs||{})[side]||(row.contracts||{})[side],ltp=c?(c.last_price!=null?c.last_price:c.ltp):null;return c&&c.symbol?(side==='CALL'?'CE ':'PE ')+String(c.symbol).replace(/^(NIFTY|SENSEX)-/,'').replace(/-/g,' ')+(ltp!=null?' ₹'+Number(ltp).toFixed(2):''):null}).filter(Boolean);
+  h+='<div class="sub">Monitoring: '+(mon.length?esc(mon.join(' · ')):'strikes appear once it is started and prepared')+'</div>';
+  if(row.message)h+='<div class="sub">'+esc(row.message)+'</div>';
+  h+='<div class="actions">';
+  h+=paused?'<button class="btn primary" data-a="start">Start</button>':'<button class="btn" data-a="pause">Pause</button>';
+  h+='<button class="btn" data-a="edit">'+(editOpen[id]?'Close':'Edit parameters')+'</button>';
+  if(open)h+=armBtn(id,'exit','Exit position','Confirm exit');
+  h+='<button class="btn" data-a="clone" data-mode="'+other+'">Run copy in '+other.toUpperCase()+'</button>';
+  h+=armBtn(id,'retire','Retire','Confirm retire',open);
+  h+='<a class="btn" href="/updated">View on dashboard</a></div>';
+  h+='<div class="edit'+(editOpen[id]?' on':'')+'" data-edit="'+esc(id)+'"><p class="hint">Saved settings apply to the next entry; an open position keeps its own exit plan (edit that on the Dashboard).</p>'+groupedFields('e'+id,specs,function(s){return vals[s.key]})+'<div class="err" data-err></div><div class="actions"><button class="btn primary" data-a="save">Save parameters</button></div></div>';
+  return h+'</article>';
+}
+function armBtn(id,action,label,confirmLabel,disabled){
+  var on=armed[id+':'+action];
+  return '<button class="btn danger'+(on?' armed':'')+'" data-a="'+action+'"'+(disabled?' disabled title="Exit the open position first"':'')+'>'+esc(on?confirmLabel:label)+'</button>';
+}
+/* ---------- filters and view (per-viewer preference) ---------- */
+var FILT={book:'all',state:'any',view:'cards',index:'',type:'',strike:'',lots:'',exit:'',q:''};
+try{var savedF=JSON.parse(localStorage.getItem('strategy-filters')||'{}')||{};Object.keys(FILT).forEach(function(k){if(k!=='q'&&typeof savedF[k]==='string')FILT[k]=savedF[k]})}catch(e){}
+function saveFilters(){try{var o={};Object.keys(FILT).forEach(function(k){if(k!=='q')o[k]=FILT[k]});localStorage.setItem('strategy-filters',JSON.stringify(o))}catch(e){}}
+var EXIT_SHORT={INDEX_ST_ADAPTIVE_15M:'Adaptive 15m',INDEX_ST_3M:'ST 3m',INDEX_ST_5M:'ST 5m',INDEX_ST_1M:'ST 1m'};
+var TRAIL_SHORT={VWAP_1M:'VWAP 1m trail',SUPERTREND_1M:'ST 1m trail',SUPERTREND_3M:'ST 3m trail'};
+function bookOf(r){return String(r.mode||(r.deployment||{}).mode||'paper').toLowerCase()}
+function stateKey(r){return r.manual_paused?'paused':r.position?'intrade':'running'}
+function indexOf(r){var t=(r.deployment||{}).type||'';return /SENSEX/.test(t)||/^SENSEX_/.test(r.strategy_id)?'Sensex':'Nifty'}
+function strikeOf(r){var tc=r.trade_controls||{},m=String(tc.strike_mode||'').toUpperCase();
+  if(m==='PREMIUM')return '≈₹'+(tc.target_premium!=null?tc.target_premium:'?');
+  if(m==='DELTA')return 'Δ'+Number(tc.target_delta||0).toFixed(2);
+  if(tc.call_strike_offset!=null||tc.put_strike_offset!=null){var a=Number(tc.call_strike_offset)||0,b=Number(tc.put_strike_offset)||0;return a||b?'ATM ±'+Math.max(Math.abs(a),Math.abs(b)):'ATM'}
+  return /^QS_/.test((r.deployment||{}).type||'')?'09:15 strike':'ATM'}
+function lotsOf(r){var tc=r.trade_controls||{};return Number(tc.funds_percent)>0?tc.funds_percent+'% funds':(tc.entry_lots!=null?tc.entry_lots+' lot'+(Number(tc.entry_lots)===1?'':'s'):'—')}
+function exitOf(r){var tc=r.trade_controls||{};if(tc.exit_rule)return EXIT_SHORT[tc.exit_rule]||String(tc.exit_rule).replace(/_/g,' ').toLowerCase();
+  if(TRAIL_SHORT[tc.trailing_mode])return TRAIL_SHORT[tc.trailing_mode];return Number(tc.target_points)>0?'Target '+tc.target_points+' pts':'—'}
+var DIMS=[['index','fIndex','Index',indexOf],['type','fType','Type',function(r){return (r.deployment||{}).label||'—'}],['strike','fStrike','Strike',strikeOf],['lots','fLots','Size',lotsOf],['exit','fExit','Exit',exitOf]];
+function passes(r,skip){
+  if(skip!=='book'&&FILT.book!=='all'&&bookOf(r)!==FILT.book)return false;
+  if(skip!=='state'&&FILT.state!=='any'&&stateKey(r)!==FILT.state)return false;
+  for(var i=0;i<DIMS.length;i++){var d=DIMS[i];if(FILT[d[0]]&&d[3](r)!==FILT[d[0]])return false}
+  var q=FILT.q.trim().toLowerCase();
+  if(q&&(String((r.deployment||{}).name)+' '+r.strategy_id+' '+((r.deployment||{}).label||'')).toLowerCase().indexOf(q)<0)return false;
+  return true}
+var dimSig={};
+function renderFilters(live,shown){
+  var bookN=function(b){return live.filter(function(r){return passes(r,'book')&&(b==='all'||bookOf(r)===b)}).length};
+  var stateN=function(k){return live.filter(function(r){return passes(r,'state')&&(k==='any'||stateKey(r)===k)}).length};
+  $('fBook').innerHTML=[['all','All'],['live','Live'],['paper','Paper']].map(function(b){return '<button type="button" data-v="'+b[0]+'" class="'+(FILT.book===b[0]?'on':'')+'" aria-pressed="'+(FILT.book===b[0])+'">'+b[1]+'<b>'+bookN(b[0])+'</b></button>'}).join('');
+  $('fState').innerHTML=[['any','Any state'],['running','Running'],['intrade','In trade'],['paused','Paused']].map(function(b){return '<button type="button" data-v="'+b[0]+'" class="'+(FILT.state===b[0]?'on':'')+'" aria-pressed="'+(FILT.state===b[0])+'">'+b[1]+(b[0]==='any'?'':'<b>'+stateN(b[0])+'</b>')+'</button>'}).join('');
+  Array.prototype.forEach.call($('fView').children,function(b){var on=b.getAttribute('data-v')===FILT.view;b.className=on?'on':'';b.setAttribute('aria-pressed',on?'true':'false')});
+  DIMS.forEach(function(d){
+    var seen={};live.forEach(function(r){seen[d[3](r)]=1});if(FILT[d[0]])seen[FILT[d[0]]]=1;
+    var vals=Object.keys(seen).sort(),sig=vals.join('|')+'#'+FILT[d[0]],el=$(d[1]);
+    el.className=FILT[d[0]]?'set':'';
+    if(dimSig[d[0]]===sig)return;dimSig[d[0]]=sig;
+    el.innerHTML='<option value="">'+esc(d[2])+': all</option>'+vals.map(function(v){return '<option value="'+esc(v)+'"'+(v===FILT[d[0]]?' selected':'')+'>'+esc(v)+'</option>'}).join('');
+  });
+  var chips=[];
+  if(FILT.book!=='all')chips.push(['book','Book',FILT.book.charAt(0).toUpperCase()+FILT.book.slice(1)]);
+  if(FILT.state!=='any')chips.push(['state','State',{running:'Running',intrade:'In trade',paused:'Paused'}[FILT.state]]);
+  DIMS.forEach(function(d){if(FILT[d[0]])chips.push([d[0],d[2],FILT[d[0]]])});
+  if(FILT.q.trim())chips.push(['q','Find',FILT.q.trim()]);
+  $('fActive').innerHTML=chips.map(function(c){return '<span class="fc"><b>'+esc(c[1].toUpperCase())+'</b>'+esc(c[2])+'<button type="button" data-clear="'+c[0]+'" aria-label="Remove '+esc(c[1])+' filter">×</button></span>'}).join('')+
+    (chips.length?'<button class="clear" type="button" data-clear="all">Clear all</button>':'')+'<span class="count">'+shown+' of '+live.length+' deployment'+(live.length===1?'':'s')+'</span>';
+}
+function clearFilter(k){if(k==='all'){FILT.book='all';FILT.state='any';DIMS.forEach(function(d){FILT[d[0]]=''});FILT.q='';$('fQ').value=''}
+  else if(k==='book')FILT.book='all';else if(k==='state')FILT.state='any';else if(k==='q'){FILT.q='';$('fQ').value=''}else FILT[k]='';saveFilters();renderList()}
+$('fBook').addEventListener('click',function(e){var b=e.target.closest('button[data-v]');if(!b)return;FILT.book=b.getAttribute('data-v');saveFilters();renderList()});
+$('fState').addEventListener('click',function(e){var b=e.target.closest('button[data-v]');if(!b)return;FILT.state=b.getAttribute('data-v');saveFilters();renderList()});
+$('fView').addEventListener('click',function(e){var b=e.target.closest('button[data-v]');if(!b)return;FILT.view=b.getAttribute('data-v');saveFilters();renderList()});
+$('fActive').addEventListener('click',function(e){var b=e.target.closest('button[data-clear]');if(b)clearFilter(b.getAttribute('data-clear'))});
+$('fQ').addEventListener('input',function(){FILT.q=this.value;renderList()});
+DIMS.forEach(function(d){$(d[1]).addEventListener('change',function(){FILT[d[0]]=this.value;saveFilters();renderList()})});
+function rowHtml(row){
+  var d=row.deployment,id=row.strategy_id,st=stateOf(row),p=row.position,open=!!p,tc=row.trade_controls||{},paused=!!row.manual_paused,mode=bookOf(row),other=mode==='live'?'paper':'live';
+  var tgt=Number(tc.target_percent)>0?tc.target_percent+'%':(Number(tc.target_points)>0?tc.target_points+' pts':'off');
+  var h='<tr class="dep" data-id="'+esc(id)+'"><td><b>'+esc(d.name)+'</b><small>'+esc(id)+'</small></td>'+
+    '<td><span class="pill '+mode+'">'+mode.toUpperCase()+'</span></td><td><span class="pill '+st[1]+'"><i></i>'+esc(st[0])+'</span></td>'+
+    '<td>'+esc(d.label)+'<small>'+esc(indexOf(row))+'</small></td><td>'+esc(strikeOf(row))+'</td><td>'+esc(lotsOf(row))+'</td>'+
+    '<td>'+esc(tgt)+(tc.sl_points!=null?'<small>SL '+esc(tc.sl_points)+'</small>':'')+'</td><td>'+esc(exitOf(row))+'</td>'+
+    '<td class="n '+cls(row.realized_pnl)+'">'+esc(inr(row.realized_pnl))+'</td>'+
+    '<td>'+(open?esc((p.symbol||'')+' @ '+Number(p.entry_price).toFixed(2)):'<span class="sub">flat</span>')+'</td>'+
+    '<td><div class="acts">'+(paused?'<button class="btn primary" data-a="start">Start</button>':'<button class="btn" data-a="pause">Pause</button>')+
+      '<button class="btn" data-a="edit">'+(editOpen[id]?'Close':'Edit')+'</button>'+(open?armBtn(id,'exit','Exit','Confirm exit'):'')+
+      '<button class="btn" data-a="clone" data-mode="'+other+'" title="Run a copy in '+other.toUpperCase()+'">Copy → '+other.toUpperCase()+'</button>'+armBtn(id,'retire','Retire','Confirm retire',open)+'</div></td></tr>';
+  if(editOpen[id]){
+    var specs=DATA.params[d.type]||[],vals={};specs.forEach(function(sp){vals[sp.key]=tc[sp.key]!=null?tc[sp.key]:sp.default});fundsView(vals,tc.funds_percent);
+    h+='<tr class="dep editrow" data-id="'+esc(id)+'"><td colspan="11"><div class="edit on" data-edit="'+esc(id)+'"><p class="hint">Saved settings apply to the next entry; an open position keeps its own exit plan (edit that on the Dashboard).</p>'+
+      groupedFields('e'+id,specs,function(sp){return vals[sp.key]})+'<div class="err" data-err></div><div class="actions"><button class="btn primary" data-a="save">Save parameters</button></div></div></td></tr>';
+  }
+  return h;
+}
+function tableHtml(rows){
+  return '<div class="dtable"><table><thead><tr><th>Deployment</th><th>Book</th><th>State</th><th>Type</th><th>Strike</th><th>Size</th><th>Target</th><th>Exit</th><th>Booked</th><th>Position</th><th>Actions</th></tr></thead><tbody>'+
+    rows.map(rowHtml).join('')+'</tbody></table></div>';
+}
+var GROUPS={},NAMES={};
+function renderList(){
+  var live=DATA.deployments.filter(function(r){return !r.retired}),gone=DATA.deployments.filter(function(r){return r.retired});
+  var bySig={};GROUPS={};NAMES={};
+  live.forEach(function(r){NAMES[r.strategy_id]=r.deployment.name;if(r.entry_signature&&String(r.mode)==='live'&&(r.deployment.type==='N2'||r.deployment.type==='ST_SENSEX'||r.deployment.type==='ST3_NIFTY')){var k=JSON.stringify(r.entry_signature);(bySig[k]=bySig[k]||[]).push(r.strategy_id)}});
+  Object.keys(bySig).forEach(function(k){bySig[k].forEach(function(id){GROUPS[id]=bySig[k]})});
+  var liveCount=live.filter(function(r){return String(r.mode)==='live'}).length;
+  $('cap').textContent=live.length+' of '+DATA.max+' active · '+liveCount+' of '+(DATA.maxLive||3)+' live';$('cap').className='pill '+(live.length>=DATA.max?'warn':'ok');
+  $('deploy').title=live.length>=DATA.max?'Retire a deployment first':'';
+  var ae=document.activeElement;
+  // Never rebuild the list while someone is typing in an edit form (buttons must not block it).
+  if(ae&&ae.matches&&ae.matches('input,select')&&ae.closest('[data-edit]'))return;
+  var shown=live.filter(function(r){return passes(r)});
+  renderFilters(live,shown.length);
+  $('dfilters').hidden=!live.length;
+  $('list').innerHTML=!live.length?'<div class="empty">No deployments yet. <button class="btn primary" type="button" data-new>+ New deployment</button><br><small>It starts paused, so you can check it before pressing Start.</small></div>':
+    !shown.length?'<div class="empty">No deployment matches these filters. <button class="btn" type="button" data-clear="all">Clear all</button></div>':
+    FILT.view==='table'?tableHtml(shown):shown.map(depHtml).join('');
+  Array.prototype.forEach.call($('list').querySelectorAll('.fields'),applyShowIf);
+  $('retiredBox').hidden=!gone.length;$('retiredSum').textContent='Retired ('+gone.length+')';
+  $('retired').innerHTML=gone.map(function(r){return '<div>'+esc(r.deployment.name)+' · '+esc(r.deployment.label)+' · '+esc(r.strategy_id)+' <span class="pill">history kept</span></div>'}).join('');
+}
+$('list').addEventListener('click',function(e){
+  var clr=e.target.closest('button[data-clear]');if(clr){clearFilter(clr.getAttribute('data-clear'));return}
+  var btn=e.target.closest('button[data-a]');if(!btn)return;
+  var art=btn.closest('.dep'),id=art.getAttribute('data-id'),a=btn.getAttribute('data-a');
+  if(a==='edit'){editOpen[id]=!editOpen[id];renderList();return}
+  if(a==='save'){
+    var box=art.querySelector('[data-edit]'),err=box.querySelector('[data-err]'),params;
+    err.className='err';
+    try{params=readFields(box)}catch(x){err.textContent=x.message;err.className='err on';return}
+    call('PUT','/api/deployments/'+encodeURIComponent(id),{params:params}).then(function(){editOpen[id]=false;return load()}).catch(function(x){err.textContent=x.message;err.className='err on'});return;
+  }
+  if(a==='clone'){
+    var mode=btn.getAttribute('data-mode'),body={mode:mode};
+    if(mode==='live'){if(!window.confirm('Create a LIVE copy with the same parameters? It places real orders once you press Start.'))return;body.confirm='LIVE'}
+    call('POST','/api/deployments/'+encodeURIComponent(id)+'/clone',body).then(load).catch(function(x){alert2(art,x.message)});return;
+  }
+  if(a==='exit'||a==='retire'){
+    var key=id+':'+a;
+    if(!armed[key]){armed[key]=true;renderList();setTimeout(function(){delete armed[key];renderList()},5000);return}
+    delete armed[key];
+  }
+  call('POST','/api/deployments/'+encodeURIComponent(id)+'/'+a).then(load).catch(function(x){alert2(art,x.message)});
+});
+function alert2(art,text){
+  if(art.tagName==='TR'){var tr=document.createElement('tr'),td=document.createElement('td');td.colSpan=11;td.innerHTML='<div class="err on"></div>';td.firstChild.textContent=text;tr.appendChild(td);art.parentNode.insertBefore(tr,art.nextSibling);setTimeout(function(){tr.remove()},6000);return}
+  var el=art.querySelector('[data-err]');if(el){el.textContent=text;el.className='err on';art.querySelector('[data-edit]').className='edit on'}else{var n=document.createElement('div');n.className='err on';n.textContent=text;art.appendChild(n);setTimeout(function(){n.remove()},6000)}}
+
+/* ---------- built-in strategies: parked templates, or listed again on request ---------- */
+var BUILTINS=[['EXISTING','existing_strategy','Nifty Quick Scalp'],['SENSEX_EXISTING','sensex_existing_strategy','Sensex Quick Scalp'],
+  ['NIFTY_INDEX_CONSENSUS','index_consensus_strategy','Nifty Supertrend (N2)']];
+function renderBuiltins(){
+  if(!status||!status.parked_builtins){$('builtinBox').hidden=true;return}
+  var parked=status.parked_builtins,n=0;
+  $('builtins').innerHTML=BUILTINS.map(function(b){
+    var s=status[b[1]]||{},isParked=parked.indexOf(b[0])>=0;if(isParked)n++;
+    return '<div class="bi" data-bid="'+esc(b[0])+'"><b>'+esc(b[2])+'</b><span class="pill">'+(isParked?'parked':'listed')+'</span>'+
+      (s.position?'<span class="pill warn">holds a position</span>':'')+
+      '<button class="btn" type="button" data-b="'+(isParked?'unpark':'park')+'">'+(isParked?'Unpark (comes back paused)':'Park')+'</button></div>'}).join('');
+  $('builtinSum').textContent='Built-in strategies ('+n+' of '+BUILTINS.length+' parked)';
+  $('builtinBox').hidden=false;
+}
+$('builtins').addEventListener('click',function(e){
+  var b=e.target.closest('button[data-b]');if(!b)return;
+  var id=b.closest('[data-bid]').getAttribute('data-bid'),cmd=b.getAttribute('data-b');
+  b.disabled=true;
+  call('POST','/api/builtins/'+encodeURIComponent(id)+'/'+cmd).then(load).catch(function(x){window.alert(x.message)});
+});
+
+/* ---------- data ---------- */
+function load(){
+  return Promise.all([fetch('/api/deployments',{cache:'no-store'}).then(function(r){if(!r.ok)throw new Error(r.status);return r.json()}),
+                      fetch('/api/status',{cache:'no-store'}).then(function(r){return r.ok?r.json():null}).catch(function(){return null})]).then(function(res){
+    var d=res[0];status=res[1]||status;DATA.types=d.types;DATA.params=d.params;DATA.max=d.max_active;DATA.maxLive=d.max_live;DATA.deployments=d.deployments||[];
+    if(d.max_live)$('liveCaps').textContent=d.max_live+' live · '+d.max_live_lots+' lots each';
+    if(!$('types').children.length){renderTypes();syncMode()}
+    openFromHash();
+    renderList();
+    renderBuiltins();
+    focusHashTarget();
+  }).catch(function(){});
+}
+/* /strategy#edit=<id> (the Dashboard's Settings button) opens that deployment's form. */
+var hashTarget=null;
+function openFromHash(){
+  var m=/^#edit=(.+)$/.exec(location.hash||'');if(!m)return;
+  var id=decodeURIComponent(m[1]);
+  if(!DATA.deployments.some(function(r){return r.strategy_id===id&&!r.retired}))return;
+  editOpen[id]=true;hashTarget=id;
+  try{history.replaceState(null,'',location.pathname+location.search)}catch(e){}
+}
+function focusHashTarget(){
+  if(!hashTarget)return;var id=hashTarget;hashTarget=null;
+  var art=Array.prototype.find.call(document.querySelectorAll('.dep'),function(a){return a.getAttribute('data-id')===id});
+  if(art)art.scrollIntoView({block:'start'});
+}
+window.addEventListener('hashchange',function(){openFromHash();renderList();focusHashTarget()});
+document.addEventListener('visibilitychange',function(){if(!document.hidden)load()});
+load();setInterval(function(){if(!document.hidden)load()},3000);
+window.__strategy={load:load,DATA:DATA};
+})();
+</script>
+<script src="/assets/nav.js"></script>
+</body>
+</html>

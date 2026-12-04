@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Setups</title>
+<style>
+:root{--bg:#f4f6fb;--panel:#fff;--soft:#f0f3fa;--text:#16213a;--muted:#6b7794;--border:#e1e6f2;--up:#16a34a;--down:#dc2626;--accent:#4f46e5;--gold:#b45309;--warn:#b45309;
+  --nifty:#2563eb;--sensex:#b45309;--dep:#9333ea;
+  --shadow:0 1px 2px rgba(20,30,60,.06),0 6px 20px rgba(20,30,60,.06);--mono:ui-monospace,"JetBrains Mono","SFMono-Regular",Menlo,Consolas,monospace;color-scheme:light}
+:root[data-theme="dark"],:root[data-theme="midnight"]{--bg:#08090e;--panel:#0f121a;--soft:#151925;--text:#e8ecf6;--muted:#7d879f;--border:#1d2232;--up:#2ee59d;--down:#ff5c6c;--accent:#a78bfa;--gold:#fbbf24;--warn:#fbbf24;
+  --nifty:#60a5fa;--sensex:#fbbf24;--dep:#c084fc;--shadow:0 1px 0 rgba(255,255,255,.03) inset,0 10px 30px rgba(0,0,0,.45);color-scheme:dark}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#08090e;--panel:#0f121a;--soft:#151925;--text:#e8ecf6;--muted:#7d879f;--border:#1d2232;--up:#2ee59d;--down:#ff5c6c;--accent:#a78bfa;--gold:#fbbf24;--warn:#fbbf24;
+  --nifty:#60a5fa;--sensex:#fbbf24;--dep:#c084fc;--shadow:0 1px 0 rgba(255,255,255,.03) inset,0 10px 30px rgba(0,0,0,.45);color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:0 16px}
+:root[data-theme="dark"] body,:root[data-theme="midnight"] body{background:radial-gradient(1100px 520px at 72% -8%,rgba(167,139,250,.10),transparent 70%),radial-gradient(900px 480px at 8% 108%,rgba(34,211,238,.06),transparent 70%),var(--bg);background-attachment:fixed}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) body{background:radial-gradient(1100px 520px at 72% -8%,rgba(167,139,250,.10),transparent 70%),radial-gradient(900px 480px at 8% 108%,rgba(34,211,238,.06),transparent 70%),var(--bg);background-attachment:fixed}}
+main{max-width:1320px;margin:0 auto;padding:16px 0 40px}
+.pos{color:var(--up)}.neg{color:var(--down)}.dim{color:var(--muted)}
+.top{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:baseline}
+h1{margin:0;font:800 14px var(--mono);letter-spacing:1.6px;text-transform:uppercase;color:var(--gold)}
+h1 span{color:var(--muted);font-weight:600}
+.lead{color:var(--muted);font-size:12.5px;margin:2px 0 0;flex-basis:100%}
+.bar{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:flex-end;margin:12px 0}
+.flabel{display:flex;flex-direction:column;gap:4px;font:700 10px var(--mono);letter-spacing:1.2px;text-transform:uppercase;color:var(--muted)}
+.seg{display:inline-flex;border:1px solid var(--border);border-radius:9px;overflow:hidden;flex-wrap:wrap}
+.seg button{border:0;background:transparent;color:var(--muted);padding:6px 10px;font:600 12px var(--mono);letter-spacing:.4px;text-transform:uppercase;cursor:pointer}
+.seg button.on{background:var(--accent);color:#fff}
+select,input[type=search]{border:1px solid var(--border);background:var(--panel);color:var(--text);border-radius:9px;padding:6px 10px;font:inherit;font-size:13px;max-width:100%}
+input[type=search]{width:min(320px,100%)}
+.toggle{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text);cursor:pointer;text-transform:none;letter-spacing:0;font-family:system-ui,sans-serif;font-weight:500}
+.toggle input{accent-color:var(--accent)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:14px}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:16px;box-shadow:var(--shadow);padding:13px 14px 12px;min-width:0;display:flex;flex-direction:column;gap:8px;border-top:3px solid var(--border)}
+.card.KEEP{border-top-color:var(--up)}.card.DROP{border-top-color:var(--down)}.card.WATCH{border-top-color:var(--warn)}
+.card.arch{opacity:.92}
+.chips{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+.vchip{font:800 10.5px var(--mono);letter-spacing:.8px;border-radius:6px;padding:2px 7px;border:1px solid currentColor;white-space:nowrap}
+.vchip.KEEP{color:var(--up)}.vchip.DROP{color:var(--down)}.vchip.WATCH{color:var(--warn)}.vchip.none{color:var(--muted)}
+.dchip{font:700 10.5px var(--mono);border-radius:6px;padding:2px 7px;background:var(--soft);color:var(--muted);white-space:nowrap}
+.dchip.nifty{color:var(--nifty)}.dchip.sensex{color:var(--sensex)}.dchip.dep{color:var(--dep)}
+.mchip{font:700 10px var(--mono);border-radius:999px;padding:1px 7px;border:1px solid var(--border);color:var(--muted)}
+.mchip.live{color:var(--down);border-color:var(--down)}
+.nm{font-weight:800;font-size:15px;line-height:1.25;overflow-wrap:anywhere}
+.nm small{display:block;font:500 11px var(--mono);color:var(--muted)}
+.pl{font-size:26px;font-weight:900;font-variant-numeric:tabular-nums;line-height:1.1}
+.pts{font:700 12px var(--mono);color:var(--muted)}
+.set{display:flex;flex-wrap:wrap;gap:4px}
+.set span{font-size:11px;background:var(--soft);border-radius:6px;padding:1px 6px;color:var(--muted)}
+.spark{display:block;width:100%;height:44px}
+.tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.tile{background:var(--soft);border-radius:10px;padding:6px 8px;min-width:0}
+.tile .k{font:700 9.5px var(--mono);letter-spacing:1px;color:var(--muted)}
+.tile .v{font-weight:800;font-size:14px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.foot{font-size:11.5px;color:var(--muted);display:flex;flex-direction:column;gap:5px;border-top:1px solid var(--border);padding-top:7px}
+.foot .r{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center}
+.form{font:700 10.5px var(--mono);border-radius:6px;padding:1px 6px;white-space:nowrap}
+.form.improving{color:var(--up);background:color-mix(in srgb,var(--up) 14%,transparent)}
+.form.fading{color:var(--down);background:color-mix(in srgb,var(--down) 14%,transparent)}
+.form.steady{color:var(--muted);background:var(--soft)}
+.dots{display:inline-flex;gap:2px;vertical-align:middle}.dots i{width:7px;height:7px;border-radius:2px;display:inline-block}
+.dots i.W{background:var(--up)}.dots i.L{background:var(--down)}
+.panel{background:var(--panel);border:1px solid var(--border);border-radius:16px;box-shadow:var(--shadow);padding:14px 16px;min-width:0}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:12.5px;min-width:980px}
+th{text-align:left;font:700 10px var(--mono);letter-spacing:1px;text-transform:uppercase;color:var(--muted);padding:0 10px 7px 0;border-bottom:1px solid var(--border);white-space:nowrap;cursor:pointer}
+th.n,td.n{text-align:right}
+th.on{color:var(--accent)}
+td{padding:7px 10px 7px 0;border-bottom:1px solid var(--border);vertical-align:middle;font-variant-numeric:tabular-nums}
+tr:last-child td{border-bottom:0}
+td small{display:block;color:var(--muted);font-size:11px}
+.fr{display:grid;grid-template-columns:minmax(0,260px) minmax(0,1fr) auto;gap:6px 14px;align-items:center;padding:9px 0;border-bottom:1px solid var(--border)}
+.fr:last-child{border-bottom:0}
+.fr .nm{font-size:13.5px}
+.fbar{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:2px;font:600 11px var(--mono);color:var(--muted)}
+.fbar div{position:relative;height:16px;background:var(--soft);border-radius:4px;overflow:hidden}
+.fbar i{position:absolute;top:0;bottom:0;border-radius:4px}
+.fbar span{position:absolute;left:6px;top:50%;transform:translateY(-50%);color:var(--text);white-space:nowrap}
+@media (max-width:640px){.fr{grid-template-columns:minmax(0,1fr) auto}.fr .fbar{grid-column:1/-1;grid-row:2}}
+.note{color:var(--muted);font-size:12px;margin-top:12px}
+.err{color:var(--down)}.empty{padding:30px;text-align:center;color:var(--muted)}
+</style>
+</head>
+<body>
+<main>
+  <div class="top"><h1>The setups <span id="shown"></span></h1><p class="lead">Every setup, judged in option points per leg · a setup is one strategy or deployment · display only</p></div>
+  <div class="bar">
+    <div class="flabel">View<div class="seg" id="view"><button type="button" data-v="cards">Cards</button><button type="button" data-v="archive">Archive cards</button><button type="button" data-v="table">Table</button><button type="button" data-v="form">Form</button></div></div>
+    <div class="flabel">Rank by<select id="rank" aria-label="Rank by">
+      <option value="verdict">Verdict</option><option value="per_leg">Points / leg</option><option value="points">Total points</option><option value="pnl">P&amp;L ₹</option>
+      <option value="pf">Profit factor</option><option value="win_pct">Win %</option><option value="legs">Legs</option><option value="recent">Recent form</option><option value="delta">Form rating</option></select></div>
+    <div class="flabel">Search<input type="search" id="q" placeholder="find a setup by name or setting" aria-label="Find a setup by name or setting"></div>
+  </div>
+  <div class="bar">
+    <div class="flabel">When<div class="seg" id="days"><button type="button" data-v="30">30D</button><button type="button" data-v="90">90D</button><button type="button" data-v="180">180D</button><button type="button" data-v="365">1Y</button><button type="button" data-v="all">All</button></div></div>
+    <div class="flabel">Index<div class="seg" id="index"><button type="button" data-v="all">Both</button><button type="button" data-v="NIFTY">Nifty</button><button type="button" data-v="SENSEX">Sensex</button></div></div>
+    <div class="flabel">Book<div class="seg" id="mode"><button type="button" data-v="all">All</button><button type="button" data-v="live">Live</button><button type="button" data-v="paper">Paper</button></div></div>
+    <label class="toggle"><input type="checkbox" id="hideEmpty" checked> hide setups with no legs</label>
+    <label class="toggle"><input type="checkbox" id="onlyKeep"> only KEEP ✓</label>
+  </div>
+  <div id="out"><div class="panel empty">Loading…</div></div>
+</main>
+<script>
+(function(){
+'use strict';
+function $(id){return document.getElementById(id)}
+function esc(v){return String(v==null?'':v).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+function num(v){if(v===null||v===undefined||v==='')return null;var n=Number(v);return Number.isFinite(n)?n:null}
+function inr(v){var n=num(v);if(n===null)return '—';return (n<0?'-':'')+'₹'+Math.abs(n).toLocaleString('en-IN',{maximumFractionDigits:0})}
+function sgn(v){var n=num(v);if(n===null)return '—';return (n>0?'+':'')+inr(n)}
+function pts(v,d){var n=num(v);if(n===null)return '—';return (n>0?'+':'')+n.toFixed(d==null?1:d)}
+function cls(v){var n=num(v);return n===null||n===0?'':(n>0?'pos':'neg')}
+function pf(v){if(v==='inf')return '∞';var n=num(v);return n===null?'—':n.toFixed(2)+'×'}
+function pfNum(v){return v==='inf'?1e9:(num(v)===null?-1:num(v))}
+function dayName(day){if(!day)return '';var d=new Date(String(day).slice(0,10)+'T12:00:00+05:30');return isNaN(d)?day:d.toLocaleDateString('en-GB',{timeZone:'Asia/Kolkata',weekday:'short',day:'numeric',month:'short'})}
+function store(k,v){try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch(e){return null}}
+(function(){var t=store('algo-theme');if(t==='light'||t==='dark'||t==='midnight')document.documentElement.setAttribute('data-theme',t)})();
+
+var BUILTIN={EXISTING:'Nifty Quick Scalp',SENSEX_EXISTING:'Sensex Quick Scalp',NIFTY_INDEX_CONSENSUS:'Nifty Supertrend (N2)',SENSEX_INDEX_CONSENSUS:'Sensex ST'};
+var EXIT_SHORT={INDEX_ST_ADAPTIVE_15M:'exit adaptive 15m',INDEX_ST_3M:'exit ST 3m',INDEX_ST_5M:'exit ST 5m',INDEX_ST_1M:'exit ST 1m'};
+var TRAIL_SHORT={VWAP_1M:'trail VWAP 1m',SUPERTREND_1M:'trail ST 1m',SUPERTREND_3M:'trail ST 3m',OFF:''};
+function nameOf(s){return s.name||BUILTIN[s.strategy_id]||s.strategy_id}
+function isQS(id){return id==='EXISTING'||/_EXISTING$/.test(id)}
+function deskOf(s){var id=s.strategy_id;
+  if(isQS(id))return 'Quick Scalp';if(/_INDEX_CONSENSUS$/.test(id))return /^SENSEX_/.test(id)?'Sensex ST':'N2 Supertrend';
+  if(/VWMA/.test(id))return 'VWMA';if(/MA_CROSSOVER/.test(id))return 'MA crossover';if(/SUPERTREND/.test(id))return 'Supertrend';if(/ST_ARM/.test(id))return 'ST arm';
+  return s.kind||'Other'}
+// Settings line, the same short tags the dashboard cards use.
+function settingTags(s){
+  var t=s.controls||{},out=[],qs=isQS(s.strategy_id),n2=/_INDEX_CONSENSUS$/.test(s.strategy_id);
+  if(!Object.keys(t).length)return out;
+  if(qs)out.push('09:15 high + VWAP');else if(n2)out.push(s.index==='SENSEX'?'5m+3m ST · Nifty 3m':'5m+3m ST arm');
+  if(n2){var mode=String(t.strike_mode||'ATM').toUpperCase(),o1=num(t.call_strike_offset)||0,o2=num(t.put_strike_offset)||0;
+    out.push(mode==='DELTA'?'Δ'+(num(t.target_delta)||0).toFixed(2):mode==='PREMIUM'?'≈₹'+(num(t.target_premium)||0):
+      (o1===o2?(o1===0?'ATM':(o1>0?'ITM ':'OTM ')+Math.abs(o1)):'CE '+(o1>0?'+':'')+o1+' / PE '+(o2>0?'+':'')+o2))}
+  out.push(num(t.funds_percent)?'funds '+num(t.funds_percent)+'%':(num(t.entry_lots)||1)+' lot'+((num(t.entry_lots)||1)>1?'s':''));
+  if(num(t.target_points)>0)out.push('T '+num(t.target_points)+' pts');else if(num(t.target_percent)>0)out.push('T '+num(t.target_percent)+'%');
+  if(num(t.sl_points)>0)out.push('SL '+num(t.sl_points)+' pts');
+  if(t.exit_rule&&n2)out.push(EXIT_SHORT[t.exit_rule]||('exit '+String(t.exit_rule).toLowerCase().replace(/_/g,' ')));
+  if(qs&&TRAIL_SHORT[t.trailing_mode])out.push(TRAIL_SHORT[t.trailing_mode]);
+  if(num(t.retrace_percent)>0)out.push('retrace '+num(t.retrace_percent)+'%');else if(num(t.retrace_points)>0)out.push('retrace '+num(t.retrace_points)+' pts');
+  if(Array.isArray(t.exit_ladder)&&t.exit_ladder.length)out.push('ladder '+t.exit_ladder.length);
+  return out;
+}
+
+var params=new URLSearchParams(location.search),saved={};
+try{saved=JSON.parse(store('setups-ui')||'{}')||{}}catch(e){saved={}}
+var OPTS={view:['cards','archive','table','form'],days:['30','90','180','365','all'],index:['all','NIFTY','SENSEX'],mode:['all','live','paper']};
+var state={view:'cards',days:'all',index:'all',mode:'all',rank:'verdict',q:'',hideEmpty:true,onlyKeep:false};
+Object.keys(OPTS).forEach(function(k){var v=params.get(k)||saved[k];if(OPTS[k].indexOf(v)>=0)state[k]=v});
+if(saved.rank)state.rank=saved.rank;if(typeof saved.hideEmpty==='boolean')state.hideEmpty=saved.hideEmpty;if(typeof saved.onlyKeep==='boolean')state.onlyKeep=saved.onlyKeep;
+function save(){store('setups-ui',JSON.stringify({view:state.view,days:state.days,index:state.index,mode:state.mode,rank:state.rank,hideEmpty:state.hideEmpty,onlyKeep:state.onlyKeep}))}
+Object.keys(OPTS).forEach(function(k){$(k).addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;state[k]=b.getAttribute('data-v');save();
+  if(k==='view')draw();else load()})});
+$('rank').addEventListener('change',function(){state.rank=this.value;save();draw()});
+$('q').addEventListener('input',function(){state.q=this.value;draw()});
+$('hideEmpty').addEventListener('change',function(){state.hideEmpty=this.checked;save();draw()});
+$('onlyKeep').addEventListener('change',function(){state.onlyKeep=this.checked;save();draw()});
+
+var data=null,seq=0;
+function load(){
+  sync();
+  var q=new URLSearchParams({execution_mode:state.mode,days:state.days,index:state.index}),mine=++seq;
+  fetch('/api/setups?'+q.toString(),{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){
+    if(mine!==seq)return;
+    if(!d.ok){$('out').innerHTML='<div class="panel err">'+esc(d.error||'Unavailable')+'</div>';return}
+    data=d;draw();
+  }).catch(function(){if(mine===seq)$('out').innerHTML='<div class="panel err">The setups are unavailable</div>'});
+}
+function sync(){
+  Object.keys(OPTS).forEach(function(k){Array.prototype.forEach.call($(k).children,function(b){b.className=b.getAttribute('data-v')===state[k]?'on':''})});
+  $('rank').value=state.rank;$('hideEmpty').checked=state.hideEmpty;$('onlyKeep').checked=state.onlyKeep;
+  history.replaceState(null,'','/setups?'+new URLSearchParams({view:state.view,days:state.days,index:state.index,mode:state.mode}).toString());
+}
+var VORDER={KEEP:3,WATCH:2,DROP:1};
+function key(s){switch(state.rank){
+  case 'verdict':return [VORDER[s.verdict]||0,num(s.per_leg)===null?-1e9:num(s.per_leg)];
+  case 'pf':return [pfNum(s.pf)];
+  case 'recent':return [s.form?num(s.form.recent_per_leg):-1e9];
+  case 'delta':return [s.form?num(s.form.delta):-1e9];
+  default:var v=num(s[state.rank]);return [v===null?-1e9:v]}}
+function cmp(a,b){var ka=key(a),kb=key(b);for(var i=0;i<ka.length;i++){if(kb[i]!==ka[i])return kb[i]-ka[i]}return b.legs-a.legs}
+function pick(){
+  var q=state.q.trim().toLowerCase();
+  return data.setups.filter(function(s){
+    if(state.view==='cards'&&s.archived)return false;
+    if(state.view==='archive'&&!s.archived)return false;
+    if(state.hideEmpty&&!s.legs)return false;
+    if(state.onlyKeep&&s.verdict!=='KEEP')return false;
+    if(q){var hay=(nameOf(s)+' '+s.strategy_id+' '+deskOf(s)+' '+settingTags(s).join(' ')).toLowerCase();if(hay.indexOf(q)<0)return false}
+    return true}).sort(cmp);
+}
+function spark(vals){
+  if(vals.length<2)return '<svg class="spark" aria-hidden="true"></svg>';
+  var all=[0].concat(vals),mx=Math.max.apply(null,all),mn=Math.min.apply(null,all);if(mx===mn){mx+=1;mn-=1}
+  var W=300,H=44,x=function(i){return i*W/(all.length-1)},y=function(v){return 2+(H-4)*(mx-v)/(mx-mn)};
+  var line=all.map(function(v,i){return (i?'L':'M')+x(i).toFixed(1)+','+y(v).toFixed(1)}).join(' ');
+  var col=vals[vals.length-1]>=0?'var(--up)':'var(--down)';
+  return '<svg class="spark" viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none" aria-hidden="true"><path d="'+line+' L'+W+','+y(0).toFixed(1)+' L0,'+y(0).toFixed(1)+' Z" fill="'+col+'" opacity=".14"/><path d="'+line+'" fill="none" stroke="'+col+'" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>';
+}
+function vchip(s){return s.verdict?'<span class="vchip '+s.verdict+'">'+(s.verdict==='KEEP'?'✓ KEEP':s.verdict==='DROP'?'✗ DROP':'◐ WATCH')+'</span>':'<span class="vchip none" title="Under '+data.min_legs+' legs: no verdict">'+s.legs+' / '+data.min_legs+' legs</span>'}
+function dchip(s){var tone=s.deployment?'dep':s.index==='SENSEX'?'sensex':'nifty';return '<span class="dchip '+tone+'">'+esc(deskOf(s))+' · '+esc(s.index)+'</span>'}
+function formChip(f){if(!f)return '';return '<span class="form '+f.trend+'" title="last '+f.recent_legs+' legs '+pts(f.recent_per_leg)+' /leg vs '+pts(f.earlier_per_leg)+' before">'+(f.trend==='improving'?'↗ improving lately':f.trend==='fading'?'↘ fading lately':'→ steady')+'</span>'}
+function dots(l){return l.length?'<span class="dots" title="last '+l.length+' legs">'+l.map(function(x){return '<i class="'+x+'"></i>'}).join('')+'</span>':''}
+function books(s){return ['live','paper'].filter(function(m){return s.books[m]}).map(function(m){var b=s.books[m];return m+' <b class="'+cls(b.per_leg)+'">'+esc(pts(b.per_leg))+'</b>/leg · '+b.legs}).join(' &nbsp; ')}
+function card(s){
+  var tags=settingTags(s);
+  return '<article class="card '+(s.verdict||'')+(s.archived?' arch':'')+'">'+
+    '<div class="chips">'+vchip(s)+dchip(s)+(s.running&&s.mode?'<span class="mchip '+esc(s.mode)+'">'+esc(String(s.mode).toUpperCase())+'</span>':'')+(s.archived?'<span class="mchip">'+(s.retired?'retired':'archive')+'</span>':'')+'</div>'+
+    '<div class="nm">'+esc(nameOf(s))+'<small>'+esc(s.strategy_id)+'</small></div>'+
+    '<div><div class="pl '+cls(s.pnl)+'">'+esc(sgn(s.pnl))+'</div><div class="pts">'+esc(pts(s.points))+' PTS</div></div>'+
+    (tags.length?'<div class="set">'+tags.map(function(t){return '<span>'+esc(t)+'</span>'}).join('')+'</div>':'')+
+    spark(s.spark)+
+    '<div class="tiles"><div class="tile"><div class="k">PER LEG</div><div class="v '+cls(s.per_leg)+'">'+esc(pts(s.per_leg))+'</div></div>'+
+      '<div class="tile"><div class="k">PF</div><div class="v">'+esc(pf(s.pf))+'</div></div>'+
+      '<div class="tile"><div class="k">WIN</div><div class="v">'+(s.win_pct==null?'—':Math.round(s.win_pct)+'%')+'</div></div>'+
+      '<div class="tile"><div class="k">DIP</div><div class="v neg" title="max drawdown of cumulative points">'+(s.dip_points?'-'+esc(num(s.dip_points).toFixed(1)):'0')+'</div></div></div>'+
+    '<div class="foot"><div class="r"><span>'+s.legs+' legs · '+s.sessions+' session'+(s.sessions===1?'':'s')+(s.first_day?' · '+esc(dayName(s.first_day))+(s.last_day!==s.first_day?' → '+esc(dayName(s.last_day)):''):'')+'</span></div>'+
+      '<div class="r">'+formChip(s.form)+dots(s.last10)+'</div>'+(Object.keys(s.books).length?'<div class="r"><span>'+books(s)+'</span></div>':'')+'</div>'+
+    '</article>';
+}
+var COLS=[['rank','#',''],['name','Setup',''],['verdict','Verdict',''],['legs','Legs','n'],['sessions','Sessions','n'],['per_leg','Per leg','n'],['points','Total pts','n'],['pnl','P&L','n'],['pf','PF','n'],['win_pct','Win','n'],['dip','Dip pts','n'],['delta','Form',''],['last','Last','']];
+function table(list){
+  return '<div class="panel"><div class="scroll"><table><thead><tr>'+COLS.map(function(c){var sortable=['verdict','legs','per_leg','points','pnl','pf','win_pct','delta'].indexOf(c[0])>=0;
+      return '<th class="'+c[2]+(state.rank===c[0]?' on':'')+'"'+(sortable?' data-sort="'+c[0]+'"':'')+'>'+esc(c[1])+'</th>'}).join('')+'</tr></thead><tbody>'+
+    list.map(function(s,i){return '<tr><td class="dim">'+(i+1)+'</td><td><b>'+esc(nameOf(s))+'</b><small>'+esc(deskOf(s))+' · '+esc(s.index)+(s.archived?' · '+(s.retired?'retired':'archive'):'')+'</small></td><td>'+vchip(s)+'</td>'+
+      '<td class="n">'+s.legs+'</td><td class="n">'+s.sessions+'</td><td class="n '+cls(s.per_leg)+'">'+esc(pts(s.per_leg,2))+'</td><td class="n '+cls(s.points)+'">'+esc(pts(s.points))+'</td>'+
+      '<td class="n '+cls(s.pnl)+'">'+esc(sgn(s.pnl))+'</td><td class="n">'+esc(pf(s.pf))+'</td><td class="n">'+(s.win_pct==null?'—':Math.round(s.win_pct)+'%')+'</td>'+
+      '<td class="n neg">'+(s.dip_points?'-'+esc(num(s.dip_points).toFixed(1)):'0')+'</td><td>'+formChip(s.form)+'</td><td class="dim">'+esc(dayName(s.last_day))+'</td></tr>'}).join('')+
+    '</tbody></table></div></div>';
+}
+function formView(list){
+  var withForm=list.filter(function(s){return s.form}),rest=list.length-withForm.length;
+  if(state.rank==='verdict')withForm.sort(function(a,b){return b.form.delta-a.form.delta});
+  var mx=Math.max.apply(null,withForm.map(function(s){return Math.max(Math.abs(s.form.recent_per_leg),Math.abs(s.form.earlier_per_leg))}).concat([1]));
+  var bar=function(v,label){var w=Math.abs(v)/mx*100;return '<div><i style="left:0;width:'+w.toFixed(1)+'%;background:color-mix(in srgb,var(--'+(v>=0?'up':'down')+') 45%,transparent)"></i><span>'+esc(label)+' '+esc(pts(v,2))+'</span></div>'};
+  return '<div class="panel">'+(withForm.length?withForm.map(function(s){return '<div class="fr"><div class="nm">'+esc(nameOf(s))+'<small>'+esc(deskOf(s))+' · '+s.legs+' legs</small></div>'+
+      '<div class="fbar">'+bar(s.form.earlier_per_leg,'before')+bar(s.form.recent_per_leg,'last '+s.form.recent_legs)+'</div><div>'+formChip(s.form)+' '+dots(s.last10)+'</div></div>'}).join(''):'<div class="empty">No setup has '+data.min_legs+' legs yet.</div>')+
+    (rest?'<p class="note">'+rest+' setup'+(rest>1?'s have':' has')+' fewer than '+data.min_legs+' legs, so no form yet.</p>':'')+'</div>';
+}
+function draw(){
+  sync();if(!data)return;
+  var list=pick();
+  $('shown').textContent='· '+list.length+' shown';
+  if(!list.length){$('out').innerHTML='<div class="panel empty">No setups match.'+(state.view==='cards'&&data.setups.some(function(s){return s.archived})?' Older setups are under Archive cards.':'')+'</div>';return}
+  var html=state.view==='table'?table(list):state.view==='form'?formView(list):'<div class="grid">'+list.map(card).join('')+'</div>';
+  html+='<p class="note">Verdict: KEEP needs '+data.min_legs+'+ legs, points per leg above 0 and profit factor above 1; DROP is both below; WATCH is in between. Points are option points (exit − entry) per leg, so lot size does not change them; P&amp;L and profit factor are in rupees. '+
+    'Form compares the latest quarter of legs (at least 10) with the legs before. Cards shows setups running now or traded in the last 14 days; Archive cards shows the rest.'+(data.open_skipped?' '+data.open_skipped+' open leg'+(data.open_skipped>1?'s are':' is')+' not counted.':'')+'</p>';
+  $('out').innerHTML=html;
+  Array.prototype.forEach.call(document.querySelectorAll('th[data-sort]'),function(th){th.addEventListener('click',function(){state.rank=th.getAttribute('data-sort');save();draw()})});
+}
+load();
+})();
+</script>
+<script src="/assets/nav.js"></script>
+</body>
+</html>

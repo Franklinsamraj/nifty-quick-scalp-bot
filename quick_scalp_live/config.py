@@ -75,6 +75,10 @@ class Settings:
     exit_lots: int = 1
     # Existing Strategy Settings
     existing_strategy_enabled: bool = True
+    # Index-Supertrend workers N4 (Nifty arm) and S2 (Sensex). Set false to skip
+    # their contract preparation, history backfill, feed subscriptions and ticks.
+    nifty_st_arm_enabled: bool = True
+    sensex_st_enabled: bool = True
     existing_strategy_product_type: str = "INTRADAY"
     # VWMA Strategy Settings
     vwma_enabled: bool = False
@@ -124,6 +128,8 @@ class Settings:
     ma_crossover_exit_lots: int = 1
     ma_crossover_target_points: float = 10.0
     ma_crossover_mandatory_exit_time: time = time(15, 15)
+    # S4 shares execution defaults with S3, but has independent runtime controls.
+    supertrend_enabled: bool = True
     # Cross-strategy and global risk
     allow_parallel_strategy_positions: bool = True
     allow_opposite_strategy_positions: bool = False
@@ -217,6 +223,7 @@ def load_settings(
     if not isinstance(vwma_cfg, dict):
         raise ConfigurationError("config section 'vwma_strategy' must be a mapping")
     ma_cfg = _section(raw, "ma_crossover_strategy")
+    st_cfg = _section(raw, "supertrend_strategy")
     sensex_cfg = _section(raw, "sensex")
     cross_strategy = _section(raw, "cross_strategy")
 
@@ -301,6 +308,8 @@ def load_settings(
         sensex_enabled=_get_bool("SENSEX_ENABLED", bool(sensex_cfg.get("enabled", True)), config=sensex_cfg),
         # Existing Strategy Product Type
         existing_strategy_enabled=_get_bool("EXISTING_STRATEGY_ENABLED", True),
+        nifty_st_arm_enabled=_get_bool("NIFTY_ST_ARM_ENABLED", True),
+        sensex_st_enabled=_get_bool("SENSEX_ST_ENABLED", True),
         existing_strategy_product_type=os.getenv(
             "EXISTING_STRATEGY_PRODUCT_TYPE", "INTRADAY").strip().upper(),
         # VWMA Strategy Settings
@@ -353,6 +362,7 @@ def load_settings(
         vwma_max_trades_per_day=int(os.getenv("VWMA_MAX_TRADES_PER_DAY", vwma_cfg.get("max_trades_per_day", 2))),
         vwma_max_consecutive_losses=int(os.getenv("VWMA_MAX_CONSECUTIVE_LOSSES", vwma_cfg.get("max_consecutive_losses", 2))),
         vwma_max_daily_loss_rupees=_get_float_opt("VWMA_MAX_DAILY_LOSS_RUPEES"),
+        supertrend_enabled=_get_bool("SUPERTREND_ENABLED", bool(st_cfg.get("enabled", True)), config=st_cfg),
         ma_crossover_enabled=_get_bool("MA_CROSSOVER_ENABLED", bool(ma_cfg.get("enabled", False)), config=ma_cfg),
         ma_crossover_product_type=os.getenv("MA_CROSSOVER_PRODUCT_TYPE", str(ma_cfg.get("product_type", "MARGIN"))).strip().upper(),
         ma_crossover_auto_strike=_get_bool("MA_CROSSOVER_AUTO_STRIKE", bool(ma_cfg.get("auto_strike", True)), config=ma_cfg),

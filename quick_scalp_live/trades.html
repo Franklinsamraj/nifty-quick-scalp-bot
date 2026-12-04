@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Trade Log</title>
+<style>
+:root{--bg:#f4f6fb;--panel:#fff;--soft:#f0f3fa;--text:#16213a;--muted:#6b7794;--border:#e1e6f2;--up:#16a34a;--down:#dc2626;--accent:#4f46e5;--shadow:0 1px 2px rgba(20,30,60,.06),0 6px 20px rgba(20,30,60,.06);color-scheme:light}
+:root[data-theme="dark"],:root[data-theme="midnight"]{--bg:#0d1220;--panel:#151c2f;--soft:#1b2440;--text:#e6ebf7;--muted:#8f9bb8;--border:#263050;--up:#34d399;--down:#f87171;--accent:#818cf8;--shadow:0 1px 2px rgba(0,0,0,.4),0 8px 24px rgba(0,0,0,.35);color-scheme:dark}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0d1220;--panel:#151c2f;--soft:#1b2440;--text:#e6ebf7;--muted:#8f9bb8;--border:#263050;--up:#34d399;--down:#f87171;--accent:#818cf8;--shadow:0 1px 2px rgba(0,0,0,.4),0 8px 24px rgba(0,0,0,.35);color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:0 16px}
+main{max-width:1400px;margin:0 auto;padding:16px 0 40px}
+h1{margin:0;font-size:20px}.sub{color:var(--muted);font-size:12px;margin:2px 0 14px}
+.panel{background:var(--panel);border:1px solid var(--border);border-radius:16px;box-shadow:var(--shadow);padding:14px 16px;margin-bottom:14px;min-width:0}
+.filters{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end}
+label{display:grid;gap:3px;font-size:12px;color:var(--muted);font-weight:600}
+input,select{border:1px solid var(--border);background:var(--panel);color:var(--text);border-radius:9px;padding:7px 10px;font:inherit;min-width:0}
+.seg{display:inline-flex;border:1px solid var(--border);border-radius:10px;overflow:hidden}
+.seg button{border:0;background:transparent;color:var(--muted);padding:7px 14px;font:inherit;font-size:13px;font-weight:600;cursor:pointer}
+.seg button.on{background:var(--accent);color:#fff}
+.btn{border:1px solid var(--border);background:var(--panel);color:var(--text);border-radius:10px;padding:7px 12px;font:inherit;font-size:13px;cursor:pointer}
+.btn:hover{border-color:var(--accent)}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:14px}
+.stat{background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:10px 14px;box-shadow:var(--shadow)}
+.stat .k{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.4px}.stat .v{font-size:20px;font-weight:700;font-variant-numeric:tabular-nums}
+.pos{color:var(--up)}.neg{color:var(--down)}.dim{color:var(--muted)}
+.tw{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:12.5px;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--border);white-space:nowrap}
+th{color:var(--muted);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.4px;position:sticky;top:0;background:var(--panel)}
+td.r,th.r{text-align:right}
+.pill{display:inline-block;border-radius:999px;padding:1px 8px;font-size:11px;font-weight:700;border:1px solid var(--border);background:var(--soft);color:var(--muted)}
+.pill.live{background:var(--down);border-color:var(--down);color:#fff}.pill.paper{color:var(--accent)}
+.empty{padding:28px;text-align:center;color:var(--muted)}
+.err{color:var(--down);font-size:13px;margin-top:8px}
+</style>
+</head>
+<body>
+<main>
+  <h1>Trade log</h1>
+  <p class="sub">Every entry and exit recorded by the bot, by trading day. Partial exits stay inside their parent trade's P&amp;L.</p>
+  <section class="panel filters" aria-label="Filters">
+    <div class="seg" id="mode" role="group" aria-label="Mode"><button type="button" data-m="live" class="on">Live</button><button type="button" data-m="paper">Paper</button><button type="button" data-m="">All</button></div>
+    <label>From<input type="date" id="start"></label>
+    <label>To<input type="date" id="end"></label>
+    <label>Strategy<select id="strategy"><option value="">All strategies</option></select></label>
+    <button class="btn" id="csv" type="button">Download CSV</button>
+  </section>
+  <section class="stats" id="stats" aria-label="Totals"></section>
+  <section class="panel">
+    <div class="tw"><table><thead><tr><th>Date</th><th>Strategy</th><th>Mode</th><th>Contract</th><th>Side</th><th class="r">Lots</th><th>Entry</th><th class="r">In</th><th>Exit</th><th class="r">Out</th><th class="r" title="Option points captured (+) or lost (−): exit − entry premium">Opt pts</th><th class="r" title="Index level at entry">Index in</th><th class="r" title="Index level at exit">Index out</th><th class="r" title="Index points moved in the trade's favour: up for CE, down for PE">Idx pts</th><th class="r" title="Option delta at entry">Δ in</th><th class="r" title="Option delta at exit">Δ out</th><th>Reason</th><th class="r" title="Exit settings changed while the position was open">Edits</th><th class="r">P&amp;L</th></tr></thead><tbody id="rows"></tbody></table></div>
+    <div class="err" id="err" role="alert"></div>
+  </section>
+</main>
+<script>
+(function(){
+'use strict';
+var $=function(id){return document.getElementById(id)}, trades=[], names={}, mode='live';
+function esc(v){return String(v==null?'':v).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+// null / "" are "not recorded", not 0 (Number(null) is 0).
+function num(v){if(v===null||v===undefined||v==='')return null;var n=Number(v);return Number.isFinite(n)?n:null}
+function inr(v){var n=num(v);if(n===null)return '—';return (n>0?'+':n<0?'-':'')+'₹'+Math.abs(n).toLocaleString('en-IN',{maximumFractionDigits:0})}
+function cls(v){var n=num(v);return !n?'':(n>0?'pos':'neg')}
+function px(v){var n=num(v);return n===null?'—':n.toFixed(2)}
+function pts(v){var n=num(v);return n===null?'—':(n>0?'+':'')+n.toFixed(2)}
+function dl(v){var n=num(v);return n===null?'—':n.toFixed(2)}
+// Option points: exit − entry premium. Index points in favour: up for a CE, down for a PE.
+function editsText(t){return (t.exit_edits||[]).map(function(e){return editTime(e.at)+' '+describeEdit(e)}).join(' | ')}
+function editsCell(t){var n=(t.exit_edits||[]).length;return '<td class="r"'+(n?' title="'+esc(editsText(t).replace(/ \| /g,'\n'))+'"':'')+'>'+(n?'<b>✎ '+n+'</b>':'<span class="dim">—</span>')+'</td>'}
+function optPts(t){return t.status==='CLOSED'&&num(t.exit_price)!==null&&num(t.entry_price)!==null?num(t.exit_price)-num(t.entry_price):null}
+function idxPts(t){var a=num(t.entry_index_price),b=num(t.exit_index_price);if(a===null||b===null)return null;return String(t.side).toUpperCase()==='PUT'?a-b:b-a}
+// Exit-edit audit: "exit rule INDEX ST 3M → HELD ST 1M" from POSITION_EXIT_EDITED changes.
+var EDIT_LABELS={target_price:'target',stop_price:'stop',exit_rule:'exit rule',trailing_mode:'trail',trailing_lots:'trail lots',
+  retrace_points:'retrace pts',retrace_percent:'retrace %',partial_exit_lots:'partial lots',partial_exit_price:'partial price',
+  partial_exit_rule:'partial rule',target_enabled:'fixed target',target_percent:'target %',ladder:'ladder'};
+function editValue(key,v){
+  if(v===null||v===undefined||v==='')return '—';
+  if(key==='ladder')return Array.isArray(v)?(v.length?v.map(function(l){return (l[0]||'T')+'@'+Number(l[1]).toFixed(2)}).join(' '):'none'):String(v);
+  if(key==='target_enabled')return v?'on':'off';
+  if(typeof v==='number')return String(Math.round(v*100)/100);
+  return String(v).replace(/_/g,' ');
+}
+function describeEdit(e){
+  return Object.keys(e.changes||{}).map(function(k){var c=e.changes[k];return (EDIT_LABELS[k]||k)+' '+editValue(k,c[0])+' → '+editValue(k,c[1])}).join(', ');
+}
+function editTime(iso){var d=new Date(iso);return isNaN(d)?'':d.toLocaleTimeString('en-GB',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit'})}
+function hhmm(iso){if(!iso)return '—';var d=new Date(iso);return isNaN(d)?'—':d.toLocaleTimeString('en-GB',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit'})}
+function ist(offsetDays){var d=new Date(Date.now()+offsetDays*864e5);return new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata'}).format(d)}
+try{var saved=localStorage.getItem('trade-log-mode');if(saved!==null)mode=saved}catch(e){}
+try{var t=localStorage.getItem('algo-theme');if(t)document.documentElement.setAttribute('data-theme',t)}catch(e){}
+$('start').value=ist(-6);$('end').value=ist(0);
+function syncMode(){Array.prototype.forEach.call($('mode').children,function(b){b.className=b.getAttribute('data-m')===mode?'on':''})}
+$('mode').addEventListener('click',function(e){var m=e.target.getAttribute('data-m');if(m===null)return;mode=m;try{localStorage.setItem('trade-log-mode',m)}catch(x){}syncMode();load()});
+['start','end','strategy'].forEach(function(id){$(id).addEventListener('change',function(){id==='strategy'?render():load()})});
+function label(id){return names[id]||id}
+function loadNames(){
+  return fetch('/api/status',{cache:'no-store'}).then(function(r){return r.ok?r.json():null}).then(function(s){
+    if(!s)return;
+    names={EXISTING:'Nifty Quick Scalp',SENSEX_EXISTING:'Sensex Quick Scalp',NIFTY_INDEX_CONSENSUS:'Nifty Supertrend (N2)'};
+    (s.deployments||[]).forEach(function(r){if(r.deployment)names[r.strategy_id]=r.deployment.name});
+  }).catch(function(){});
+}
+function load(){
+  var q='?start='+encodeURIComponent($('start').value)+'&end='+encodeURIComponent($('end').value)+(mode?'&execution_mode='+mode:'');
+  $('err').textContent='';
+  return fetch('/api/trades'+q,{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
+    if(!j.ok)throw new Error(j.error||'Could not load trades');trades=j.trades||[];render();
+  }).catch(function(e){$('err').textContent=e.message;trades=[];render()});
+}
+function filtered(){var s=$('strategy').value;return trades.filter(function(t){return !s||t.strategy_id===s})}
+function render(){
+  var sel=$('strategy'),cur=sel.value,ids={};trades.forEach(function(t){ids[t.strategy_id]=1});
+  sel.innerHTML='<option value="">All strategies</option>'+Object.keys(ids).sort().map(function(id){return '<option value="'+esc(id)+'"'+(id===cur?' selected':'')+'>'+esc(label(id))+'</option>'}).join('');
+  var rows=filtered(),closed=rows.filter(function(t){return t.status==='CLOSED'}),net=0,wins=0;
+  closed.forEach(function(t){var p=num(t.profit_loss)||0;net+=p;if(p>0)wins++});
+  var optSum=0,idxSum=0,idxCount=0;closed.forEach(function(t){optSum+=optPts(t)||0;var i=idxPts(t);if(i!==null){idxSum+=i;idxCount++}});
+  var stats=[['Net P&L',inr(net),cls(net)],['Closed trades',String(closed.length),''],['Win rate',closed.length?Math.round(wins/closed.length*100)+'%':'—',''],['Open',String(rows.length-closed.length),''],
+    ['Option pts (sum)',closed.length?pts(optSum):'—',cls(optSum)],['Index pts in favour (sum)',idxCount?pts(idxSum)+(idxCount<closed.length?' · '+idxCount+' of '+closed.length+' trades':''):'—',cls(idxSum)]];
+  $('stats').innerHTML=stats.map(function(s){return '<div class="stat"><div class="k">'+esc(s[0])+'</div><div class="v '+s[2]+'">'+esc(s[1])+'</div></div>'}).join('');
+  $('rows').innerHTML=rows.length?rows.map(function(t){var open=t.status!=='CLOSED',m=String(t.execution_mode||'').toLowerCase();
+    return '<tr><td>'+esc(t.trading_date)+'</td><td>'+esc(label(t.strategy_id))+'</td><td><span class="pill '+esc(m)+'">'+esc(m.toUpperCase())+'</span></td><td>'+esc(t.symbol)+'</td><td>'+esc(t.side)+'</td><td class="r">'+esc(t.lots)+'</td><td>'+hhmm(t.entry_time)+'</td><td class="r">'+px(t.entry_price)+'</td><td>'+(open?'<span class="dim">open</span>':hhmm(t.exit_time))+'</td><td class="r">'+(open?'—':px(t.exit_price))+'</td><td class="r '+cls(optPts(t))+'">'+pts(optPts(t))+'</td>'+
+      '<td class="r">'+px(t.entry_index_price)+'</td><td class="r">'+px(t.exit_index_price)+'</td><td class="r '+cls(idxPts(t))+'">'+pts(idxPts(t))+'</td>'+
+      '<td class="r">'+dl(t.entry_delta)+'</td><td class="r">'+dl(t.exit_delta)+'</td><td>'+esc(t.exit_reason||'')+'</td>'+editsCell(t)+'<td class="r '+cls(t.profit_loss)+'">'+(open?'—':esc(inr(t.profit_loss)))+'</td></tr>'}).join('')
+    :'<tr><td colspan="19" class="empty">No trades in this range'+(mode?' for '+mode.toUpperCase():'')+'</td></tr>';
+}
+$('csv').addEventListener('click',function(){
+  var cols=['trading_date','strategy_id','execution_mode','symbol','side','lots','quantity','entry_time','entry_price','exit_time','exit_price','exit_reason','profit_loss','status','trade_id',
+            'option_points','entry_index_price','exit_index_price','index_points_in_favour','entry_delta','exit_delta'];
+  cols.push('exit_edits');
+  var derived={option_points:optPts,index_points_in_favour:idxPts,exit_edits:function(t){return editsText(t)||null}};
+  var lines=[cols.join(',')].concat(filtered().map(function(t){return cols.map(function(c){var raw=derived[c]?derived[c](t):t[c],v=raw==null?'':String(derived[c]&&c!=='exit_edits'?Number(raw).toFixed(2):raw);return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v}).join(',')}));
+  var a=document.createElement('a');a.href=URL.createObjectURL(new Blob([lines.join('\n')],{type:'text/csv'}));a.download='trades-'+$('start').value+'-to-'+$('end').value+'.csv';a.click();setTimeout(function(){URL.revokeObjectURL(a.href)},1000);
+});
+syncMode();loadNames().then(load);
+})();
+</script>
+<script src="/assets/nav.js"></script>
+</body>
+</html>

@@ -15,11 +15,35 @@ index security ID 51, BSE_FNO option contracts and exchange-provided lot sizes.
   the existing index spot/VWAP bias applies when those values are available.
   Exit on a completed 1m option close below its session VWAP, fixed target,
   session square-off or manual exit. New S1 positions have no standard
-  fixed-price SL or broker stop order.
+  fixed-price SL or broker stop order. Strikes are ITM+1 from the 09:15 close,
+  or, with an opt-in premium range (e.g. ₹200-400), the in-range strike with
+  the most volume (or OI) at 09:16, falling back to ITM+1 when none qualifies.
+  Deployments can pick **ATM ± offsets** instead of ITM+1 from the 09:15 close (4 Dec 2026).
 - **S2 VWMA:** option closes versus rolling VWMA and index closes versus EMA,
   on both 1m and 3m. Index Supertrend (10,1) on 1m and (10,2) on 3m must agree.
 - **S3 MA:** 9 EMA versus 14 SMA of HLC3 for index, call and put, on both
   1m and 3m. The same two index Supertrend confirmations apply.
+- **N2 Nifty ST / Sensex ST:** completed index 5m + 3m Supertrend (21,1) arm,
+  then selected-option green and opposite-option red on completed 1m candles.
+  Sensex ST also requires Nifty 50 3m to agree before it arms; its exits use
+  Sensex alone. A Sensex strike that stops ticking for 60 s is skipped and that
+  side moves one strike ITM until a strike that trades is found. An opt-in adaptive exit trails the index 5m ST while the index
+  15m ST agrees with the position, and the 3m ST otherwise. An index ST exit can
+  reverse into the opposite side in the same minute once that side passes every
+  entry check. A target exit (the fixed target, or a ladder level that sells the last lots)
+  re-enters as soon as the exit fill is confirmed, checked on every tick for the rest of
+  that minute. Other exits wait for the next minute. See [N2](docs/n2-nifty-st.md).
+  Two optional checkboxes add completed-3m checks: the armed strike green and/or the
+  opposite strike red (4 Dec 2026).
+  The optional **Runner** checkbox (off by default, needs 2+ lots) books n−1 lots at +T,
+  keeps one lot to the index ST reversal, re-enters the n−1 lots at once (own SL below
+  their price) and aims each cycle at its own re-entry price + T (4 Dec 2026).
+  An optional **profit lock** (N2 and Quick Scalp, off by default) exits at entry + M once
+  the trade has been up N points; on N2 the immediate re-entry check follows, as after a
+  target (4 Dec 2026).
+- **Nifty ST 3m** (deployment type `ST3_NIFTY`, ids `NIFTY_ST3M<n>_INDEX_CONSENSUS`,
+  3 Dec 2026): N2 without the 5m gate. Completed Nifty 3m Supertrend (21,1) arm, then the
+  same option 1m pair. Exits, strikes, sizing and re-entries are N2's.
 
 For a call entry, the index and call charts must be bullish and the put charts
 bearish; reverse those directions for a put entry. These six chart checks plus
@@ -66,13 +90,53 @@ The dashboard shows all six strategies, their entry checks, shared open
 positions, partial/trailing controls, trade history, order audit, global entry
 policy and connection controls. Settings are editable while flat; open
 positions have separate target, partial-exit and trailing controls.
+
+Since 1 Dec 2026 the two setups, Quick Scalp (09:15 high + VWAP) and ST aligned (index
+5m + 3m Supertrend), run as deployments created on the Strategies page. The built-in
+Quick Scalp and N2 are parked templates that take no entries. Up to 5 deployments can
+run live. A deployment's name is generated from its settings (for example `Nifty ST · 3L ·
+ITM3 · T +10 all · trail 5m · no SL`) and follows every settings change. Each trade stores
+the settings it was opened with and its lowest premium after entry. The create form shows
+the median best move after entry by days to expiry, with the hit rate of the target you type.
 Replay, the duplicate MA strategy and archived S5 have been removed.
 Historical trade records are retained.
+
+Since 2 Dec 2026, a live entry whose premium is more than the available balance is skipped
+and may enter again from the next minute. No order is sent, and it no longer pauses until
+Resume. Within 5 s of one of the bot's own sells, the entry instead retries on the next
+balance read, because Dhan credits the sale a moment after the fill. A Dhan RMS rejection
+still pauses. Resume and Pause commands are logged (`STRATEGY_RESUMED` / `STRATEGY_PAUSED`).
 
 The dashboard daily and position P/L locks are trailing floors, not profit
 targets. A new floor must be below the current running P/L. For example, at
 ₹6,000 a ₹5,000 floor is valid and exits if P/L falls back to ₹5,000; at
 −₹1,000, a −₹1,500 floor is valid. A daily-floor exit pauses all strategies.
+
+The automatic trailing profit floor (Global controls) watches today's live algo P&L,
+booked plus open, before charges. Once the day's peak reaches ₹20,000 it keeps 60% of
+the peak (both adjustable); if live P&L falls back to that level it closes the open
+live positions and pauses the live strategies for the day. Paper trading is not
+affected. The after-charges profit halt (default ₹20,000) halts everything at the
+first flat moment above its level, so turn it off or raise it to let the floor trail.
+
+Supertrend (21,1) reversal exits on completed 3m and 5m candles are available to every
+strategy: N2 / Sensex ST through their exit rule and partial rule (index or held strike,
+1m / 3m / 5m), and Quick Scalp through two opt-in settings, a final exit and a once-only
+partial (index 3m / 5m, held option 1m / 3m / 5m), which must agree with the trade before a
+reversal counts. Quick Scalp ladder levels can also fire on those Supertrend reversals instead
+of a price; their lots are held back from the fixed target. All are off unless selected.
+
+The stock-options screener (`/screener`, its own service, display only) also runs N2's
+Supertrend entry as a paper strategy on the stocks its smart-money score picks, in the
+pick's direction: the stock's 15m, 5m and 3m
+Supertrends (21,1) aligned, then the ATM CE/PE pair on 1m, trailing on the stock's 5m
+Supertrend while its 15m agrees and the 3m when it does not. An optional futures check (off by
+default) also needs the stock future's OI to back the trade. Every minute is saved, and the page replays any saved day with play / pause.
+Each pick card opens a chart with the Supertrend lines and the entries and exits marked. Each book can trade the smart-money picks, the top N stocks by score
+or every scored stock, and can be limited to the day's strongest (or, for shorts, weakest) sectors. A **Smart
+money today** panel ranks stocks by their average score over the day, grouped by NSE sector.
+A past day's Supertrend part can be rebuilt from Dhan history. See
+[Screener Supertrend strategy](docs/screener-st-strategy.md).
 
 Detailed rules: [S1](docs/strategy-1-0915-quick-scalp-entry-exit.md),
 [S2](docs/strategy-2-vwma-entry-exit.md), [S3](docs/ma-crossover-entry-exit.md).

@@ -58,6 +58,7 @@ class EntrySignal:
     timestamp: datetime
     trigger_price: float
     running_vwap: float
+    limit_price: float | None = None
 
 
 @dataclass(frozen=True)
@@ -84,6 +85,7 @@ class Position:
     broker_order_id: str | None = None
     protective_order_id: str | None = None
     last_price: float | None = None
+    highest_price: float | None = None
     strategy_id: str = "EXISTING"
     product_type: str = "INTRADAY"
     remaining_quantity: int | None = None
@@ -91,11 +93,24 @@ class Position:
     partial_target_price: float | None = None
     in_profit_zone: bool = False
     exit_plan: dict[str, Any] = field(default_factory=dict)
+    execution_pending: str | None = None
+    is_reentry: bool = False
+    entry_stage: int = 0
+    execution_broker: str = "dhan"
 
     def __post_init__(self) -> None:
         self.tick_size = normalize_tick_size(self.tick_size)
+        self.entry_stage = max(0, int(self.entry_stage))
+        self.is_reentry = self.entry_stage > 0 or self.is_reentry
         if self.remaining_quantity is None:
             self.remaining_quantity = self.quantity
+        if self.highest_price is None:
+            self.highest_price = max(self.entry_price, self.last_price or self.entry_price)
+
+    def record_price(self, price: float) -> None:
+        """Record the latest premium and its best level since this trade opened."""
+        self.last_price = price
+        self.highest_price = max(self.highest_price or self.entry_price, price)
 
     @property
     def entry_time(self) -> datetime:
@@ -107,6 +122,12 @@ class Position:
         price = self.entry_price if self.last_price is None else self.last_price
         qty = self.remaining_quantity if self.remaining_quantity is not None else self.quantity
         return (price - self.entry_price) * qty
+
+    @property
+    def retrace_from_high(self) -> float:
+        """Premium points retraced from the post-entry high to the latest price."""
+        price = self.entry_price if self.last_price is None else self.last_price
+        return max(0.0, (self.highest_price or self.entry_price) - price)
 
     def to_dict(self) -> dict[str, Any]:
         value = asdict(self)

@@ -22,6 +22,25 @@ def itm_plus_one_strikes(spot: float, step: int = 50) -> tuple[float, float]:
     return call_itm - step, put_itm + step
 
 
+QS_STRIKE_RULES = ("ITM+1", "ATM")
+
+
+def quick_scalp_strikes(spot: float, step: int, rule: str = "ITM+1",
+                        call_offset: int = 0, put_offset: int = 0) -> tuple[float, float]:
+    """Quick Scalp CALL/PUT strikes from the 09:15 close (= the price at 09:16:00).
+
+    ITM+1 (the original rule): the second strike in the money on each side.
+    ATM: the nearest strike, moved by the offsets: +2 = two strikes ITM, -1 = one OTM
+    (CALL: ATM - offset steps; PUT: ATM + offset steps), as for the Nifty ST deployments.
+    """
+    if str(rule).upper() != "ATM":
+        return itm_plus_one_strikes(spot, step)
+    if not math.isfinite(float(spot)) or spot <= 0 or step <= 0:
+        raise ValueError("spot and strike step must be positive")
+    atm = math.floor((float(spot) + step / 2) / step) * step
+    return float(atm - int(call_offset) * step), float(atm + int(put_offset) * step)
+
+
 @dataclass
 class VwapAccumulator:
     price_volume: float = 0.0
@@ -92,16 +111,19 @@ class QuickScalpStrategy:
 
     def __init__(self, entry_start: time, entry_end: time, square_off: time,
                  trailing_sl_points: float = 10.0, max_trades_per_strike: int | None = None,
-                 trailing_activation_minutes: int = 0):
+                 trailing_activation_minutes: int = 0, reentry_vwap_gap: float = 20.0,
+                 reentry_vwap_gap_max: float = 20.0):
         self.entry_start = entry_start
         self.entry_end = entry_end
         self.square_off = square_off
         self.trailing_sl_points = float(trailing_sl_points)
-        self.max_trades_per_strike = max_trades_per_strike
+        self.max_trades_per_strike = 1
         self.trailing_activation_minutes = int(trailing_activation_minutes)
         self.legs: dict[Side, LegState] = {}
         self.position: Position | None = None
         self.day_locked = False
+        self.reentry_vwap_gap = float(reentry_vwap_gap)
+        self.reentry_vwap_gap_max = float(reentry_vwap_gap_max)
 
     def configure_leg(self, side: Side, instrument: Instrument, opening_high: float,
                       history: list[Candle]) -> None:
@@ -125,13 +147,15 @@ class QuickScalpStrategy:
                   running_candle: Candle | None,
                   nifty_spot: float | None = None,
                   nifty_vwap: float | None = None) -> EntrySignal | None:
-        if self.position is not None or side not in self.legs:
+        if side not in self.legs:
             return None
         leg = self.legs[side]
+        if self.position is not None:
+            return None
         now = timestamp.time()
         vwap = leg.vwap.projected(running_candle)
-        if (leg.used or leg.pending or leg.previous_close is None or vwap is None
-                or now < time(9, 16) or now >= self.square_off):
+        if (leg.trade_count >= 1 or leg.used or leg.pending
+                or leg.previous_close is None or vwap is None or now < time(9, 16)):
             return None
 
         # Do not reuse the same running 1-minute candle after a tick-based exit.
@@ -155,6 +179,14 @@ class QuickScalpStrategy:
         # 2. Option LTP >= Strike 1-min VWAP
         if price < leg.opening_high or price < vwap:
             return None
+        if sum(item.trade_count for item in self.legs.values()) >= 1:
+            # Re-entry requires option premium to clear VWAP by more than the
+            # SL points configured in Entry and exit settings, without chasing
+            # an option that has moved beyond the index-specific maximum gap.
+            gap = price - vwap
+            if (gap <= self.reentry_vwap_gap + 1e-9
+                    or gap > self.reentry_vwap_gap_max + 1e-9):
+                return None
 
         leg.pending = True
         return EntrySignal(side, timestamp, max(leg.opening_high, price), vwap)
@@ -194,8 +226,7 @@ class QuickScalpStrategy:
         return None
 
     def square_off_signal(self, now: datetime, reference_price: float) -> ExitSignal | None:
-        if self.position is not None and now.time() >= self.square_off:
-            return ExitSignal(now, "15:15 Universal Exit", reference_price)
+        # Square-off time is now an entry cutoff, not a forced position exit.
         return None
 
     def position_closed(self, exit_time: datetime | None = None,
@@ -240,7 +271,11 @@ class RiskManager:
         if self.max_loss_per_trade > 0 and open_pnl <= -self.max_loss_per_trade:
             return "Maximum Loss Per Trade"
         if current_price <= position.hard_stop_price:
-            return "Trailing SL Hit"
+            original = position.exit_plan.get("original_stop_price") if position.exit_plan else None
+            if (original is not None
+                    and position.hard_stop_price > float(original) + position.tick_size / 2):
+                return "Trailing SL Hit"
+            return "Fixed SL Hit"
         return None
 
     def book(self, pnl: float) -> None:
