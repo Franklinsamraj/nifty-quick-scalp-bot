@@ -176,7 +176,7 @@ def test_settings_recover_and_remain_separate_by_mode(cls, tmp_path, monkeypatch
     expected = {**CONTROLS, "trailing_mode": "SUPERTREND_1M", "retrace_multiplier": 1.5,
                 "funds_percent": 0, "st_exit_rule": "OFF", "st_partial_rule": "OFF",
                 "st_partial_lots": 0, "strike_premium_min": 0, "strike_premium_max": 0,
-                "strike_rank": "VOLUME"} if cls is ExistingStrategyWorker else {
+                "strike_rank": "VOLUME", "profit_lock_after": 0.0, "profit_lock_points": 1.0} if cls is ExistingStrategyWorker else {
         **CONTROLS,
         "target_points": 12,
         "reentry_target_points": 10,

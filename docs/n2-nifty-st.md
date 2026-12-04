@@ -243,3 +243,22 @@ closes and that pair is still the right one, the switch is immediate
 (`STRIKE_SWITCH_PREWARMED`). The re-entry does not wait for a contract refresh
 (`WAITING_FOR_CONTRACT_REFRESH`). On 3 Dec 2026 that wait was 2–8 s on most re-entries
 after a strike move.
+
+## Profit lock (4 Dec 2026)
+
+Two deployment fields, off by default: **Profit lock: after (points up)** and **keep (points
+above entry)**, e.g. 6 and 1. Once the held option is up 6 points from entry, the trade exits
+if it falls back to entry + 1 (exit reason `Profit Lock Exit`, event `PROFIT_LOCK_ARMED` when
+it arms). The trigger must be below the target. The target, the fixed SL and the ST exit
+still apply; the lock sits between them. It is checked by the bot on each held-option tick;
+the broker's protective stop stays at the original SL.
+
+A lock exit counts as a profit exit: like a target exit, it opens the immediate re-entry
+check for the rest of that minute, with every entry gate still applied. With Runner on, the
+lock follows the position's average entry: after a buy-back changes it, the lock re-arms from
+the new entry.
+
+Why: since 2 Nov, 71 live Nifty losers had first been up 6+ points; they lost Rs 1.5 lakh
+gross, falling 28 points from their high on average. The lock would have closed them near
++1. That is an upper bound: some trades that later hit the target first dipped back to +1,
+and the trade record cannot say which, so test it on paper first.

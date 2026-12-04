@@ -23,7 +23,7 @@ def _qs_st_rule(value, label):
         raise ValueError(f"{label} must be one of " + ", ".join(QS_ST_RULES))
     return rule
 from .session_exits import late_session, option_pair_exit, LATE_EXIT_RULE
-from . import exit_ladder, tick_age
+from . import exit_ladder, profit_lock, tick_age
 from .broker import is_local_funds_shortfall
 
 
@@ -292,6 +292,7 @@ class TradeControls:
             defaults.update(st_exit_rule="OFF", st_partial_rule="OFF", st_partial_lots=0)
             # 0 / 0 = the ITM+1 strikes from the 09:15 close (the original rule).
             defaults.update(strike_premium_min=0, strike_premium_max=0, strike_rank="VOLUME")
+            defaults.update(profit_lock_after=0, profit_lock_points=profit_lock.DEFAULT_LOCK)
         if not self.is_s1:
             defaults["target_multiplier"] = 1.5
         result = {**defaults, **saved}
@@ -379,6 +380,9 @@ class TradeControls:
                 controls.update(self._validated_strike_range(
                     candidate.get("strike_premium_min"), candidate.get("strike_premium_max"),
                     candidate.get("strike_rank")))
+                lock_after, lock_points = profit_lock.validated(
+                    candidate.get("profit_lock_after"), candidate.get("profit_lock_points"), target)
+                controls.update(profit_lock_after=lock_after, profit_lock_points=lock_points)
             if target_multiplier is not None:
                 controls["target_multiplier"] = target_multiplier
             # The complete validated document is saved in one database operation.
@@ -551,7 +555,7 @@ class TradeControls:
         self.save_day()
         reason = {"partial": "Configured Partial Target", "target": "Fixed Target Hit",
                   "trail": plan.get("trail_reason", "Indicator Trailing Exit"),
-                  "stop": "Fixed SL Hit",
+                  "stop": "Fixed SL Hit", "lock": profit_lock.REASON,
                   "ladder": plan.get("ladder_reason", "Ladder Target"),
                   "st_final": plan.get("st_reason", "Supertrend Reversal Exit"),
                   "st_partial": plan.get("st_reason", "Supertrend Reversal Partial Exit")}[kind]
@@ -594,6 +598,22 @@ class TradeControls:
         trail = min(plan["trail_remaining"], open_lots)
         return open_lots - trail - exit_ladder.reserved_lots(plan.get("ladder"), open_lots - trail)
 
+    def _profit_lock_tick(self, pos, price):
+        """Profit lock (deployment setting, off by default): arm once the trade is up the
+        configured points, then True when the price falls back to the locked floor."""
+        plan = pos.exit_plan or {}
+        if not float(plan.get('profit_lock_after') or 0):
+            return False
+        before = plan.get('profit_lock')
+        hit = profit_lock.check(pos, price)
+        armed = plan.get('profit_lock')
+        if armed and armed is not before:
+            self.store.event('INFO', 'PROFIT_LOCK_ARMED', strategy_id=self.strategy_id,
+                             trade_id=pos.trade_id, floor=armed['price'], high=armed['armed_high'],
+                             mode=self.mode)
+            self.save_day()
+        return hit
+
     def plan_tick(self, tick):
         pos = self.position
         if pos is None or pos.security_id != tick.security_id:
@@ -634,6 +654,9 @@ class TradeControls:
             return True
         if pos.hard_stop_price > 0 and tick.price <= pos.hard_stop_price:
             self._plan_sell(pos.remaining_quantity // self._lot_size(pos), "stop", tick.price, tick.timestamp)
+            return True
+        if self.is_s1 and self._profit_lock_tick(pos, tick.price):
+            self._plan_sell(pos.remaining_quantity // self._lot_size(pos), "lock", tick.price, tick.timestamp)
             return True
         if tick_age.stale():
             # Ladder and target exits are market orders priced off this tick: wait for a fresh one.

@@ -78,12 +78,14 @@ ID_PATTERN = re.compile(r"^(NIFTY_QS|SENSEX_QS|NIFTY_N2|SENSEX_ST|NIFTY_ST3M)\d{
 QS_PARAMS = ("entry_lots", "funds_percent", "target_points", "target_percent", "sl_points", "trailing_mode",
              "trailing_lots", "retrace_multiplier", "retrace_percent", "exit_ladder",
              "st_exit_rule", "st_partial_rule", "st_partial_lots",
-             "strike_premium_min", "strike_premium_max", "strike_rank")
+             "strike_premium_min", "strike_premium_max", "strike_rank",
+             "profit_lock_after", "profit_lock_points")
 N2_PARAMS = ("entry_lots", "target_points", "target_percent", "sl_points", "exit_rule",
              "exit_ladder", "partial_exit_lots", "partial_exit_price", "partial_exit_rule",
              "retrace_points", "retrace_percent", "funds_percent", "strike_mode",
              "call_strike_offset", "put_strike_offset", "target_premium", "target_delta", "premium_use",
-             "option_3m_selected", "option_3m_opposite", "runner")
+             "option_3m_selected", "option_3m_opposite", "runner",
+             "profit_lock_after", "profit_lock_points")
 ALLOWED_PARAMS = {"QS_NIFTY": QS_PARAMS, "QS_SENSEX": QS_PARAMS, "N2": N2_PARAMS, "ST_SENSEX": N2_PARAMS,
                   "ST3_NIFTY": N2_PARAMS}
 
@@ -98,6 +100,16 @@ def param_specs() -> dict[str, list[dict[str, Any]]]:
                  help="Whole lots that fit in this share of available funds at the entry premium "
                       "(Rs 50 + 1% kept aside). E.g. 26k funds, premium 100, lot 65: "
                       "100% = 3 lots, 60% = 2 lots")
+    lock = [
+        dict(key="profit_lock_after", label="Profit lock: after (points up)", kind="number", min=0, default=0,
+             help="0 = off. Once the trade is up this many points, it exits if the price falls back to "
+                  "entry + the locked points below, so a working trade cannot turn into a loss. "
+                  "Must be below the target. Nifty ST re-enters straight after a lock exit when the "
+                  "entry conditions still hold, as after a target"),
+        dict(key="profit_lock_points", label="Profit lock: keep (points above entry)", kind="number",
+             min=0, default=1,
+             help="Used when the lock is on. 1 = exit at entry + 1 (covers most of the charges)"),
+    ]
     qs = [
         dict(key="entry_lots", label="Lots", kind="int", min=0, max=100, default=1,
              help="0 = size each entry from available funds"),
@@ -107,6 +119,7 @@ def param_specs() -> dict[str, list[dict[str, Any]]]:
              help="0 = use points; e.g. 30 = entry premium + 30%"),
         dict(key="sl_points", label="Stop-loss (points)", kind="number", min=0, default=0,
              help="0 = no fixed stop; the trailing rule protects the trade"),
+        *lock,
         dict(key="strike_premium_min", label="Strike premium from (Rs)", kind="number", min=0, default=0,
              help="With the field below: trade the strike priced in this range with the most volume "
                   "(or OI), picked once at 09:16. 0 and 0 = ITM+1 from the 09:15 close"),
@@ -148,6 +161,7 @@ def param_specs() -> dict[str, list[dict[str, Any]]]:
              help="0 = use points; e.g. 30 = entry premium + 30%"),
         dict(key="sl_points", label="Stop-loss (points)", kind="number", min=0, default=0,
              help="0 = no fixed stop"),
+        *lock,
         dict(key="option_3m_selected", label="Armed strike 3m ST", kind="bool", default=False,
              help="Also require the strike to buy green on its completed 3m Supertrend (21,1)"),
         dict(key="option_3m_opposite", label="Opposite strike 3m ST", kind="bool", default=False,

@@ -1152,6 +1152,10 @@ function exitWatchRows(m){
   var sl=num(p.hard_stop_price),ex=posExtremes(m,p);
   if(sl>0&&ltp!==null)rows.push({k:'loss',what:'<b>Stop</b> <span class="dim">'+px(sl)+'</span>',dist:ltp-sl,dtxt:away(ltp-sl),note:''});
   if(ex.retraceExit!==null&&ltp!==null)rows.push({k:'loss',what:'<b>Retrace</b> <span class="dim">'+px(ex.retraceExit)+' from high '+px(ex.high)+'</span>',dist:ltp-ex.retraceExit,dtxt:away(ltp-ex.retraceExit),note:''});
+  // Profit lock (deployment setting): armed once the trade is up N points; exits at entry + M.
+  var lk=plan.profit_lock,la=num(plan.profit_lock_after),lp=num(plan.profit_lock_points)||0;
+  if(lk&&num(lk.price)&&ltp!==null)rows.push({k:'loss',what:'<b>Profit lock</b> <span class="dim">'+px(lk.price)+' (entry +'+lp+')</span>',dist:ltp-num(lk.price),dtxt:away(ltp-num(lk.price)),note:'armed after +'+la+' pts'});
+  else if(la>0&&num(p.entry_price)!==null)rows.push({k:'loss',what:'<b>Profit lock</b> <span class="dim">entry +'+lp+'</span>',dist:null,dtxt:'arms at '+px(num(p.entry_price)+la),note:'once the trade is up '+la+' pts'});
   var tg=activeTarget(p);
   if(tg&&ltp!==null)rows.push({k:'win',what:'<b>Target</b> <span class="dim">'+px(tg)+'</span>',dist:tg-ltp,dtxt:away(tg-ltp),note:'books the rest'});
   ((plan.ladder||[]).filter(function(l){return !l.done&&num(l.price)>0})).forEach(function(l){

@@ -65,6 +65,13 @@ The first filled trade of the day is exempt from the LTP/VWAP gap test. The exis
 
 Automatic percentage partial exits are disabled; manual partial exit remains available.
 
+## Profit lock (4 Dec 2026)
+
+Optional deployment fields, off by default: once the option is up **after** points (e.g. 6),
+the trade exits if it falls back to entry + **keep** points (e.g. 1), exit reason
+`Profit Lock Exit`. The trigger must be below the target; the target, SL and VWAP exit still
+apply. Quick Scalp takes one trade per side per day, so no re-entry follows a lock exit.
+
 ## Re-entry and operations
 
 - Each selected strike may have one filled entry per day: one CALL and one PUT maximum. Failed entry attempts do not consume the allowance. Exit, pause/resume, and restart do not restore an already filled side's allowance. The next trading day resets it.

@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from typing import Any, Iterable
 
+from . import profit_lock
+
 PREFIX = {"QS_NIFTY": "Nifty QS", "QS_SENSEX": "Sensex QS", "N2": "Nifty ST", "ST_SENSEX": "Sensex ST",
           "ST3_NIFTY": "Nifty ST 3m"}
 SEP = " · "
@@ -151,6 +153,9 @@ def auto_name(kind: str, controls: dict[str, Any]) -> str:
     if not quick_scalp and controls.get("runner"):
         parts.append("runner")
     parts += _qs_exits(controls) if quick_scalp else _st_exits(controls)
+    lock = profit_lock.name_part(controls)
+    if lock:
+        parts.append(lock)
     retrace = _retrace(controls, quick_scalp)
     if retrace:
         parts.append(retrace)

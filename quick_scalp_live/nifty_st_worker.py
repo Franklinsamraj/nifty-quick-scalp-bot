@@ -10,6 +10,7 @@ import math
 import time as time_module
 from .index_consensus_worker import IndexConsensusWorker
 from .broker import round_to_tick
+from . import profit_lock
 from .models import Instrument
 from .trade_controls import flag, integer, positive
 from .ma_worker import IST
@@ -162,6 +163,8 @@ class NiftyStWorker(IndexConsensusWorker):
         controls['option_3m_selected'] = bool(saved.get('option_3m_selected', False))
         controls['option_3m_opposite'] = bool(saved.get('option_3m_opposite', False))
         controls['runner'] = bool(saved.get('runner', False))
+        controls['profit_lock_after'] = float(saved.get('profit_lock_after', 0) or 0)
+        controls['profit_lock_points'] = float(saved.get('profit_lock_points', profit_lock.DEFAULT_LOCK))
         # Read by the entry gates (_option_3m_required).
         self._option_3m = (controls['option_3m_selected'], controls['option_3m_opposite'])
         return controls
@@ -230,6 +233,10 @@ class NiftyStWorker(IndexConsensusWorker):
         option_3m_opposite = flag(values.get('option_3m_opposite', previous['option_3m_opposite']),
                                   'Opposite strike 3m ST red')
         runner = flag(values.get('runner', previous['runner']), 'Runner')
+        lock_after, lock_points = profit_lock.validated(
+            values.get('profit_lock_after', previous['profit_lock_after']),
+            values.get('profit_lock_points', previous['profit_lock_points']),
+            values.get('target_points', previous['target_points']))
         if runner:
             self._check_runner(values, previous)
         premium_use = str(values.get('premium_use', previous['premium_use'])).upper()
@@ -258,7 +265,7 @@ class NiftyStWorker(IndexConsensusWorker):
                      put_strike_offset=put_offset, strike_mode=strike_mode,
                      target_premium=target_premium, target_delta=round(target_delta, 3), premium_use=premium_use,
                      option_3m_selected=option_3m_selected, option_3m_opposite=option_3m_opposite,
-                     runner=runner)
+                     runner=runner, profit_lock_after=lock_after, profit_lock_points=lock_points)
         if premium_changed:
             self._premium_picks, self._trade_contracts = {}, {}
             self._premium_checked, self._premium_future = 0.0, None

@@ -5,7 +5,7 @@ from math import ceil, floor
 from types import SimpleNamespace
 
 from .indicators import calculate_supertrend
-from . import tick_age
+from . import profit_lock, tick_age
 from .ma_worker import IST, MaCrossoverWorker
 from .broker import PositionSyncPending, round_to_tick
 from .models import Candle, EntrySignal, Fill, Side, Tick
@@ -1188,6 +1188,8 @@ class IndexConsensusWorker(MaCrossoverWorker):
                     self._note_stale_target(tick)
                 else:
                     self.close('Fixed Target Hit', tick.price)
+            elif self._profit_lock_tick(p, tick.price):
+                self.close(profit_lock.REASON, tick.price)
             elif self._retrace_hit(p, tick.price):
                 self.close('Retrace Exit', tick.price)
             elif tick_age.stale():
@@ -1250,7 +1252,10 @@ class IndexConsensusWorker(MaCrossoverWorker):
     def _is_target_exit(reason):
         """A profit-taking exit: the fixed target, or a ladder level that closed the position."""
         reason = str(reason or '')
-        return reason == 'Fixed Target Hit' or (reason.startswith('Ladder ') and reason.endswith(' Target'))
+        # The profit lock (4 Dec 2026) closes a trade that was clearly working at a small
+        # profit; it is followed by the same immediate re-entry check as a target.
+        return (reason in ('Fixed Target Hit', profit_lock.REASON)
+                or (reason.startswith('Ladder ') and reason.endswith(' Target')))
 
     def finish_close(self, result):
         super().finish_close(result)

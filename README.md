@@ -37,6 +37,9 @@ index security ID 51, BSE_FNO option contracts and exchange-provided lot sizes.
   The optional **Runner** checkbox (off by default, needs 2+ lots) books n−1 lots at +T,
   keeps one lot to the index ST reversal, re-enters the n−1 lots at once (own SL below
   their price) and aims each cycle at its own re-entry price + T (4 Dec 2026).
+  An optional **profit lock** (N2 and Quick Scalp, off by default) exits at entry + M once
+  the trade has been up N points; on N2 the immediate re-entry check follows, as after a
+  target (4 Dec 2026).
 - **Nifty ST 3m** (deployment type `ST3_NIFTY`, ids `NIFTY_ST3M<n>_INDEX_CONSENSUS`,
   3 Dec 2026): N2 without the 5m gate. Completed Nifty 3m Supertrend (21,1) arm, then the
   same option 1m pair. Exits, strikes, sizing and re-entries are N2's.
