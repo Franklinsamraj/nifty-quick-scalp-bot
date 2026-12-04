@@ -627,20 +627,13 @@ class IndexConsensusWorker(MaCrossoverWorker):
         if opposite_trend != 'DOWN':
             self.entry_gate_reason = 'WAITING_FOR_OPPOSITE_OPTION_RED'
             return
-        if self._option_3m_required():
-            # Optional (4 Dec 2026): the same pair on completed 3m candles.
-            selected_3m = self._option_entry_trend_3m(selected.security_id, now)
-            opposite_3m = self._option_entry_trend_3m(opposite.security_id, now)
-            self._entry_decision_checks.update(selected_option_3m=selected_3m,
-                                               opposite_option_3m=opposite_3m)
-            if 'NEUTRAL' in (selected_3m, opposite_3m):
-                self.entry_gate_reason = 'WAITING_FOR_FRESH_OPTION_3M_SUPERTREND'
-                return
-            if selected_3m != 'UP':
-                self.entry_gate_reason = 'WAITING_FOR_SELECTED_OPTION_3M_GREEN'
-                return
-            if opposite_3m != 'DOWN':
-                self.entry_gate_reason = 'WAITING_FOR_OPPOSITE_OPTION_3M_RED'
+        need_selected_3m, need_opposite_3m = self._option_3m_required()
+        if need_selected_3m or need_opposite_3m:
+            # Optional (4 Dec 2026), each on its own: the strike to buy green and/or the
+            # opposite strike red on completed 3m candles.
+            reason = self._option_3m_block(selected, opposite, now)
+            if reason:
+                self.entry_gate_reason = reason
                 return
         if not cycle_allowed:
             self.entry_gate_reason = 'REENTRY_LOCKED_WAITING_FOR_FRESH_SIGNAL'
@@ -783,8 +776,31 @@ class IndexConsensusWorker(MaCrossoverWorker):
         return entry[1]
 
     def _option_3m_required(self):
-        """Strike 3m ST entry check (N2 family setting 'option_3m_entry')."""
-        return bool(getattr(self, '_option_3m_entry', False))
+        """(strike to buy 3m green, opposite strike 3m red): the N2-family entry settings
+        option_3m_selected / option_3m_opposite, each independent."""
+        return tuple(getattr(self, '_option_3m', (False, False)))
+
+    def _option_3m_block(self, selected, opposite, now):
+        """The reason the required strike 3m checks block an entry, or None."""
+        need_selected, need_opposite = self._option_3m_required()
+        checks = getattr(self, '_entry_decision_checks', None)
+        if need_selected:
+            trend = self._option_entry_trend_3m(selected.security_id, now)
+            if isinstance(checks, dict):
+                checks['selected_option_3m'] = trend
+            if trend == 'NEUTRAL':
+                return 'WAITING_FOR_FRESH_SELECTED_OPTION_3M_SUPERTREND'
+            if trend != 'UP':
+                return 'WAITING_FOR_SELECTED_OPTION_3M_GREEN'
+        if need_opposite:
+            trend = self._option_entry_trend_3m(opposite.security_id, now)
+            if isinstance(checks, dict):
+                checks['opposite_option_3m'] = trend
+            if trend == 'NEUTRAL':
+                return 'WAITING_FOR_FRESH_OPPOSITE_OPTION_3M_SUPERTREND'
+            if trend != 'DOWN':
+                return 'WAITING_FOR_OPPOSITE_OPTION_3M_RED'
+        return None
 
     def _option_entry_bar_usable(self, now, bars):
         """Whether an option's latest completed 1m bar may confirm entry."""
@@ -1661,7 +1677,7 @@ class IndexConsensusWorker(MaCrossoverWorker):
                 return False, 'selected strike has no completed same-day 1-minute candle'
             if self._option_entry_trend(selected.security_id) != 'UP':
                 return False, 'selected strike Supertrend is not valid for entry'
-            if (self._option_3m_required()
+            if (self._option_3m_required()[0]
                     and self._option_entry_trend_3m(selected.security_id, now) != 'UP'):
                 return False, 'selected strike 3m Supertrend is not green'
             quote = self._quotes.get(position.security_id)
@@ -1963,16 +1979,18 @@ class IndexConsensusWorker(MaCrossoverWorker):
                 'green': fresh and trend == 'UP',
             }
         option_signals_3m = {}
-        if self._option_3m_required():
+        need_3m = self._option_3m_required()
+        if any(need_3m):
             for side, instrument in (('CALL', self.call), ('PUT', self.put)):
                 trend = (self._option_entry_trend_3m(instrument.security_id, now)
                          if instrument else 'NEUTRAL')
                 option_signals_3m[side] = {'symbol': instrument.symbol if instrument else None,
                                            'trend': trend, 'fresh': trend != 'NEUTRAL'}
+            option_signals_3m['required'] = {'selected': need_3m[0], 'opposite': need_3m[1]}
         matrix = dict(valid=signal.valid, counts=signal.counts, checks=signal.checks,
                       values=signal.values, required_count=signal.required_count,
                       option_signals=option_signals, option_signals_3m=option_signals_3m,
-                      entry_required_count=signal.required_count + 2 + (2 if option_signals_3m else 0),
+                      entry_required_count=signal.required_count + 2 + sum(need_3m),
                       index_timeframe_minutes=getattr(self, 'entry_timeframe_minutes', 3),
                       entry_timeframe=f'INDEX_{getattr(self, "entry_timeframe_minutes", 3)}M_OPTION_1M')
         if not self.position and not self.manual_paused and self._entry_time_allowed(now):
@@ -1990,12 +2008,13 @@ class IndexConsensusWorker(MaCrossoverWorker):
                     blocking_reason = 'WAITING_FOR_SELECTED_OPTION_GREEN'
                 elif option_signals[opposite]['trend'] != 'DOWN':
                     blocking_reason = 'WAITING_FOR_OPPOSITE_OPTION_RED'
-                elif option_signals_3m and 'NEUTRAL' in (option_signals_3m[side]['trend'],
-                                                         option_signals_3m[opposite]['trend']):
-                    blocking_reason = 'WAITING_FOR_FRESH_OPTION_3M_SUPERTREND'
-                elif option_signals_3m and option_signals_3m[side]['trend'] != 'UP':
+                elif need_3m[0] and option_signals_3m[side]['trend'] == 'NEUTRAL':
+                    blocking_reason = 'WAITING_FOR_FRESH_SELECTED_OPTION_3M_SUPERTREND'
+                elif need_3m[0] and option_signals_3m[side]['trend'] != 'UP':
                     blocking_reason = 'WAITING_FOR_SELECTED_OPTION_3M_GREEN'
-                elif option_signals_3m and option_signals_3m[opposite]['trend'] != 'DOWN':
+                elif need_3m[1] and option_signals_3m[opposite]['trend'] == 'NEUTRAL':
+                    blocking_reason = 'WAITING_FOR_FRESH_OPPOSITE_OPTION_3M_SUPERTREND'
+                elif need_3m[1] and option_signals_3m[opposite]['trend'] != 'DOWN':
                     blocking_reason = 'WAITING_FOR_OPPOSITE_OPTION_3M_RED'
                 else:
                     blocking_reason = self.entry_gate_reason or 'ENTRY_READY'

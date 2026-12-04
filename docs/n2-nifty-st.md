@@ -59,23 +59,29 @@ saved settings and risk state.
   window can join a combined entry. Before this, only "Fixed Target Hit" tried once, on
   the exit tick, and most target exits waited 30–120 s for the next candle.
 
-## Optional strike 3m ST entry check (4 Dec 2026)
+## Optional strike 3m ST entry checks (4 Dec 2026)
 
-A checkbox on the deployment form, **Strike 3m ST entry check** (`option_3m_entry`, off by
-default), on N2, Sensex ST and Nifty ST 3m. When ticked, an entry also needs the strike to buy
-**green** and the opposite strike **red** on the Supertrend (21,1) of their latest completed
-3m candles (09:15-aligned, built from the option's 1m candles), on top of the index checks and
-the 1m pair. With N2 the full entry is then: index 5m and 3m in the trade's direction, strike
-1m pair, strike 3m pair.
+Two checkboxes on the deployment form, both off by default, on N2, Sensex ST and Nifty ST 3m.
+Tick either one or both:
 
-- The 3m candle must be the one that closed most recently. An option that missed a minute has
-  no 3m candle for that group, and the check waits (`WAITING_FOR_FRESH_OPTION_3M_SUPERTREND`).
+- **Armed strike 3m ST** (`option_3m_selected`): the strike to buy must be **green** on the
+  Supertrend (21,1) of its latest completed 3m candle.
+- **Opposite strike 3m ST** (`option_3m_opposite`): the opposite strike must be **red** on its
+  latest completed 3m candle.
+
+They are checked after the index gates and the 1m pair. With N2 and both ticked, an entry
+needs index 5m and 3m in the trade's direction, the strike 1m pair and the strike 3m pair.
+
+- 3m candles are 09:15-aligned and built from the option's 1m candles. The candle must be the
+  one that closed most recently: an option that missed a minute has no 3m candle for that
+  group, and the check waits (`WAITING_FOR_FRESH_SELECTED_OPTION_3M_SUPERTREND` /
+  `..._OPPOSITE_...`).
 - Other reasons: `WAITING_FOR_SELECTED_OPTION_3M_GREEN`, `WAITING_FOR_OPPOSITE_OPTION_3M_RED`.
-  The entry table shows two more rows per side (CE / PE 3m ST green / red).
-- It applies to every entry: new, target and reversal re-entries, combined entries (only
-  deployments with the same setting share an order). A partial-exit re-entry, which checks
-  only the strike to buy, then also needs that strike's 3m green.
-- The generated name gains `strike 3m`.
+  The entry table shows a row per ticked check (CE / PE 3m ST green / red).
+- They apply to every entry: new, target and reversal re-entries, combined entries (only
+  deployments with the same boxes share an order). A partial-exit re-entry checks only the
+  strike to buy, so it also needs that strike's 3m green when the first box is ticked.
+- The generated name gains `3m strike`, `3m opp` or `3m pair`.
 
 ## Book n−1 lots at the target, keep one runner (4 Dec 2026)
 

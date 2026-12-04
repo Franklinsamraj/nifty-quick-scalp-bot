@@ -1201,10 +1201,10 @@ function conditionGroups(m){
       var mine=opt[side]||{},other=opt[opp]||{};
       items.push({ok:!!mine.green,label:(side==='CALL'?'CE':'PE')+' 1m ST green',val:(mine.trend||'—').toLowerCase()+(mine.fresh===false?' (stale)':'')});
       items.push({ok:other.trend==='DOWN'&&other.fresh!==false,label:(side==='CALL'?'PE':'CE')+' 1m ST red',val:(other.trend||'—').toLowerCase()});
-      var o3=ix.option_signals_3m||{};
-      if(o3.CALL&&o3.PUT){var m3=o3[side],x3=o3[opp];   // strike 3m ST entry check is on for this strategy
-        items.push({ok:m3.trend==='UP',label:(side==='CALL'?'CE':'PE')+' 3m ST green',val:m3.fresh?String(m3.trend).toLowerCase():'waiting for 3m'});
-        items.push({ok:x3.trend==='DOWN',label:(side==='CALL'?'PE':'CE')+' 3m ST red',val:x3.fresh?String(x3.trend).toLowerCase():'waiting for 3m'})}
+      var o3=ix.option_signals_3m||{},need=o3.required||{};
+      if(o3.CALL&&o3.PUT){var m3=o3[side],x3=o3[opp];   // the strike 3m checks this strategy has switched on
+        if(need.selected)items.push({ok:m3.trend==='UP',label:(side==='CALL'?'CE':'PE')+' 3m ST green',val:m3.fresh?String(m3.trend).toLowerCase():'waiting for 3m'});
+        if(need.opposite)items.push({ok:x3.trend==='DOWN',label:(side==='CALL'?'PE':'CE')+' 3m ST red',val:x3.fresh?String(x3.trend).toLowerCase():'waiting for 3m'})}
       groups.push({title:(side==='CALL'?'CE ':'PE ')+shortSym(mine.symbol),items:items})});
   }
   return groups;

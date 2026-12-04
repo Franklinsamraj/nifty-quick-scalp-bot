@@ -684,54 +684,69 @@ def _option_3m(w, monkeypatch, call, put):
     return trends
 
 
-def test_strike_3m_check_is_off_by_default(tmp_path, monkeypatch):
+def test_strike_3m_checks_are_off_by_default(tmp_path, monkeypatch):
     w = setup_worker(tmp_path, monkeypatch)
     _option_3m(w, monkeypatch, 'DOWN', 'UP')                 # 3m against the CALL: ignored
-    assert w.trade_controls()['option_3m_entry'] is False
+    c = w.trade_controls()
+    assert c['option_3m_selected'] is False and c['option_3m_opposite'] is False
     w.evaluate_entry(NOW, lambda *args: (True, 'OK'))
     assert w.position and w.position.side == 'CALL'
 
 
-def test_strike_3m_check_needs_the_pair_on_3m_too(tmp_path, monkeypatch):
+@pytest.mark.parametrize('selected,opposite,call_3m,put_3m,reason', [
+    # only the armed (CALL) strike: the opposite's 3m is not looked at
+    (True, False, 'UP', 'UP', None),
+    (True, False, 'DOWN', 'DOWN', 'WAITING_FOR_SELECTED_OPTION_3M_GREEN'),
+    (True, False, 'NEUTRAL', 'DOWN', 'WAITING_FOR_FRESH_SELECTED_OPTION_3M_SUPERTREND'),
+    # only the opposite (PUT) strike: the armed strike's 3m is not looked at
+    (False, True, 'DOWN', 'DOWN', None),
+    (False, True, 'UP', 'UP', 'WAITING_FOR_OPPOSITE_OPTION_3M_RED'),
+    (False, True, 'UP', 'NEUTRAL', 'WAITING_FOR_FRESH_OPPOSITE_OPTION_3M_SUPERTREND'),
+    # both
+    (True, True, 'UP', 'DOWN', None),
+    (True, True, 'UP', 'UP', 'WAITING_FOR_OPPOSITE_OPTION_3M_RED'),
+    (True, True, 'DOWN', 'DOWN', 'WAITING_FOR_SELECTED_OPTION_3M_GREEN'),
+])
+def test_each_strike_3m_check_can_be_on_alone_or_both(tmp_path, monkeypatch, selected, opposite,
+                                                       call_3m, put_3m, reason):
     w = setup_worker(tmp_path, monkeypatch)
-    w.update_trade_controls({'option_3m_entry': True})
-    trends = _option_3m(w, monkeypatch, 'UP', 'UP')
+    w.update_trade_controls({'option_3m_selected': selected, 'option_3m_opposite': opposite})
+    _option_3m(w, monkeypatch, call_3m, put_3m)
+    assert w.would_enter_now('CALL', NOW) is (reason is None)
     w.evaluate_entry(NOW, lambda *args: (True, 'OK'))
-    assert w.position is None and w.entry_gate_reason == 'WAITING_FOR_OPPOSITE_OPTION_3M_RED'
-    assert not w.would_enter_now('CALL', NOW)
-    trends[w.call.security_id] = 'NEUTRAL'
-    w.evaluate_entry(NOW, lambda *args: (True, 'OK'))
-    assert w.entry_gate_reason == 'WAITING_FOR_FRESH_OPTION_3M_SUPERTREND'
-    trends.update({w.call.security_id: 'UP', w.put.security_id: 'DOWN'})
-    assert w.would_enter_now('CALL', NOW)
-    w.evaluate_entry(NOW, lambda *args: (True, 'OK'))
-    assert w.position and w.position.side == 'CALL'
-    assert w._entry_decision_checks['selected_option_3m'] == 'UP'
+    if reason is None:
+        assert w.position and w.position.side == 'CALL'
+    else:
+        assert w.position is None and w.entry_gate_reason == reason
+        assert w.status({})['index_signals']['option_signals_3m']['required'] == {
+            'selected': selected, 'opposite': opposite}
 
 
-def test_strike_3m_setting_shows_in_status_name_and_signature(tmp_path, monkeypatch):
+def test_strike_3m_settings_show_in_name_and_signature(tmp_path, monkeypatch):
     from quick_scalp_live.deployment_names import auto_name
     w = setup_worker(tmp_path, monkeypatch)
     before = w.entry_signature()
-    w.update_trade_controls({'option_3m_entry': 'true'})
-    assert w.trade_controls()['option_3m_entry'] is True and w.entry_signature() != before
-    assert 'strike 3m' in auto_name('N2', w.trade_controls())
-    _option_3m(w, monkeypatch, 'UP', 'DOWN')
-    signals = w.status({})['index_signals']
-    assert set(signals['option_signals_3m']) == {'CALL', 'PUT'}
+    w.update_trade_controls({'option_3m_opposite': 'true'})
+    assert w.trade_controls()['option_3m_opposite'] is True and w.entry_signature() != before
+    assert '3m opp' in auto_name('N2', w.trade_controls())
+    w.update_trade_controls({'option_3m_selected': True})
+    assert '3m pair' in auto_name('N2', w.trade_controls())
     with pytest.raises(ValueError):
-        w.update_trade_controls({'option_3m_entry': 'maybe'})
-    w.update_trade_controls({'option_3m_entry': False})
+        w.update_trade_controls({'option_3m_selected': 'maybe'})
+    w.update_trade_controls({'option_3m_selected': False, 'option_3m_opposite': False})
     assert w.status({})['index_signals']['option_signals_3m'] == {}
+    assert w.entry_signature() == before
 
 
-def test_partial_reentry_also_needs_the_strike_3m_green_when_on(tmp_path, monkeypatch):
+@pytest.mark.parametrize('selected,blocked', [(True, True), (False, False)])
+def test_partial_reentry_needs_the_strike_3m_green_only_when_that_box_is_on(
+        tmp_path, monkeypatch, selected, blocked):
     w = setup_worker(tmp_path, monkeypatch)
     w.enter('CALL', NOW, 100)
-    w.update_trade_controls({'option_3m_entry': True})
+    w.update_trade_controls({'option_3m_selected': selected, 'option_3m_opposite': True})
     _option_3m(w, monkeypatch, 'DOWN', 'UP')
     allowed, reason = w._partial_reentry_conditions(w.position, NOW)
-    assert not allowed and '3m' in reason
+    assert (not allowed and '3m' in reason) if blocked else allowed
 
 
 def test_option_3m_trend_uses_only_the_latest_completed_3m_candle(tmp_path, monkeypatch):

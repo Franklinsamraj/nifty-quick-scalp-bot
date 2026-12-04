@@ -83,7 +83,7 @@ N2_PARAMS = ("entry_lots", "target_points", "target_percent", "sl_points", "exit
              "exit_ladder", "partial_exit_lots", "partial_exit_price", "partial_exit_rule",
              "retrace_points", "retrace_percent", "funds_percent", "strike_mode",
              "call_strike_offset", "put_strike_offset", "target_premium", "target_delta", "premium_use",
-             "option_3m_entry")
+             "option_3m_selected", "option_3m_opposite")
 ALLOWED_PARAMS = {"QS_NIFTY": QS_PARAMS, "QS_SENSEX": QS_PARAMS, "N2": N2_PARAMS, "ST_SENSEX": N2_PARAMS,
                   "ST3_NIFTY": N2_PARAMS}
 
@@ -148,9 +148,10 @@ def param_specs() -> dict[str, list[dict[str, Any]]]:
              help="0 = use points; e.g. 30 = entry premium + 30%"),
         dict(key="sl_points", label="Stop-loss (points)", kind="number", min=0, default=0,
              help="0 = no fixed stop"),
-        dict(key="option_3m_entry", label="Strike 3m ST entry check", kind="bool", default=False,
-             help="Also require the strike to buy green and the opposite strike red on completed "
-                  "3m Supertrend (21,1) candles, as well as on 1m"),
+        dict(key="option_3m_selected", label="Armed strike 3m ST", kind="bool", default=False,
+             help="Also require the strike to buy green on its completed 3m Supertrend (21,1)"),
+        dict(key="option_3m_opposite", label="Opposite strike 3m ST", kind="bool", default=False,
+             help="Also require the opposite strike red on its completed 3m Supertrend (21,1)"),
         dict(key="exit_rule", label="Trail / exit rule", kind="select", default="INDEX_ST_ADAPTIVE_15M",
              options=sorted(NiftyStWorker.EXIT_RULES),
              help=f"INDEX_ST_ADAPTIVE_15M (default) = {index} 5m ST reversal while the {index} 15m ST "

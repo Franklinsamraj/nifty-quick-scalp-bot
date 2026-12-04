@@ -162,8 +162,10 @@ class NiftyStWorker(IndexConsensusWorker):
         controls['target_delta'] = float(saved.get('target_delta', DEFAULT_TARGET_DELTA) or DEFAULT_TARGET_DELTA)
         use = str(saved.get('premium_use', 'TRADE')).upper()
         controls['premium_use'] = use if use in PREMIUM_USES else 'TRADE'
-        controls['option_3m_entry'] = bool(saved.get('option_3m_entry', False))
-        self._option_3m_entry = controls['option_3m_entry']   # read by the entry gates
+        controls['option_3m_selected'] = bool(saved.get('option_3m_selected', False))
+        controls['option_3m_opposite'] = bool(saved.get('option_3m_opposite', False))
+        # Read by the entry gates (_option_3m_required).
+        self._option_3m = (controls['option_3m_selected'], controls['option_3m_opposite'])
         return controls
 
     def _premium_mode(self, controls=None):
@@ -192,8 +194,10 @@ class NiftyStWorker(IndexConsensusWorker):
             raise ValueError('Target delta must be a number between 0.05 and 0.95')
         if not 0.05 <= target_delta <= 0.95:
             raise ValueError('Target delta must be between 0.05 and 0.95')
-        option_3m = flag(values.get('option_3m_entry', previous['option_3m_entry']),
-                         'Strike 3m ST entry check')
+        option_3m_selected = flag(values.get('option_3m_selected', previous['option_3m_selected']),
+                                  'Armed strike 3m ST green')
+        option_3m_opposite = flag(values.get('option_3m_opposite', previous['option_3m_opposite']),
+                                  'Opposite strike 3m ST red')
         premium_use = str(values.get('premium_use', previous['premium_use'])).upper()
         if premium_use not in PREMIUM_USES:
             raise ValueError('Picked strike use must be TRADE or BOTH')
@@ -219,7 +223,7 @@ class NiftyStWorker(IndexConsensusWorker):
         saved.update(funds_percent=percent, call_strike_offset=call_offset,
                      put_strike_offset=put_offset, strike_mode=strike_mode,
                      target_premium=target_premium, target_delta=round(target_delta, 3), premium_use=premium_use,
-                     option_3m_entry=option_3m)
+                     option_3m_selected=option_3m_selected, option_3m_opposite=option_3m_opposite)
         if premium_changed:
             self._premium_picks, self._trade_contracts = {}, {}
             self._premium_checked, self._premium_future = 0.0, None
@@ -474,7 +478,7 @@ class NiftyStWorker(IndexConsensusWorker):
                 c['target_premium'] if c['strike_mode'] == 'PREMIUM' else
                 c['target_delta'] if c['strike_mode'] == 'DELTA' else None,
                 c['premium_use'] if c['strike_mode'] in PICKED_STRIKE_MODES else None,
-                c['option_3m_entry'])
+                c['option_3m_selected'], c['option_3m_opposite'])
 
     def would_enter_now(self, side, now):
         """Side-effect-free copy of this worker's entry gate for ``side``.
@@ -495,9 +499,7 @@ class NiftyStWorker(IndexConsensusWorker):
         if (self._option_entry_trend(selected.security_id) != 'UP'
                 or self._option_entry_trend(opposite.security_id) != 'DOWN'):
             return False
-        if self._option_3m_required() and (
-                self._option_entry_trend_3m(selected.security_id, now) != 'UP'
-                or self._option_entry_trend_3m(opposite.security_id, now) != 'DOWN'):
+        if any(self._option_3m_required()) and self._option_3m_block(selected, opposite, now):
             return False
         armed = getattr(self, '_target_reentry', False)
         in_target_window = armed is True or (bool(armed) and self._ist(now) < armed)
