@@ -83,7 +83,7 @@ body.landscape #list{display:grid;grid-template-columns:repeat(auto-fill,minmax(
 body.landscape #list>.dtable,body.landscape #list>.empty{grid-column:1/-1}
 body.landscape .dep{margin-bottom:0}
 body.landscape .dep.editing{grid-column:1/-1}   /* a card being edited takes the full width */
-.fgroup .fields{grid-template-columns:repeat(auto-fill,minmax(190px,1fr))}
+
 body.landscape .dep .actions{gap:6px;margin-top:10px}
 body.landscape .dep .actions .btn{padding:5px 9px;font-size:12.5px;border-radius:9px}
 /* ---- new deployment: a centred dialog, opened from "+ New deployment" ---- */
@@ -108,7 +108,6 @@ dialog.dlg::backdrop{background:rgba(5,8,18,.62);backdrop-filter:blur(2px)}
 .fgroup .field:focus-within small,.fgroup .field:focus-within .ht{display:block;overflow:visible}
 .dlg .nm{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:14px;align-items:end;margin:0}
 .dlg .nm label{margin-top:0}
-.dlg .fgroup .fields{grid-template-columns:repeat(auto-fill,minmax(190px,1fr))}
 .dlg .dfoot{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px 20px;border-top:1px solid var(--border);background:var(--soft)}
 .dlg .dfoot .err{flex:1 1 100%;margin:0 0 4px}
 .dlg .dfoot .sp{flex:1}
@@ -118,14 +117,14 @@ dialog.dlg::backdrop{background:rgba(5,8,18,.62);backdrop-filter:blur(2px)}
 #newOk{margin:0 0 10px}
 .pill.live{color:#fff;background:var(--down);border-color:var(--down)}
 .field.wide{grid-column:1/-1}
-/* settings sections: heading on the left, that section's fields on the right (stacked in narrow cards) */
-.fgroup{display:grid;grid-template-columns:150px minmax(0,1fr);gap:0 16px;padding:8px 0 12px;border-top:1px solid var(--border)}
-.fgroup:first-child{border-top:0;padding-top:0}
-.fgroup>h4{margin:12px 0 0;font:700 11px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.7px;text-transform:uppercase;color:var(--accent)}
-.fgroup>h4 small{display:block;margin-top:3px;font:400 11.5px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;letter-spacing:0;text-transform:none;color:var(--muted)}
-.fgroups.stack .fgroup{grid-template-columns:1fr}
-.fgroups.stack .fgroup>h4{margin-top:6px}
-@media (max-width:700px){.fgroup{grid-template-columns:1fr}.fgroup>h4{margin-top:6px}}
+/* settings sections side by side, newspaper style: up to three columns, short sections fill in
+   beside long ones; each section is a box with its heading on top and its fields two to a row */
+.fgroups{columns:3 360px;column-gap:14px}
+.fgroup{break-inside:avoid;display:block;border:1px solid var(--border);border-radius:12px;padding:8px 12px 12px;margin:0 0 14px;background:color-mix(in srgb,var(--soft) 45%,var(--panel))}
+.fgroup>h4{margin:2px 0 0;font:700 11px ui-monospace,Menlo,Consolas,monospace;letter-spacing:.7px;text-transform:uppercase;color:var(--accent);display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+.fgroup>h4 small{font:400 11.5px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;letter-spacing:0;text-transform:none;color:var(--muted)}
+.fgroup .fields{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))!important}
+.fgroup .lad .lr{grid-template-columns:20px 1.3fr .9fr 1fr .8fr}
 .lad{display:grid;gap:6px;margin-top:2px}
 .lad .lr{display:grid;grid-template-columns:22px 1.2fr 1fr 1.1fr 1fr;gap:6px;align-items:center;font-size:12px}
 .lad .lr b{color:var(--muted)}
