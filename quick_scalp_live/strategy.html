@@ -311,7 +311,7 @@ function fieldHtml(prefix,p,value){
 /* ---------- settings grouped into sections (size, strike, entry, profit booking, exits) ---------- */
 var FIELD_GROUPS=[
   ['size','Size','lots or a share of funds',['entry_lots','funds_percent']],
-  ['strike','Strike','which option is bought',['strike_mode','call_strike_offset','put_strike_offset','target_premium','target_delta','premium_use','strike_premium_min','strike_premium_max','strike_rank']],
+  ['strike','Strike','which option is bought',['strike_rule','strike_mode','call_strike_offset','put_strike_offset','target_premium','target_delta','premium_use','strike_premium_min','strike_premium_max','strike_rank']],
   ['entry','Entry checks','extra conditions before an entry',['option_3m_selected','option_3m_opposite']],
   ['book','Profit booking','target, ladder, partial, runner',['target_points','target_percent','exit_ladder','partial_exit_lots','partial_exit_price','partial_exit_rule','runner','st_partial_rule','st_partial_lots']],
   ['exits','Stop and exits','stop-loss, profit lock, trail, retrace',['sl_points','profit_lock_after','profit_lock_points','exit_rule','trailing_mode','trailing_lots','st_exit_rule','retrace_points','retrace_percent','retrace_multiplier']]];

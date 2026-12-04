@@ -18,6 +18,7 @@ index security ID 51, BSE_FNO option contracts and exchange-provided lot sizes.
   fixed-price SL or broker stop order. Strikes are ITM+1 from the 09:15 close,
   or, with an opt-in premium range (e.g. ₹200-400), the in-range strike with
   the most volume (or OI) at 09:16, falling back to ITM+1 when none qualifies.
+  Deployments can pick **ATM ± offsets** instead of ITM+1 from the 09:15 close (4 Dec 2026).
 - **S2 VWMA:** option closes versus rolling VWMA and index closes versus EMA,
   on both 1m and 3m. Index Supertrend (10,1) on 1m and (10,2) on 3m must agree.
 - **S3 MA:** 9 EMA versus 14 SMA of HLC3 for index, call and put, on both

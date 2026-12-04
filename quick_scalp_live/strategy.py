@@ -22,6 +22,25 @@ def itm_plus_one_strikes(spot: float, step: int = 50) -> tuple[float, float]:
     return call_itm - step, put_itm + step
 
 
+QS_STRIKE_RULES = ("ITM+1", "ATM")
+
+
+def quick_scalp_strikes(spot: float, step: int, rule: str = "ITM+1",
+                        call_offset: int = 0, put_offset: int = 0) -> tuple[float, float]:
+    """Quick Scalp CALL/PUT strikes from the 09:15 close (= the price at 09:16:00).
+
+    ITM+1 (the original rule): the second strike in the money on each side.
+    ATM: the nearest strike, moved by the offsets: +2 = two strikes ITM, -1 = one OTM
+    (CALL: ATM - offset steps; PUT: ATM + offset steps), as for the Nifty ST deployments.
+    """
+    if str(rule).upper() != "ATM":
+        return itm_plus_one_strikes(spot, step)
+    if not math.isfinite(float(spot)) or spot <= 0 or step <= 0:
+        raise ValueError("spot and strike step must be positive")
+    atm = math.floor((float(spot) + step / 2) / step) * step
+    return float(atm - int(call_offset) * step), float(atm + int(put_offset) * step)
+
+
 @dataclass
 class VwapAccumulator:
     price_volume: float = 0.0

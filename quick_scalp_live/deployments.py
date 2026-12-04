@@ -79,7 +79,8 @@ QS_PARAMS = ("entry_lots", "funds_percent", "target_points", "target_percent", "
              "trailing_lots", "retrace_multiplier", "retrace_percent", "exit_ladder",
              "st_exit_rule", "st_partial_rule", "st_partial_lots",
              "strike_premium_min", "strike_premium_max", "strike_rank",
-             "profit_lock_after", "profit_lock_points")
+             "profit_lock_after", "profit_lock_points",
+             "strike_rule", "call_strike_offset", "put_strike_offset")
 N2_PARAMS = ("entry_lots", "target_points", "target_percent", "sl_points", "exit_rule",
              "exit_ladder", "partial_exit_lots", "partial_exit_price", "partial_exit_rule",
              "retrace_points", "retrace_percent", "funds_percent", "strike_mode",
@@ -120,6 +121,16 @@ def param_specs() -> dict[str, list[dict[str, Any]]]:
         dict(key="sl_points", label="Stop-loss (points)", kind="number", min=0, default=0,
              help="0 = no fixed stop; the trailing rule protects the trade"),
         *lock,
+        dict(key="strike_rule", label="Strike from the 09:15 close", kind="select", default="ITM+1",
+             options=["ITM+1", "ATM"],
+             help="ITM+1 = the original rule (second strike in the money). ATM = the nearest strike to "
+                  "the 09:15 close (the price at 09:16), moved by the offsets below"),
+        dict(key="call_strike_offset", label="CE strike offset", kind="int", min=-10, max=10, default=0,
+             show_if=dict(strike_rule="ATM"),
+             help="Strikes from ATM: 1 = one strike ITM, -1 = one strike OTM, 0 = ATM"),
+        dict(key="put_strike_offset", label="PE strike offset", kind="int", min=-10, max=10, default=0,
+             show_if=dict(strike_rule="ATM"),
+             help="Strikes from ATM: 1 = one strike ITM, -1 = one strike OTM, 0 = ATM"),
         dict(key="strike_premium_min", label="Strike premium from (Rs)", kind="number", min=0, default=0,
              help="With the field below: trade the strike priced in this range with the most volume "
                   "(or OI), picked once at 09:16. 0 and 0 = ITM+1 from the 09:15 close"),

@@ -66,6 +66,10 @@ def _qs_strike(controls: dict[str, Any]) -> str | None:
     if low > 0 and high > 0:
         rank = str(controls.get("strike_rank") or "VOLUME").upper()
         return f"₹{_g(low)}-{_g(high)}" + (" by OI" if rank == "OI" else "")
+    if str(controls.get("strike_rule") or "ITM+1").upper() == "ATM":
+        call, put = int(_num(controls.get("call_strike_offset"))), int(_num(controls.get("put_strike_offset")))
+        word = lambda n: "ATM" if n == 0 else (f"ITM{n}" if n > 0 else f"OTM{-n}")
+        return word(call) if call == put else f"CE {word(call)}/PE {word(put)}"
     return None
 
 

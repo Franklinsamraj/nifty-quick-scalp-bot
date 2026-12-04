@@ -293,6 +293,8 @@ class TradeControls:
             # 0 / 0 = the ITM+1 strikes from the 09:15 close (the original rule).
             defaults.update(strike_premium_min=0, strike_premium_max=0, strike_rank="VOLUME")
             defaults.update(profit_lock_after=0, profit_lock_points=profit_lock.DEFAULT_LOCK)
+            # Strike rule (4 Dec 2026): ITM+1 (original) or ATM +/- offsets, from the 09:15 close.
+            defaults.update(strike_rule="ITM+1", call_strike_offset=0, put_strike_offset=0)
         if not self.is_s1:
             defaults["target_multiplier"] = 1.5
         result = {**defaults, **saved}
@@ -380,6 +382,9 @@ class TradeControls:
                 controls.update(self._validated_strike_range(
                     candidate.get("strike_premium_min"), candidate.get("strike_premium_max"),
                     candidate.get("strike_rank")))
+                controls.update(self._validated_strike_rule(
+                    candidate.get("strike_rule"), candidate.get("call_strike_offset"),
+                    candidate.get("put_strike_offset")))
                 lock_after, lock_points = profit_lock.validated(
                     candidate.get("profit_lock_after"), candidate.get("profit_lock_points"), target)
                 controls.update(profit_lock_after=lock_after, profit_lock_points=lock_points)
@@ -738,6 +743,17 @@ class TradeControls:
         elif lots and partial_lots >= lots:
             raise ValueError("Supertrend partial lots must be fewer than the lots held")
         return dict(st_exit_rule=final_rule, st_partial_rule=partial_rule, st_partial_lots=partial_lots)
+
+    @staticmethod
+    def _validated_strike_rule(rule, call_offset, put_offset):
+        """Quick Scalp strike rule from the 09:15 close: ITM+1, or ATM moved by the offsets."""
+        from .strategy import QS_STRIKE_RULES
+        rule = str(rule or "ITM+1").upper()
+        if rule not in QS_STRIKE_RULES:
+            raise ValueError("Strike rule must be ITM+1 or ATM")
+        call = integer(call_offset or 0, "CE strike offset", -10, 10)
+        put = integer(put_offset or 0, "PE strike offset", -10, 10)
+        return dict(strike_rule=rule, call_strike_offset=call, put_strike_offset=put)
 
     @staticmethod
     def _validated_strike_range(low, high, rank):

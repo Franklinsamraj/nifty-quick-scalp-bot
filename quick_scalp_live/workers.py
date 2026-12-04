@@ -18,7 +18,7 @@ from .marketdata import (DhanApiError, DhanRestClient, MinuteCandleBuilder,
 from .models import Candle, EntrySignal, Instrument, Position, Side, Tick, TradeResult
 from .store import StateStore
 from .strategy import (QuickScalpStrategy, RiskManager, VwapAccumulator,
-                       itm_plus_one_strikes)
+                       itm_plus_one_strikes, quick_scalp_strikes)
 from .vwma_strategy import (VwmaStrategy, VwmaConditionsSnapshot, calculate_vwma,
                             buffered_straddle_strikes, vwma_straddle_strikes)
 from .indicators import calculate_supertrend
@@ -424,8 +424,7 @@ class ExistingStrategyWorker(TradeControls):
             if not expiries:
                 raise DhanApiError(f"Dhan returned no active {getattr(self.settings, 'index_name', 'NIFTY')} expiry")
             self.expiry = expiries[0]
-            call_strike, put_strike = itm_plus_one_strikes(
-                opening.close, self.settings.strike_step)
+            call_strike, put_strike = self._rule_strikes(opening.close)
             saved = self.store.load_day(now.date(), self.mode, strategy_id=self.strategy_id)
             call_strike, put_strike = self._range_strikes(now, rest, saved, call_strike, put_strike)
             call_id, put_id = rest.option_security_ids(
@@ -531,7 +530,7 @@ class ExistingStrategyWorker(TradeControls):
                               if picked else ""))
             self.store.event(
                 "INFO", "SESSION_PREPARED", expiry=self.expiry,
-                strike_selection=picked or "ITM+1",
+                strike_selection=picked or self._strike_rule_label(),
                 nifty_0915_close=opening.close, call_strike=call_strike,
                 put_strike=put_strike, call_trigger=self.strategy.legs["CALL"].opening_high,
                 put_trigger=self.strategy.legs["PUT"].opening_high,
@@ -578,6 +577,22 @@ class ExistingStrategyWorker(TradeControls):
             self.expiry, self.settings.nifty_security_id, self.settings.nifty_exchange_segment)
         cache[key] = (mono, chain)
         return chain
+
+    def _strike_rule(self) -> tuple[str, int, int]:
+        controls = self.trade_controls()
+        return (str(controls.get("strike_rule") or "ITM+1").upper(),
+                int(controls.get("call_strike_offset") or 0), int(controls.get("put_strike_offset") or 0))
+
+    def _strike_rule_label(self) -> str:
+        rule, call, put = self._strike_rule()
+        if rule != "ATM":
+            return "ITM+1"
+        return "ATM" if not (call or put) else f"ATM CE {call:+d} / PE {put:+d}"
+
+    def _rule_strikes(self, reference: float) -> tuple[float, float]:
+        """The CALL/PUT pair for this deployment's strike rule from ``reference`` (the 09:15 close)."""
+        rule, call, put = self._strike_rule()
+        return quick_scalp_strikes(reference, self.settings.strike_step, rule, call, put)
 
     def _range_strikes(self, now: datetime, rest: DhanRestClient, saved: dict[str, Any],
                        call_strike: float, put_strike: float) -> tuple[float, float]:
@@ -643,7 +658,7 @@ class ExistingStrategyWorker(TradeControls):
         reach = 15 if self._range_enabled() else 6
         for offset in range(-reach, reach + 1):
             reference = float(spot_price) + offset * self.settings.strike_step
-            call_strike, put_strike = itm_plus_one_strikes(reference, self.settings.strike_step)
+            call_strike, put_strike = self._rule_strikes(reference)
             call_id, put_id = rest.option_security_ids(
                 expiries[0], call_strike, put_strike,
                 self.settings.nifty_security_id, self.settings.nifty_exchange_segment)
@@ -1140,6 +1155,7 @@ class ExistingStrategyWorker(TradeControls):
                 "expiry": self.expiry.isoformat() if self.expiry else None,
                 # Today's premium-range strike pick; None = ITM+1 from the 09:15 close.
                 "strike_selection": self.range_strikes,
+                "strike_rule": self._strike_rule_label(),
                 "nifty_spot": spot_price,
                 "nifty_vwap": spot_vwap,
                 "parameters": {
