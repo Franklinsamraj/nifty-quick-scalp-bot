@@ -1945,7 +1945,9 @@ class IndexConsensusWorker(MaCrossoverWorker):
                         strategy_id=self.strategy_id, product_type=self.product_type)
             position.remaining_quantity = max(0, (position.remaining_quantity or 0) - qty)
             position.lots = max(0, position.remaining_quantity // self._lot_size(position))
-            pnl = (price - float(leg['entry_price'])) * qty
+            # Against the blended entry, like every other sell: the lots still held keep it, so
+            # using the leg's own price would count the difference between the two twice.
+            pnl = (price - position.entry_price) * qty
             self.realized_pnl += pnl
             self.store.record_partial_exit(position.trade_id, position.remaining_quantity, fill, pnl)
             position.exit_plan.pop('partial_reentry', None)

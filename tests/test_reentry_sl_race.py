@@ -142,3 +142,22 @@ def test_stuck_position_is_closed_from_its_own_filled_stop(tmp_path, monkeypatch
     assert result.exit_fill.average_price == 136.85 and result.exit_fill.quantity == qty
     w.finish_close(result)
     assert w.position is None
+
+
+@pytest.mark.parametrize('last_price', [103, 125])
+def test_booked_pnl_equals_the_cash_after_a_reentry_sl_fill(tmp_path, monkeypatch, last_price):
+    """The held lots keep the blended entry, so the SL-filled lots must be booked against it too."""
+    w, leg = reentered_worker(tmp_path, monkeypatch)
+    position, qty = w.position, w.call.lot_size
+    # Bought at 100 (2 lots), sold one at 110, then bought one back.
+    booked = w.store.booked_trade_pnl(position.trade_id)
+    first_exit = booked / qty + 100
+    assert leg['entry_price'] != position.entry_price
+    live_broker(w, monkeypatch, lambda _id: 'TRADED')       # the re-entry SL sold its lot at 104.5
+
+    w.close('Dashboard Emergency Exit', last_price)
+
+    cash = (first_exit + 104.5 + last_price - 2 * 100 - leg['entry_price']) * qty
+    assert w.position is None
+    assert w.store.booked_trade_pnl(position.trade_id) == pytest.approx(cash)
+    assert w.realized_pnl == pytest.approx(cash)
