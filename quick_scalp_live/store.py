@@ -668,6 +668,13 @@ class StateStore:
                 """, (result.exit_fill.timestamp.isoformat(),
                       result.exit_fill.average_price, result.reason,
                       result.pnl, highest_price, exit_index, exit_delta, lowest, trade_id))
+                # The whole trade is settled: an earlier uncertain exit of it must not keep
+                # blocking this strategy's entries (has_unknown_execution).
+                db.execute("""UPDATE order_intents SET status='FAILED',updated_at=?
+                    WHERE role IN ('EXIT','PARTIAL_EXIT','RESET_EXIT')
+                    AND status IN ('UNKNOWN','RECONCILIATION_REQUIRED')
+                    AND json_valid(payload_json) AND json_extract(payload_json,'$.trade_id')=?""",
+                           (datetime.now().astimezone().isoformat(), trade_id))
 
     def clear_stale_trade(self, trade_id: str, strategy_id: str, *, reason: str) -> None:
         """Close only local state after an independently verified broker-flat exit."""
