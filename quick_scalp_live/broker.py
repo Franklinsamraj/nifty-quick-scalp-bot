@@ -1306,18 +1306,34 @@ class DhanLiveBroker:
     @serialized_execution
     def reset_close(self, position: Position, correlation_id: str,
                     intents: list[dict[str, Any]], before_submit: Callable[[], None] | None = None,
-                    booked_pnl: float | None = None) -> TradeResult:
-        """Explicit operator recovery: settle known exits before selling the balance."""
+                    booked_pnl: float | None = None,
+                    reentries: list[dict[str, Any]] | None = None) -> TradeResult:
+        """Explicit operator recovery: settle known exits before selling the balance.
+
+        ``reentries`` are the confirmed partial re-entries of this trade (correlation_id and
+        quantity). ``position.quantity`` does not include the lots they bought back."""
         self._position_exchange(position)
         owned = position.remaining_quantity
+        reentries = reentries or []
+        rebought = sum(int(row["quantity"]) for row in reentries)
         known: dict[str, dict[str, Any]] = {}
         protective_refs = {(position.trade_id + suffix)[:30]
                            for suffix in ("S", "R1", "R2", "R3", "R4", "R5", "F", "F8", "F9")}
-        for order in self.rest.orders():
-            if str(order.get("correlationId", "")) in protective_refs:
-                known[str(order["orderId"])] = order
+        reentry_stop_refs = {(str(row["correlation_id"]) + "S")[:30] for row in reentries}
+        leg = (position.exit_plan or {}).get("partial_reentry") if reentries else None
+        leg_stop = str((leg or {}).get("protective_order_id") or "")
         booked = {str(row["broker_order_id"]) for row in intents
                   if row.get("status") == "FILLED" and row.get("broker_order_id")}
+        for order in self.rest.orders():
+            correlation = str(order.get("correlationId", ""))
+            if correlation in protective_refs or correlation in reentry_stop_refs:
+                order_id = str(order["orderId"])
+                known[order_id] = order
+                # An earlier re-entry's stop was booked when it filled; only the current one is open.
+                if correlation in reentry_stop_refs and order_id != leg_stop:
+                    booked.add(order_id)
+        if leg_stop:
+            known[leg_stop] = self.order_by_id(leg_stop)
         for intent in intents:
             order = self.order_by_correlation(intent["correlation_id"][:30])
             if order is None:
@@ -1330,6 +1346,15 @@ class DhanLiveBroker:
             known[order_id] = order
         if position.protective_order_id:
             known[position.protective_order_id] = self.order_by_id(position.protective_order_id)
+        previously_booked = position.quantity + rebought - owned
+        if reentries:
+            # The blended entry changed after the earlier sells, so their proceeds come from the
+            # orders themselves. Check before any stop is cancelled: a refusal must change nothing.
+            booked_pnl = None
+            if sum(_integer(order, "filledQty", "tradedQty") for order_id, order in known.items()
+                   if order_id in booked) != previously_booked:
+                raise PositionSyncPending("Booked partial fills do not match this re-entered position; "
+                                          "nothing was changed, use the normal exit")
         proceeds = 0.0
         filled = 0
         booked_filled, booked_proceeds = 0, 0.0
@@ -1348,7 +1373,6 @@ class DhanLiveBroker:
             if order_id in booked:
                 booked_filled += qty
                 booked_proceeds += qty * price
-        previously_booked = position.quantity - owned
         if booked_pnl is None:
             if booked_filled != previously_booked:
                 raise PositionSyncPending("Booked partial fills need reconciliation before reset")

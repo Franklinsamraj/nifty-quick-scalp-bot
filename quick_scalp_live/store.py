@@ -477,6 +477,15 @@ class StateStore:
                                AND json_valid(payload_json) AND json_extract(payload_json,'$.trade_id')=?""", (trade_id,)).fetchall()
         return [dict(row) for row in rows]
 
+    def reentry_intents_for_trade(self, trade_id: str) -> list[dict[str, Any]]:
+        """Confirmed partial re-entries of a trade, with the lots each one bought back."""
+        with self._lock, self._connect() as db:
+            rows = db.execute("""SELECT correlation_id, json_extract(payload_json,'$.lots') AS lots
+                FROM order_intents WHERE role='PARTIAL_REENTRY' AND status='FILLED'
+                AND json_valid(payload_json) AND json_extract(payload_json,'$.trade_id')=?""",
+                              (trade_id,)).fetchall()
+        return [dict(row) for row in rows]
+
     def has_unknown_execution(self, strategy_id):
         with self._lock, self._connect() as db:
             return db.execute("""SELECT 1 FROM order_intents WHERE strategy_id=? AND execution_mode='live'

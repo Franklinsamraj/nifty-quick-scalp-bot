@@ -2234,8 +2234,11 @@ class TradingBot:
                                                      strategy_id=worker.strategy_id, product_type=pos.product_type,
                                                      execution_mode=worker.mode)
                         if worker.mode == "live":
+                            reentries = [dict(row, quantity=int(row["lots"]) * worker._lot_size(pos))
+                                         for row in self.store.reentry_intents_for_trade(pos.trade_id)]
                             result = worker.broker.reset_close(pos, corr, intents, before_submit=record,
-                                                               booked_pnl=self.store.booked_trade_pnl(pos.trade_id))
+                                                               booked_pnl=self.store.booked_trade_pnl(pos.trade_id),
+                                                               reentries=reentries)
                         else:
                             record()
                             result = worker.broker.close(pos, "Manual Exit & Reset", pos.last_price or pos.entry_price, corr)
