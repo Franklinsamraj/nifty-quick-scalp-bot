@@ -1735,9 +1735,27 @@ function actionRequest(m,a,extra){
   }
   return [d.ctl[a],{}];
 }
+// Reconcile: check the position against Dhan first, then settle it only if the user agrees.
+function canReconcile(m){return !!(m.pos&&m.mode==='live'&&(m.pos.execution_broker||'dhan')==='dhan')}
+function reconcileBtn(m){
+  if(!canReconcile(m))return '';
+  var stuck=m.pos.execution_pending;
+  return '<button class="btn'+(stuck?' primary':'')+'" data-a="reconcile" type="button"'+(busy[m.def.key]?' disabled':'')+
+    ' title="'+esc((stuck?'Stuck: '+stuck+'. ':'')+'Compare this position with Dhan and settle it. Never buys or sells.')+'">'+(stuck?'Stuck: reconcile':'Reconcile')+'</button>';
+}
+function reconcile(m,btn){
+  var id=m.def.key,body={strategy_id:m.s.strategy_id,trade_id:m.pos&&m.pos.trade_id};
+  busy[id]=true;if(btn)btn.disabled=true;
+  post('/positions/reconcile',body).then(function(r){
+    if(!r.can_apply||!window.confirm(m.def.title+': '+r.message))return r.can_apply?{message:'Nothing changed'}:r;
+    body.apply=true;return post('/positions/reconcile',body);
+  }).then(function(r){banner('');showNote(r.message||'Done')}).catch(function(err){banner(m.def.title+': '+err.message)})
+    .then(function(){delete busy[id];if(btn)btn.disabled=false;rerenderActions(id);poll()});
+}
 function act(m,a,btn,extra){
   var id=m.def.key;
   if(busy[id])return;
+  if(a==='reconcile'){if(canReconcile(m))reconcile(m,btn);return}
   if(a==='exit'&&!armed[id]){armed[id]=true;rerenderActions(id);setTimeout(function(){delete armed[id];rerenderActions(id)},5000);return}
   if(a==='exit')delete armed[id];
   if(a==='start'&&m.mode==='live'&&!window.confirm('Start "'+m.def.title+'" in LIVE? It places real orders when its entry conditions are met.'))return;
@@ -1751,9 +1769,9 @@ function act(m,a,btn,extra){
 function rerenderActions(id){var c=cards[id];if(c&&c.model){c.actSig='';renderActions(c,c.model)}if(lastStatus){renderOpenTrades(tradeModels);renderIdle()}if(SM.key===id)smActs()}
 function renderActions(c,m){
   var host=f(c,'acts'),id=m.def.key,paused=!!m.s.manual_paused,other=m.mode==='live'?'paper':'live';
-  var sig=[paused,!!m.pos,armed[id],m.mode,!!busy[id]].join('|');
+  var sig=[paused,!!m.pos,armed[id],m.mode,!!busy[id],m.pos&&m.pos.execution_pending].join('|');
   if(sig===c.actSig)return;c.actSig=sig;
-  host.innerHTML=(m.pos?'<button class="btn danger'+(armed[id]?' armed':'')+'" data-a="exit" type="button">'+(armed[id]?'Confirm exit':'Exit position')+'</button>':'')+
+  host.innerHTML=(m.pos?'<button class="btn danger'+(armed[id]?' armed':'')+'" data-a="exit" type="button">'+(armed[id]?'Confirm exit':'Exit position')+'</button>':'')+reconcileBtn(m)+
     (paused?'<button class="btn primary" data-a="start" type="button">Start</button>':'<button class="btn" data-a="pause" type="button" title="Stop new entries; an open position keeps its exits">Pause</button>')+
     '<a class="btn" href="/record?strategy='+encodeURIComponent(id)+'&amp;mode='+encodeURIComponent(m.mode)+'" title="Results across days: equity, drawdown, day by day, exits, premium bands">Record</a>'+
     (m.def.deployment?'<button class="btn" data-a="clone" data-mode="'+other+'" type="button">Run copy in '+other.toUpperCase()+'</button>'+
@@ -1867,7 +1885,7 @@ function tradePanelHtml(){
 }
 function tradeActs(m){
   var id=m.def.key,dis=busy[id]?' disabled':'',open=!!TRADE_OPEN[id];
-  return '<button class="btn danger'+(armed[id]?' armed':'')+'" data-a="exit" type="button"'+dis+' title="Market exit of the whole position; asks twice">'+(armed[id]?'Confirm exit':'Exit')+'</button>'+
+  return '<button class="btn danger'+(armed[id]?' armed':'')+'" data-a="exit" type="button"'+dis+' title="Market exit of the whole position; asks twice">'+(armed[id]?'Confirm exit':'Exit')+'</button>'+reconcileBtn(m)+
     '<button class="btn" data-a="manage" type="button" title="Contract chart with target, stop, trail, retrace and ladder controls">Manage exit</button>'+
     '<button class="btn" data-a="details" type="button" aria-expanded="'+open+'" title="Entry conditions, exit watch, controls, exit plan, OI and today\'s trades">'+(open?'▾ Details':'▸ Details')+'</button>';
 }

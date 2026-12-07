@@ -1238,6 +1238,24 @@ class DashboardServer:
             return JSONResponse(self._command("exit_live_position", {
                 "strategy_id": strategy_id.strip(), "trade_id": trade_id.strip()}))
 
+        @self.app.post("/positions/reconcile", dependencies=[auth])
+        async def reconcile_position(request: Request) -> JSONResponse:
+            """Compare one live position with Dhan; settle it only when apply is true. No buy or sell."""
+            self._require_control_header(request)
+            try:
+                value = await request.json()
+            except Exception:
+                raise HTTPException(status_code=400, detail="Invalid JSON body")
+            if not isinstance(value, dict):
+                raise HTTPException(status_code=400, detail="JSON object required")
+            strategy_id = str(value.get("strategy_id") or "").strip()
+            trade_id = str(value.get("trade_id") or "").strip()
+            if not strategy_id or not trade_id:
+                raise HTTPException(status_code=422, detail="strategy_id and trade_id are required")
+            result = self._command("reconcile_position", {
+                "strategy_id": strategy_id, "trade_id": trade_id, "apply": value.get("apply") is True})
+            return JSONResponse(result, status_code=result.get("status_code", 200))
+
         @self.app.post("/positions/clear-stale", dependencies=[auth])
         async def clear_stale_position(request: Request) -> JSONResponse:
             """Clear local position state only after the broker proves it is flat."""

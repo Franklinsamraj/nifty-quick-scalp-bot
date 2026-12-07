@@ -2211,6 +2211,59 @@ class TradingBot:
                 if worker.position is not None:
                     worker.last_reconcile = 0.0
 
+    def _reconcile_position(self, strategy_id: str, trade_id: str, apply: bool) -> dict[str, Any]:
+        """Dashboard Reconcile: check one live position against Dhan, and settle it when asked.
+
+        No buy or sell is sent. Without ``apply`` it only reports what it would do."""
+        worker = next((w for w in self._all_workers() if w.strategy_id == strategy_id), None)
+        if worker is None:
+            return {"ok": False, "status_code": 404, "error": "Unknown strategy"}
+        with worker.lock:
+            position = worker.position
+            if worker.mode != "live" or position is None or position.trade_id != trade_id:
+                return {"ok": False, "status_code": 409,
+                        "error": "The displayed live trade changed; refresh before reconciling"}
+            if getattr(position, "execution_broker", "dhan") != "dhan":
+                return {"ok": False, "status_code": 422, "error": "Reconcile supports Dhan positions only"}
+            mark = position.execution_pending
+            try:
+                reentries = [dict(row, quantity=int(row["lots"]) * worker._lot_size(position))
+                             for row in self.store.reentry_intents_for_trade(trade_id)]
+                outcome = worker.broker.manual_reconcile(
+                    position, self.store.exit_intents_for_trade(trade_id), reentries, apply=apply)
+            except Exception as exc:
+                self.store.event("WARNING", "MANUAL_RECONCILE_REFUSED", strategy_id=strategy_id,
+                                 trade_id=trade_id, apply=apply, error=str(exc))
+                return {"ok": False, "status_code": 409, "error": str(exc)}
+            result = outcome.pop("result", None)
+            kind, quantity = outcome["action"], outcome["bot_quantity"]
+            if kind == "book_exit":
+                text = (f"Dhan shows all {quantity} sold at an average of Rs {outcome['exit_price']:.2f}, "
+                        f"P/L Rs {result.pnl:,.2f} on this quantity before charges.")
+                todo = " Record this exit and close the trade in the bot"
+                if outcome["open_stops"]:
+                    todo += f", and cancel {outcome['open_stops']} leftover SL order(s)"
+                todo += "?"
+                done = " The trade is now closed in the bot."
+            else:
+                text = f"Dhan and the bot both hold {quantity}, and no sell is unaccounted for."
+                if position.hard_stop_price > 0 and outcome["stop_quantity"] != quantity:
+                    text += f" WARNING: open SL orders in Dhan cover {outcome['stop_quantity']} of {quantity}."
+                todo = (" Clear the block so the bot manages this position again? "
+                        "Its exit rules can then sell at once.")
+                done = " The block is cleared. Check the target and SL: a target that failed may not be retried."
+            if apply and kind != "in_sync":
+                if kind == "book_exit":
+                    worker.finish_close(result)
+                else:
+                    self.store.settle_uncertain_exits(trade_id)
+                    self._save_worker_state(worker)
+                self.store.event("WARNING", "MANUAL_RECONCILE_APPLIED", strategy_id=strategy_id,
+                                 trade_id=trade_id, cleared_mark=mark, **outcome)
+            message = text + (" Nothing to settle." if kind == "in_sync" else done if apply else todo)
+            return {"ok": True, "trade_id": trade_id, "can_apply": kind != "in_sync" and not apply,
+                    "message": message, **outcome}
+
     def _exit_and_reset(self, strategy_id: str) -> dict[str, Any]:
         workers = [w for w in self._all_workers() if strategy_id == "ALL" or w.strategy_id == strategy_id]
         if not workers:
@@ -2427,6 +2480,11 @@ class TradingBot:
                 raise ValueError("Destination must be manual or algo")
             except (ValueError, TypeError, BrokerError, DhanApiError) as exc:
                 return {"ok": False, "status_code": 409, "error": str(exc)}
+
+        if action == "reconcile_position":
+            return self._reconcile_position(str(payload.get("strategy_id", "")).strip(),
+                                            str(payload.get("trade_id", "")).strip(),
+                                            payload.get("apply") is True)
 
         if action == "clear_stale_position":
             strategy_id = str(payload.get("strategy_id", "")).strip()
