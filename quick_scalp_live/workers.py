@@ -101,6 +101,8 @@ class ExistingStrategyWorker(TradeControls):
         self.risk = RiskManager(self.runtime_max_loss_per_trade, trailing_sl_points=self.runtime_trailing_sl_points)
 
         self.trading_date: date | None = None
+        # False between reset_day and prepare: today's saved day is not loaded yet (see save_day).
+        self._day_loaded = True
         self.expiry: date | None = None
         self.spot: Instrument = Instrument(
             settings.nifty_security_id, settings.nifty_exchange_segment,
@@ -219,6 +221,8 @@ class ExistingStrategyWorker(TradeControls):
             elif m == "paper" and self._paper_broker is not None:
                 self.broker = self._paper_broker
             self._reload_saved_controls()   # controls are stored per mode; load before persisting
+            if not self._day_loaded:
+                self._load_day_pnl()        # so is the day's P/L
             self.persist_runtime()
 
     def persist_runtime(self) -> None:
@@ -398,7 +402,16 @@ class ExistingStrategyWorker(TradeControls):
             self.entry_resume_at = None
             self.entry_attempts = {"CALL": 0, "PUT": 0}
             self.range_strikes = None
+            self._day_loaded = False
+            self._load_day_pnl()
             self.set_phase("WAITING_FOR_SESSION")
+
+    def _load_day_pnl(self) -> None:
+        """Today's booked P/L, before prepare() loads the rest of the saved day. A deployment left
+        paused after a restart is never prepared, but its loss still counts in the daily gate."""
+        assert self.trading_date is not None
+        saved = self.store.load_day(self.trading_date, self.mode, strategy_id=self.strategy_id)
+        self.risk.realized_pnl = saved["realized_pnl"]
 
     def prepare(self, now: datetime, rest: DhanRestClient, started_at: datetime,
                 live_opening_candles: dict[str, Candle] | None = None) -> list[Instrument]:
@@ -487,6 +500,7 @@ class ExistingStrategyWorker(TradeControls):
                 if expected and pos.security_id != expected.security_id:
                     raise BrokerError("saved open position does not match today's selected contract")
                 self.strategy.position = pos
+                self._day_loaded = True      # from here its exits must be saved, even if the check below fails
                 if self.mode == "live" and isinstance(self.broker, DhanLiveBroker):
                     if pos.protective_order_id:
                         self.broker.ensure_protected(pos)
@@ -522,6 +536,7 @@ class ExistingStrategyWorker(TradeControls):
                                      strategy_id=self.strategy_id)
 
             self.prepared = True
+            self._day_loaded = True
             self.entry_resume_at = now
             self.save_day()
             picked = self.range_strikes
@@ -1076,7 +1091,9 @@ class ExistingStrategyWorker(TradeControls):
         return {"ok": False, "status_code": 422, "error": "S1 supports VWAP trailing only"}
 
     def save_day(self) -> None:
-        if self.trading_date is None:
+        if self.trading_date is None or not self._day_loaded:
+            # After a restart the worker is blank until prepare() loads the saved day. Saving it
+            # then (the restart pause does) erased today's P/L, trade counts and open position.
             return
         used = {side for side, leg in self.strategy.legs.items() if leg.used}
         self.store.save_day(
