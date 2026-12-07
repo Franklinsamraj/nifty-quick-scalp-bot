@@ -4114,9 +4114,13 @@ class TradingBot:
                 self.store.event("ERROR", "RECONCILE_FAILED", error=str(exc),
                                  strategy_id=self.existing_worker.strategy_id)
 
+        # Deployments hold the live positions since the built-ins were parked: without this a
+        # broker SL fill was only noticed if the worker's own exit happened to run.
+        deployments = getattr(self, "deployments", None)
         for worker in (self.index_consensus_worker, self.nifty_st_arm_worker,
-                       *self.sensex_workers):
-            if (worker.position is None or worker.mode != "live"
+                       *self.sensex_workers,
+                       *(deployments.workers() if deployments is not None else ())):
+            if (worker is None or worker.position is None or worker.mode != "live"
                     or now_mono - worker.last_reconcile < self.settings.reconcile_seconds):
                 continue
             worker.last_reconcile = now_mono

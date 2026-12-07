@@ -1913,6 +1913,16 @@ class IndexConsensusWorker(MaCrossoverWorker):
             f'{remaining_lots} lot(s) remain')
         self.save_day()
 
+    # Only _cancel_partial_reentry_protection sets a pending mark with this prefix.
+    REENTRY_SL_PENDING = 'Partial reentry SL '
+
+    def _clear_reentry_sl_pending(self, position):
+        """Drop this leg's own pending mark once its SL order has a confirmed outcome.
+
+        Marks set by any other step (an unknown exit, an SL resize) stay."""
+        if str(position.execution_pending or '').startswith(self.REENTRY_SL_PENDING):
+            position.execution_pending = None
+
     def _cancel_partial_reentry_protection(self, position, leg, reason):
         order_id = leg.get('protective_order_id')
         if self.mode != 'live' or not order_id:
@@ -1922,8 +1932,9 @@ class IndexConsensusWorker(MaCrossoverWorker):
             if status != 'TRADED':
                 if status in {'CANCELLED', 'REJECTED', 'EXPIRED'}:
                     leg['protective_order_id'] = None
+                    self._clear_reentry_sl_pending(position)
                     return 'CANCELLED'
-                position.execution_pending = f'Partial reentry SL status is {status}; reconcile before another exit'
+                position.execution_pending = f'{self.REENTRY_SL_PENDING}status is {status}; reconcile before another exit'
                 self.save_day()
                 return 'PENDING'
             order = self.broker.order_by_id(order_id)
@@ -1938,10 +1949,11 @@ class IndexConsensusWorker(MaCrossoverWorker):
             self.realized_pnl += pnl
             self.store.record_partial_exit(position.trade_id, position.remaining_quantity, fill, pnl)
             position.exit_plan.pop('partial_reentry', None)
+            self._clear_reentry_sl_pending(position)
             self.save_day()
             return 'FILLED'
         except Exception as exc:
-            position.execution_pending = f'Partial reentry SL cancellation needs reconciliation: {exc}'
+            position.execution_pending = f'{self.REENTRY_SL_PENDING}cancellation needs reconciliation: {exc}'
             self.save_day()
             return 'PENDING'
 

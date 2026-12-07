@@ -704,15 +704,28 @@ class DhanLiveBroker:
         status = str(current.get("orderStatus", "")).upper()
         if status not in OPEN_ORDER_STATUSES:
             return status
-        self.rest.request("DELETE", f"/orders/{quote(order_id, safe='')}",
-                          retry_safe=False)
-        deadline = time_module.monotonic() + 3.0
+        refused: Exception | None = None
+        try:
+            self.rest.request("DELETE", f"/orders/{quote(order_id, safe='')}",
+                              retry_safe=False)
+        except Exception as exc:
+            # The order can fill between the read above and this cancel (Dhan: "Order Has
+            # Traded"). The order book decides the outcome, not the refused cancel.
+            refused = exc
+        deadline = time_module.monotonic() + (3.0 if refused is None else 1.0)
         while time_module.monotonic() < deadline:
-            current = self.order_by_id(order_id)
+            try:
+                current = self.order_by_id(order_id)
+            except Exception:
+                if refused is not None:
+                    raise refused
+                raise
             status = str(current.get("orderStatus", "")).upper()
             if status not in OPEN_ORDER_STATUSES:
                 return status
             time_module.sleep(0.2)
+        if refused is not None:
+            raise refused
         raise BrokerError(f"protective order {order_id} did not cancel in time")
 
     def _emergency_flatten_partial(self, security_id: str, quantity: int,
