@@ -294,6 +294,13 @@ def test_each_trade_keeps_its_own_name_and_days_to_expiry(tmp_path):
     rows = {row['trade_id']: row for row in store.trade_log()}
     assert (rows['a']['strategy_name'], rows['a']['dte']) == ('Nifty ST 0DTE · 3L', 0)
     assert (rows['old']['strategy_name'], rows['old']['dte']) == (None, 1)
+    # The dashboard's lists use the trade's own name as well, and read it once.
+    today = store.status(trading_date='2026-12-08')['trades']
+    assert [row['strategy_name'] for row in today] == ['Nifty ST 0DTE · 3L']
+    reads = []
+    assert store._trade_names(['a']) == {'a': 'Nifty ST 0DTE · 3L'}
+    store._connect = lambda: reads.append(1)
+    assert store._trade_names(['a']) == {'a': 'Nifty ST 0DTE · 3L'} and not reads
 
 
 # ---------------------------------------------------------------------------------- levels ahead

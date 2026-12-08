@@ -463,6 +463,9 @@ details.today>summary h2::after{content:' ▾';font-size:11px}details.today:not(
 .tcol{background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:10px 12px;min-width:0;box-shadow:var(--shadow)}
 .tcol h3{margin:0 0 6px;font:800 11px var(--mono);letter-spacing:1px;text-transform:uppercase}
 .tlist{max-height:330px;overflow:auto}
+.tfilt{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:4px 0 8px}
+.tfilt select,.tfilt input,.tcol h3 select{border:1px solid var(--border);background:var(--panel);color:var(--text);border-radius:8px;padding:4px 8px;font:500 12px system-ui,sans-serif;letter-spacing:0;text-transform:none;min-width:0}
+.tfilt input{flex:0 1 280px}.tcol h3 select{padding:1px 4px;font-size:11.5px;color:var(--muted)}
 .rg{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:1px 10px;padding:6px 0;border-bottom:1px solid var(--border);font-size:12.5px}
 .rg:last-child{border-bottom:0}.rg b.n{font-variant-numeric:tabular-nums;text-align:right}
 .rg .t{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -768,10 +771,16 @@ details.today>summary h2::after{content:' ▾';font-size:11px}details.today:not(
     <section id="todaySec" aria-labelledby="todayTitle">
       <details class="today" id="todayBox" open>
         <summary class="sechead"><h2 id="todayTitle">Today</h2><span class="dim" id="todaySum"></span></summary>
+        <div class="tfilt" id="tradeFilt" role="group" aria-label="Filter the medal shelf and banked today">
+          <select data-tf="result" aria-label="Result"><option value="">Wins + losses</option><option value="win">Wins</option><option value="loss">Losses</option></select>
+          <select data-tf="side" aria-label="Side"><option value="">CE + PE</option><option value="CALL">CE</option><option value="PUT">PE</option></select>
+          <input data-tf="words" type="text" autocomplete="off" spellcheck="false" placeholder="strategy, strike or exit: runner 26150" aria-label="Words in the strategy, contract or exit reason" title="Every word must match the strategy name, contract or exit reason; -runner leaves runner trades out">
+          <span class="viewnote" id="tfNote" aria-live="polite"></span><a class="viewnote" href="/trades">All columns and days: Trade log</a>
+        </div>
         <div class="todaygrid">
           <div class="tcol"><h3>The register</h3><div id="register"></div></div>
-          <div class="tcol"><h3>The medal shelf <span class="dim">· big to small</span></h3><div class="tlist" id="medals"></div></div>
-          <div class="tcol"><h3>Banked today <span class="dim" id="bankedCount"></span></h3><div class="tlist" id="banked"></div></div>
+          <div class="tcol"><h3>The medal shelf <select data-ts="medals" aria-label="Sort the medal shelf"><option value="pl">big to small</option><option value="-pl">small to big</option><option value="pts">most points</option><option value="-pts">fewest points</option></select></h3><div class="tlist" id="medals"></div></div>
+          <div class="tcol"><h3>Banked today <span class="dim" id="bankedCount"></span> <select data-ts="banked" aria-label="Sort banked today"><option value="out">latest exit</option><option value="-out">first exit</option><option value="pl">biggest P&amp;L</option><option value="-pl">smallest P&amp;L</option><option value="held">longest held</option><option value="-held">shortest held</option></select></h3><div class="tlist" id="banked"></div></div>
         </div>
       </details>
     </section>
@@ -2757,6 +2766,8 @@ function todayTrades(status){
 function strategyName(id){var m=byKey[id];if(m)return m.def.title;
   var dep=((lastStatus&&lastStatus.deployments)||[]).filter(function(r){return r.strategy_id===id})[0];
   return dep&&dep.deployment&&dep.deployment.name?dep.deployment.name:id}
+// The name a trade was opened with: the deployment's settings (and its name) may have changed since.
+function tradeName(t){return t.strategy_name||strategyName(t.strategy_id)}
 function indexIdOf(symbol){return /^SENSEX/i.test(String(symbol||''))?'51':'13'}
 function indexNameOf(symbol){return /^SENSEX/i.test(String(symbol||''))?'Sensex':'Nifty'}
 function heldFor(t){var a=new Date(t.entry_time),b=t.exit_time?new Date(t.exit_time):new Date();var m=Math.max(0,Math.round((b-a)/60000));
@@ -2774,8 +2785,7 @@ function renderHome(models,status){
   renderHero(led,closed,open);
   renderInsights(closed,open,led,status);
   renderRegister(models,trades);
-  renderMedals(closed);
-  renderBanked(closed);
+  closedToday=closed;renderTradeLists();
   var wins=closed.filter(function(t){return (num(t.profit_loss)||0)>0}).length;
   setText($('todaySum'),closed.length+' closed · '+wins+'W / '+(closed.length-wins)+'L · '+open.length+' open');
 }
@@ -2846,20 +2856,40 @@ function renderRegister(models,trades){
       '<span class="s">'+m.closedCount+'t · '+openN+'o · '+m.wins+'W/'+m.losses+'L</span><span class="s">▲ '+esc(sgn(path.peak))+' · ▼ '+esc(sgn(path.low))+'</span>'+
       '<span class="rb"><i style="width:'+Math.max(2,Math.abs(m.net)/mx*100).toFixed(1)+'%;background:'+(m.net>=0?'var(--up)':'var(--down)')+'"></i></span></div>'}).join(''));
 }
+// Filter and sort of the two lists; the day's totals above them always cover every trade.
+var closedToday=[],TF={result:'',side:'',words:''},TS={medals:'pl',banked:'out'};
+var TRADE_SORT={pl:function(t){return num(t.profit_loss)||0},out:function(t){return new Date(t.exit_time).getTime()||0},
+  pts:function(t){return (num(t.exit_price)||0)-(num(t.entry_price)||0)},held:function(t){return (new Date(t.exit_time)-new Date(t.entry_time))||0}};
+function pickTrades(list){
+  var words=TF.words.toLowerCase().split(/\s+/).filter(function(w){return w&&w!=='-'});
+  return list.filter(function(t){var p=num(t.profit_loss)||0,text=(tradeName(t)+' '+t.symbol+' '+(t.exit_reason||'')).toLowerCase();
+    return (!TF.result||(TF.result==='win'?p>0:p<0))&&(!TF.side||String(t.side).toUpperCase()===TF.side)&&
+      words.every(function(w){return w[0]==='-'?text.indexOf(w.slice(1))<0:text.indexOf(w)>=0})});
+}
+function sortTrades(list,how){var up=how[0]==='-',val=TRADE_SORT[up?how.slice(1):how];
+  return list.slice().sort(function(a,b){return (val(b)-val(a))*(up?-1:1)})}
+function renderTradeLists(){
+  var list=pickTrades(closedToday),on=TF.result||TF.side||TF.words.trim(),sum=list.reduce(function(a,t){return a+(num(t.profit_loss)||0)},0);
+  setHtml($('tfNote'),on?list.length+' of '+closedToday.length+' trades · <b class="'+cls(sum)+'">'+esc(sgn(sum))+'</b>':'');
+  if(on&&!list.length&&closedToday.length){setText($('bankedCount'),'· 0');['medals','banked'].forEach(function(id){setHtml($(id),'<div class="dim">No trade matches the filter.</div>')});return}
+  renderMedals(list);renderBanked(list);
+}
+$('tradeFilt').addEventListener('input',function(e){var k=e.target.getAttribute('data-tf');if(k){TF[k]=e.target.value;renderTradeLists()}});
+$('todayBox').addEventListener('change',function(e){var k=e.target.getAttribute('data-ts');if(k){TS[k]=e.target.value;renderTradeLists()}});
 function renderMedals(closed){
   if(!closed.length){setHtml($('medals'),'<div class="dim">No closed trades yet.</div>');return}
-  var list=closed.slice().sort(function(a,b){return (num(b.profit_loss)||0)-(num(a.profit_loss)||0)});
+  var list=sortTrades(closed,TS.medals);
   setHtml($('medals'),list.map(function(t,i){var pts=num(t.exit_price)!==null&&num(t.entry_price)!==null?num(t.exit_price)-num(t.entry_price):null;
     return '<div class="md" data-trade="'+esc(t.trade_id)+'" title="Open trade details"><span class="rk">'+(i+1)+'.</span><span class="sym">'+esc(shortSym(t.symbol))+sideChip(t.side)+'</span><b class="'+cls(t.profit_loss)+'">'+esc(sgn(t.profit_loss))+'</b>'+
-      '<span class="who">'+esc(strategyName(t.strategy_id))+(pts!==null?' · '+(pts>0?'+':'')+pts.toFixed(2)+' pts':'')+'</span></div>'}).join(''));
+      '<span class="who">'+esc(tradeName(t))+(pts!==null?' · '+(pts>0?'+':'')+pts.toFixed(2)+' pts':'')+'</span></div>'}).join(''));
 }
 function renderBanked(closed){
   setText($('bankedCount'),closed.length?'· '+closed.length:'');
   if(!closed.length){setHtml($('banked'),'<div class="dim">Nothing banked yet today.</div>');return}
-  var list=closed.slice().sort(function(a,b){return String(b.exit_time).localeCompare(String(a.exit_time))});
+  var list=sortTrades(closed,TS.banked);
   setHtml($('banked'),list.map(function(t){var pin=num(t.entry_price),pout=num(t.exit_price),pts=pin!==null&&pout!==null?pout-pin:null;
     return '<div class="bkr" data-trade="'+esc(t.trade_id)+'" title="Open trade details"><span class="sym">'+esc(shortSym(t.symbol))+sideChip(t.side)+'</span><b class="pl '+cls(t.profit_loss)+'">'+esc(sgn(t.profit_loss))+'</b>'+
-      '<span class="who">'+esc(strategyName(t.strategy_id))+' · qty '+esc(t.quantity)+' · held '+esc(heldFor(t))+'</span>'+
+      '<span class="who">'+esc(tradeName(t))+' · qty '+esc(t.quantity)+' · held '+esc(heldFor(t))+'</span>'+
       '<span class="ln">in '+hhmm(t.entry_time)+' → out '+hhmm(t.exit_time)+' · ₹'+px(pin)+' → ₹'+px(pout)+(pts!==null?' · pts '+(pts>0?'+':'')+pts.toFixed(2):'')+'</span>'+
       (t.exit_reason?'<span class="why"><span>OUT BECAUSE</span> '+esc(t.exit_reason)+'</span>':'')+'</div>'}).join(''));
 }

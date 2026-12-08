@@ -28,6 +28,7 @@ class StateStore:
         # the engine, so each trade keeps the index level and option delta at entry and
         # exit for later analysis. It never blocks or fails a trade write.
         self.market_context = None
+        self._trade_name_cache: dict[str, str | None] = {}
         # Optional strategy_id -> {name, type, mode, controls} provider: each trade keeps the
         # settings it was opened with, so reviews never depend on a deployment's name.
         self.entry_config = None
@@ -1015,9 +1016,34 @@ class StateStore:
                                entry_index_price, exit_index_price, entry_delta, exit_delta
                         FROM trades ORDER BY entry_time DESC LIMIT 20
                     """).fetchall()
+        rows = [dict(row) for row in trades]
+        names = self._trade_names([row["trade_id"] for row in rows])
+        for row in rows:
+            row["strategy_name"] = names.get(row["trade_id"])
         return {"daily": dict(daily) if daily else None,
-                "trades": [dict(row) for row in trades],
+                "trades": rows,
                 "trade_actions": self.trade_actions(date_filter) if date_filter else []}
+
+    def _trade_names(self, trade_ids: list[str]) -> dict[str, str | None]:
+        """The strategy name each trade was opened with. It never changes, and the status is built
+        every second, so each trade's settings are read and parsed once."""
+        cache = self._trade_name_cache
+        missing = [trade_id for trade_id in trade_ids if trade_id not in cache]
+        if missing:
+            if len(cache) > 5000:
+                cache.clear()
+                missing = list(trade_ids)
+            with self._lock, self._connect() as db:
+                for start in range(0, len(missing), 500):
+                    part = missing[start:start + 500]
+                    for row in db.execute(f"SELECT trade_id, entry_config_json FROM trades "
+                                          f"WHERE trade_id IN ({','.join('?' * len(part))})", part):
+                        try:
+                            config = json.loads(row["entry_config_json"] or "{}")
+                            cache[row["trade_id"]] = config.get("name")
+                        except (TypeError, ValueError, AttributeError):
+                            cache[row["trade_id"]] = None
+        return {trade_id: cache.get(trade_id) for trade_id in trade_ids}
 
     def exit_edits(self, *, start_day: str, end_day: str | None = None,
                    trade_ids: set[str] | None = None) -> dict[str, list[dict[str, Any]]]:
