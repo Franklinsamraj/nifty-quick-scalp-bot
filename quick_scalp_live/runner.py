@@ -21,6 +21,7 @@ from .broker import (BrokerError, DhanLiveBroker, ExecutionBroker, PaperBroker,
                      OPEN_ORDER_STATUSES, SnapshotRefreshing)
 from .config import Settings
 from . import tick_age
+from . import levels as price_levels
 from . import oi_profile
 from .dashboard import DashboardServer
 from .marketdata import (DhanApiError, DhanMarketFeed, DhanOrderFeed,
@@ -1016,11 +1017,30 @@ class TradingBot:
         from .deployments import is_deployment_id
         # Paper deployments must never feed the live global P/L lock; live
         # deployments trade real money and always do.
+        workers = self._all_workers()
         return sum(float(worker.realized_pnl)
                    + (worker.position.unrealized_pnl if worker.position else 0.0)
-                   for worker in self._all_workers()
+                   for worker in workers
                    if not is_deployment_id(worker.strategy_id)
-                   or getattr(worker, "mode", "paper") == "live")
+                   or getattr(worker, "mode", "paper") == "live"
+                   ) + self._retired_live_pnl({worker.strategy_id for worker in workers})
+
+    def _retired_live_pnl(self, active_ids: set[str]) -> float:
+        """Today's booked live P/L of deployments that are no longer running.
+
+        Retiring a deployment removes its worker, not its money: on 8 Dec 2026 retiring one with
+        +Rs11,271 booked made the daily P/L lock see Rs315 instead of ~Rs12,000 and fire.
+        """
+        from .deployments import is_deployment_id
+        today = getattr(self, "trading_date", None) or datetime.now(IST).date()
+        key = (str(today), frozenset(active_ids))
+        cache = getattr(self, "_retired_pnl_cache", None)
+        if cache is None or cache[0] != key:          # a retired deployment is flat: its total is final
+            booked = self.store.live_pnl_by_strategy(today)
+            cache = (key, sum(pnl for sid, pnl in booked.items()
+                              if is_deployment_id(sid) and sid not in active_ids))
+            self._retired_pnl_cache = cache
+        return cache[1]
 
     def _persist_global_policy(self) -> None:
         values = {
@@ -2211,6 +2231,59 @@ class TradingBot:
                 if worker.position is not None:
                     worker.last_reconcile = 0.0
 
+    def _reconcile_position(self, strategy_id: str, trade_id: str, apply: bool) -> dict[str, Any]:
+        """Dashboard Reconcile: check one live position against Dhan, and settle it when asked.
+
+        No buy or sell is sent. Without ``apply`` it only reports what it would do."""
+        worker = next((w for w in self._all_workers() if w.strategy_id == strategy_id), None)
+        if worker is None:
+            return {"ok": False, "status_code": 404, "error": "Unknown strategy"}
+        with worker.lock:
+            position = worker.position
+            if worker.mode != "live" or position is None or position.trade_id != trade_id:
+                return {"ok": False, "status_code": 409,
+                        "error": "The displayed live trade changed; refresh before reconciling"}
+            if getattr(position, "execution_broker", "dhan") != "dhan":
+                return {"ok": False, "status_code": 422, "error": "Reconcile supports Dhan positions only"}
+            mark = position.execution_pending
+            try:
+                reentries = [dict(row, quantity=int(row["lots"]) * worker._lot_size(position))
+                             for row in self.store.reentry_intents_for_trade(trade_id)]
+                outcome = worker.broker.manual_reconcile(
+                    position, self.store.exit_intents_for_trade(trade_id), reentries, apply=apply)
+            except Exception as exc:
+                self.store.event("WARNING", "MANUAL_RECONCILE_REFUSED", strategy_id=strategy_id,
+                                 trade_id=trade_id, apply=apply, error=str(exc))
+                return {"ok": False, "status_code": 409, "error": str(exc)}
+            result = outcome.pop("result", None)
+            kind, quantity = outcome["action"], outcome["bot_quantity"]
+            if kind == "book_exit":
+                text = (f"Dhan shows all {quantity} sold at an average of Rs {outcome['exit_price']:.2f}, "
+                        f"P/L Rs {result.pnl:,.2f} on this quantity before charges.")
+                todo = " Record this exit and close the trade in the bot"
+                if outcome["open_stops"]:
+                    todo += f", and cancel {outcome['open_stops']} leftover SL order(s)"
+                todo += "?"
+                done = " The trade is now closed in the bot."
+            else:
+                text = f"Dhan and the bot both hold {quantity}, and no sell is unaccounted for."
+                if position.hard_stop_price > 0 and outcome["stop_quantity"] != quantity:
+                    text += f" WARNING: open SL orders in Dhan cover {outcome['stop_quantity']} of {quantity}."
+                todo = (" Clear the block so the bot manages this position again? "
+                        "Its exit rules can then sell at once.")
+                done = " The block is cleared. Check the target and SL: a target that failed may not be retried."
+            if apply and kind != "in_sync":
+                if kind == "book_exit":
+                    worker.finish_close(result)
+                else:
+                    self.store.settle_uncertain_exits(trade_id)
+                    self._save_worker_state(worker)
+                self.store.event("WARNING", "MANUAL_RECONCILE_APPLIED", strategy_id=strategy_id,
+                                 trade_id=trade_id, cleared_mark=mark, **outcome)
+            message = text + (" Nothing to settle." if kind == "in_sync" else done if apply else todo)
+            return {"ok": True, "trade_id": trade_id, "can_apply": kind != "in_sync" and not apply,
+                    "message": message, **outcome}
+
     def _exit_and_reset(self, strategy_id: str) -> dict[str, Any]:
         workers = [w for w in self._all_workers() if strategy_id == "ALL" or w.strategy_id == strategy_id]
         if not workers:
@@ -2234,8 +2307,11 @@ class TradingBot:
                                                      strategy_id=worker.strategy_id, product_type=pos.product_type,
                                                      execution_mode=worker.mode)
                         if worker.mode == "live":
+                            reentries = [dict(row, quantity=int(row["lots"]) * worker._lot_size(pos))
+                                         for row in self.store.reentry_intents_for_trade(pos.trade_id)]
                             result = worker.broker.reset_close(pos, corr, intents, before_submit=record,
-                                                               booked_pnl=self.store.booked_trade_pnl(pos.trade_id))
+                                                               booked_pnl=self.store.booked_trade_pnl(pos.trade_id),
+                                                               reentries=reentries)
                         else:
                             record()
                             result = worker.broker.close(pos, "Manual Exit & Reset", pos.last_price or pos.entry_price, corr)
@@ -2424,6 +2500,11 @@ class TradingBot:
                 raise ValueError("Destination must be manual or algo")
             except (ValueError, TypeError, BrokerError, DhanApiError) as exc:
                 return {"ok": False, "status_code": 409, "error": str(exc)}
+
+        if action == "reconcile_position":
+            return self._reconcile_position(str(payload.get("strategy_id", "")).strip(),
+                                            str(payload.get("trade_id", "")).strip(),
+                                            payload.get("apply") is True)
 
         if action == "clear_stale_position":
             strategy_id = str(payload.get("strategy_id", "")).strip()
@@ -3689,6 +3770,51 @@ class TradingBot:
                 for profile in list(getattr(self, '_oi_profiles', {}).values())
                 if mono - profile['mono'] <= GREEKS_MAX_AGE_SECONDS]
 
+    # ------------------------------------------------------- levels ahead (display only)
+    def _position_levels(self, now: datetime | None = None) -> dict[str, dict[str, Any]]:
+        """The next high / low / round / OI level in front of each open trade, by trade id."""
+        out: dict[str, dict[str, Any]] = {}
+        try:
+            now = now or datetime.now(IST)
+            for worker in self._all_workers():
+                position = getattr(worker, 'position', None)
+                if position is None:
+                    continue
+                index = self._strategy_index(worker.strategy_id, worker)
+                index_id = str(getattr(self.settings, 'sensex_security_id', '51') if index == 'SENSEX'
+                               else self.settings.nifty_security_id)
+                profile = next((p for key, p in getattr(self, '_oi_profiles', {}).items()
+                                if key.startswith(index_id + '|')
+                                and time_module.monotonic() - p['mono'] <= GREEKS_MAX_AGE_SECONDS), None)
+                out[position.trade_id] = price_levels.for_trade(
+                    position.side, self._index_price(index), position.last_price or position.entry_price,
+                    self._base_levels(index_id, now), self._base_levels(str(position.security_id), now),
+                    profile, 500 if index == 'SENSEX' else 100)
+        except Exception as exc:              # a hint on the page must never stop the engine
+            LOG.warning('Levels for open trades skipped: %s', exc)
+        return out
+
+    def _base_levels(self, security_id: str, now: datetime) -> list[dict[str, Any]]:
+        """Levels from a contract's cached 1m candles, worked out once a minute."""
+        cache = self.__dict__.setdefault('_level_cache', {})
+        minute, mono = now.replace(second=0, microsecond=0), time_module.monotonic()
+        entry = cache.get(security_id)
+        if entry is not None and (entry['minute'] == minute or mono - entry['tried'] < 5):
+            return entry['levels']
+        if len(cache) > 32:
+            cache.clear()
+        levels, done = entry['levels'] if entry else [], None
+        instrument = getattr(self, '_subscribed_instruments', {}).get(security_id)
+        rest = getattr(self, 'rest', None)
+        if instrument is not None and getattr(rest, '_history_service', None) is not None:
+            start = now.replace(hour=9, minute=15, second=0, microsecond=0) - timedelta(days=7)
+            try:
+                levels, done = price_levels.base_levels(rest.cached_intraday(instrument, start, now), now), minute
+            except DhanApiError:
+                pass                          # history is refreshing; keep the last levels
+        cache[security_id] = dict(minute=done, tried=mono, levels=levels)
+        return levels
+
     def _fresh_greeks(self, security_id: str) -> dict[str, Any] | None:
         value = getattr(self, '_option_greeks', {}).get(str(security_id))
         if value and time_module.monotonic() - value['mono'] <= GREEKS_MAX_AGE_SECONDS:
@@ -4114,13 +4240,20 @@ class TradingBot:
                 self.store.event("ERROR", "RECONCILE_FAILED", error=str(exc),
                                  strategy_id=self.existing_worker.strategy_id)
 
+        # Deployments hold the live positions since the built-ins were parked: without this a
+        # broker SL fill was only noticed if the worker's own exit happened to run.
+        deployments = getattr(self, "deployments", None)
         for worker in (self.index_consensus_worker, self.nifty_st_arm_worker,
-                       *self.sensex_workers):
-            if (worker.position is None or worker.mode != "live"
+                       *self.sensex_workers,
+                       *(deployments.workers() if deployments is not None else ())):
+            if (worker is None or worker.position is None or worker.mode != "live"
                     or now_mono - worker.last_reconcile < self.settings.reconcile_seconds):
                 continue
             worker.last_reconcile = now_mono
             try:
+                settle = getattr(worker, "settle_filled_reentry_stop", None)
+                if settle is not None:
+                    settle()             # before the quantity check below, which it would fail
                 result = worker.broker.reconcile(worker.position)
                 if result is not None:
                     worker.finish_close(result)
@@ -4431,6 +4564,7 @@ class TradingBot:
             "parked_builtins": sorted(getattr(self, "_parked_builtins", set())),
             "option_greeks": self._greeks_snapshot(),
             "oi_profiles": self._oi_profiles_snapshot(),
+            "position_levels": self._position_levels(),
             "position_edits": self._open_position_edits(),
             "position_extremes": {trade_id: {'low': value['low'], 'high': value['high'],
                                               'seeded': value['seeded']}

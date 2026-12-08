@@ -541,6 +541,7 @@ class MaCrossoverWorker(TradeControls):
             result = self.broker.close(p, reason, price, corr); self.store.update_order_intent(corr, "FILLED", broker_order_id=result.exit_fill.order_id); self.finish_close(result)
         except Exception as exc:
             self.store.update_order_intent(corr, "FAILED", reason=str(exc)); self.set_phase("EXIT_FAILED", str(exc))
+            self.save_day()      # the broker may have changed the stop or the pending mark
             self.telegram.notify_alert(
                 f"Live Exit Failed - {self.strategy_name}",
                 f"Trade {p.trade_id}; exit order reference {corr}; {reason}; {exc}. Position status requires review.",

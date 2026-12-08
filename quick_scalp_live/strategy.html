@@ -191,7 +191,7 @@ dialog.dlg::backdrop{background:rgba(5,8,18,.62);backdrop-filter:blur(2px)}
       <div class="types" id="types" role="radiogroup" aria-label="Strategy type"></div>
       <div class="step"><b>2</b>Book and name</div>
       <div class="row2"><div class="nm"><div><label>Name <small class="dim">set from the settings</small></label>
-      <div class="autoname" id="autoName" aria-live="polite">—</div></div>
+      <div class="autoname" id="autoName" aria-live="polite">—</div><small class="hint" id="autoNote"></small></div>
       <div><label>Mode</label>
       <div class="mode" id="modeBox"><label><input type="radio" name="mode" value="paper" checked> Paper</label><label><input type="radio" name="mode" value="live"> Live <span class="pill live">real orders</span></label></div></div></div>
       <div class="mref" id="moveRef" hidden></div></div>
@@ -311,9 +311,9 @@ function fieldHtml(prefix,p,value){
 var FIELD_GROUPS=[
   ['size','Size','lots or a share of funds',['entry_lots','funds_percent']],
   ['strike','Strike','which option is bought',['strike_rule','strike_mode','call_strike_offset','put_strike_offset','target_premium','target_delta','premium_use','strike_premium_min','strike_premium_max','strike_rank']],
-  ['entry','Entry checks','extra conditions before an entry',['option_3m_selected','option_3m_opposite']],
+  ['entry','Entry checks','extra conditions before an entry',['option_3m_selected','option_3m_opposite','max_trend_entries']],
   ['book','Profit booking','target, ladder, partial, runner',['target_points','target_percent','exit_ladder','partial_exit_lots','partial_exit_price','partial_exit_rule','runner','st_partial_rule','st_partial_lots']],
-  ['exits','Stop and exits','stop-loss, profit lock, trail, retrace',['sl_points','profit_lock_after','profit_lock_points','exit_rule','trailing_mode','trailing_lots','st_exit_rule','retrace_points','retrace_percent','retrace_multiplier']]];
+  ['exits','Stop and exits','stop-loss, profit lock, trail, retrace',['sl_rule','sl_points','sl_multiple','profit_lock_after','profit_lock_points','exit_rule','trailing_mode','trailing_lots','st_exit_rule','retrace_points','retrace_percent','retrace_multiplier']]];
 function groupedFields(prefix,specs,valueOf,stacked){
   var placed={},html='';
   FIELD_GROUPS.concat([['other','Other','',null]]).forEach(function(g){
@@ -353,7 +353,7 @@ var nameTimer=null,nameSeq=0;
 function previewName(){
   var params;try{params=readFields($('newFields'))}catch(e){return}
   var seq=++nameSeq;
-  call('POST','/api/deployments/name-preview',{type:selected,params:params}).then(function(r){if(seq===nameSeq)$('autoName').textContent=r.name||'—'}).catch(function(){});
+  call('POST','/api/deployments/name-preview',{type:selected,params:params}).then(function(r){if(seq===nameSeq){$('autoName').textContent=r.name||'—';$('autoNote').textContent=r.note||''}}).catch(function(){});
 }
 function formChanged(){clearTimeout(nameTimer);nameTimer=setTimeout(previewName,250);renderMoveRef()}
 $('newFields').addEventListener('input',formChanged);$('newFields').addEventListener('change',formChanged);

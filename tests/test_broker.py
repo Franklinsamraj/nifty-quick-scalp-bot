@@ -564,7 +564,7 @@ def test_rejected_partial_restores_original_sl_quantity(monkeypatch):
     assert position.execution_pending is None
 
 
-def test_unconfirmed_sl_resize_blocks_sell_and_survives_position_restore(monkeypatch):
+def test_unconfirmed_sl_resize_blocks_the_partial_but_not_a_full_exit(monkeypatch):
     from quick_scalp_live.models import Position
     rest = FakeRest()
     broker, position = live_position(rest)
@@ -576,10 +576,14 @@ def test_unconfirmed_sl_resize_blocks_sell_and_survives_position_restore(monkeyp
     monkeypatch.setattr(rest, "request", request)
     with pytest.raises(PositionSyncPending):
         broker.partial_close(position, 65, "Partial", 130, "PARTIAL")
+    assert len(rest.posts) == 2                      # the partial sell was not sent
+    # A full exit still works: it cancels that SL, whatever its size, and sells everything.
     restored = Position.from_dict(position.to_dict())
-    with pytest.raises(PositionSyncPending):
-        broker.close(restored, "Exit", 130, "EXIT")
-    assert len(rest.posts) == 2
+    assert restored.execution_pending
+    result = broker.close(restored, "Exit", 130, "EXIT")
+    assert rest.by_id[position.protective_order_id]["orderStatus"] == "CANCELLED"
+    assert result.exit_fill.quantity == rest.posts[-1]["quantity"] == 130
+    assert rest.net_qty == 0 and restored.execution_pending is None
 
 
 def test_failed_sensex_exit_rearms_stop_on_bse(monkeypatch):

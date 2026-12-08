@@ -41,6 +41,9 @@ index security ID 51, BSE_FNO option contracts and exchange-provided lot sizes.
   An optional **profit lock** (N2 and Quick Scalp, off by default) exits at entry + M once
   the trade has been up N points; on N2 the immediate re-entry check follows, as after a
   target (4 Dec 2026).
+  Optional, off by default (9 Dec 2026): a **limit on entries per 5m trend**, with a dashboard
+  override for the current trend, and a **stop-loss set as a multiple** (3×) of the target or of
+  the median best move of past trades.
 - **Nifty ST 3m** (deployment type `ST3_NIFTY`, ids `NIFTY_ST3M<n>_INDEX_CONSENSUS`,
   3 Dec 2026): N2 without the 5m gate. Completed Nifty 3m Supertrend (21,1) arm, then the
   same option 1m pair. Exits, strikes, sizing and re-entries are N2's.

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import base64
 from collections.abc import Callable
-from datetime import datetime
+from datetime import date, datetime
 import secrets
 import threading
 from typing import Any
@@ -63,6 +63,16 @@ class DashboardServer:
     def _require_control_header(request: Request) -> None:
         if request.headers.get("X-Requested-With") != "quick-scalp-dashboard":
             raise HTTPException(status_code=403, detail="missing control header")
+
+    def _today_dte(self, sensex: bool) -> int | None:
+        """Days to expiry of the option series the bot trades today, from the status snapshot."""
+        try:
+            status = self.status_provider()
+            expiry = (status.get('sensex_existing_strategy') or {}).get('expiry') if sensex else status.get('expiry')
+            days = (date.fromisoformat(expiry) - date.fromisoformat(status['trading_date'])).days
+            return days if days >= 0 else None
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return None
 
     def _command(self, action: str, payload: dict[str, Any]) -> dict[str, Any]:
         result = self.control(action, payload)
@@ -653,13 +663,29 @@ class DashboardServer:
         @self.app.post('/api/deployments/name-preview', dependencies=[auth])
         def deployments_name_preview(value: dict[str, Any] = Body(...)):
             """The name the system would give these settings (a pure function: no trading thread)."""
+            from . import sl_rules
             from .deployment_names import auto_name
-            from .deployments import TYPES
+            from .deployments import SENSEX_TYPES, ST_TYPES, TYPES
             kind = str(value.get('type', '')).upper()
             params = value.get('params') if isinstance(value.get('params'), dict) else {}
             if kind not in TYPES:
                 raise HTTPException(status_code=422, detail='Unknown deployment type')
-            return {'ok': True, 'name': auto_name(kind, params)}
+            dte, params, note = self._today_dte(kind in SENSEX_TYPES), dict(params), None
+            if kind in ST_TYPES:
+                try:
+                    rule, multiple = sl_rules.validated(params.get('sl_rule'), params.get('sl_multiple'))
+                    median = (sl_rules.median_best_move(self.store, 'SENSEX' if kind in SENSEX_TYPES else 'NIFTY', dte)
+                              if rule == 'MEDIAN_MOVE' and self.store is not None else None)
+                    params['sl_points'] = sl_rules.points(
+                        rule, multiple, median=median, typed=float(params.get('sl_points') or 0),
+                        target_points=float(params.get('target_points') or 0),
+                        target_percent=float(params.get('target_percent') or 0))
+                    if median:
+                        note = (f"Stop from the median best move: {median['points']:g} points over "
+                                f"{median['legs']} live trades ({median['basis']})")
+                except (TypeError, ValueError) as exc:
+                    note = str(exc)
+            return {'ok': True, 'name': auto_name(kind, params, dte), 'note': note}
 
         @self.app.get('/api/move-reference', dependencies=[auth])
         def move_reference(index: str = 'NIFTY', family: str = 'ST', days: int = 30,
@@ -688,9 +714,11 @@ class DashboardServer:
         def deployments_command(deployment_id: str, command: str, request: Request,
                                 body: dict[str, Any] | None = Body(None)):
             self._require_control_header(request)
-            if command not in {'start', 'pause', 'exit', 'retire', 'clone', 'ladder', 'position', 'trail'}:
+            if command not in {'start', 'pause', 'exit', 'retire', 'clone', 'ladder', 'position', 'trail',
+                               'allow-entries'}:
                 raise HTTPException(status_code=404, detail='Unknown deployment command')
-            value = dict(body or {}) if command in {'clone', 'ladder', 'position', 'trail'} else {}
+            value = (dict(body or {}) if command in {'clone', 'ladder', 'position', 'trail', 'allow-entries'}
+                     else {})
             return JSONResponse(self._command(
                 'deployment_control', {**value, 'command': command, 'id': deployment_id}))
 
@@ -1237,6 +1265,24 @@ class DashboardServer:
                 raise HTTPException(status_code=422, detail="trade_id is required")
             return JSONResponse(self._command("exit_live_position", {
                 "strategy_id": strategy_id.strip(), "trade_id": trade_id.strip()}))
+
+        @self.app.post("/positions/reconcile", dependencies=[auth])
+        async def reconcile_position(request: Request) -> JSONResponse:
+            """Compare one live position with Dhan; settle it only when apply is true. No buy or sell."""
+            self._require_control_header(request)
+            try:
+                value = await request.json()
+            except Exception:
+                raise HTTPException(status_code=400, detail="Invalid JSON body")
+            if not isinstance(value, dict):
+                raise HTTPException(status_code=400, detail="JSON object required")
+            strategy_id = str(value.get("strategy_id") or "").strip()
+            trade_id = str(value.get("trade_id") or "").strip()
+            if not strategy_id or not trade_id:
+                raise HTTPException(status_code=422, detail="strategy_id and trade_id are required")
+            result = self._command("reconcile_position", {
+                "strategy_id": strategy_id, "trade_id": trade_id, "apply": value.get("apply") is True})
+            return JSONResponse(result, status_code=result.get("status_code", 200))
 
         @self.app.post("/positions/clear-stale", dependencies=[auth])
         async def clear_stale_position(request: Request) -> JSONResponse:

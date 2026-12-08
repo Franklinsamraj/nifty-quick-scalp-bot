@@ -93,6 +93,18 @@ Restart without deploying code:
 ssh -i "C:\Users\frank\Downloads\keys\LightsailDefaultKey-ap-south-1.pem" ubuntu@13.127.32.7 "sudo systemctl restart nifty-quick-scalp && sudo systemctl status nifty-quick-scalp --no-pager"
 ```
 
+## One stuck position: Reconcile
+
+A live Dhan position on the dashboard has a **Reconcile** button. It reads **Stuck: reconcile** when an unconfirmed order is blocking the position. It compares the bot with fresh Dhan orders and quantities, shows what it found, and changes something only after you confirm. It never buys or sells.
+
+| Dhan shows | What Reconcile does |
+|---|---|
+| The same quantity as the bot, no sell unaccounted for | Clears the block. The bot manages the position again, so its exit rules can sell at once. It warns if the open SL orders do not cover the whole quantity. |
+| Flat, and the sells since entry (by SL, by the bot or by hand) add up to the position | Records the exit at the average price, closes the trade in the bot and cancels any SL left behind. |
+| Anything else (part sold, extra quantity, an order still open, a hand-placed buy, another strategy on the contract) | Nothing. It says what does not match. |
+
+When it refuses on quantity, try **Exit** first. If that also fails, sell the position's remaining quantity in Dhan and press Reconcile again. Afterwards check the target and SL: a target whose sell failed may not be retried. Events: `MANUAL_RECONCILE_APPLIED` and `MANUAL_RECONCILE_REFUSED`.
+
 ## Emergency live-market recovery
 
 Use **Emergency Halt** when repeated execution/reconciliation failures occur. It pauses all strategies, blocks entries, stops market and order WebSocket processing, discards queued Telegram notifications and mutes further automatic alerts. The dashboard stays available. It does not submit, cancel or modify a Dhan order and does not close a broker position.
@@ -335,7 +347,18 @@ keeps 60% of the day's peak.
 - Blank activation turns it off. Events: `TRAILING_PROFIT_FLOOR_ARMED`,
   `TRAILING_PROFIT_FLOOR_TRIGGERED`, `TRAILING_PROFIT_FLOOR_SET`.
 
-The separate Daily P&L floor is a fixed level you raise by hand.
+The separate Daily P&L floor is a fixed level you raise by hand. It counts the booked live P/L of
+deployments retired today too. Until 9 Dec 2026 retiring one dropped its profit from the total, which
+fired the floor by mistake on 8 Dec.
+
+## Levels ahead of an open trade
+
+Each open trade's row shows the next level in front of it, for the index (above for a CALL, below
+for a PUT) and for the strike (its own earlier highs). It uses the previous day's high, low and close, the
+high and low of the last sessions, today's high and low (made more than 5 minutes ago), the first 15 minutes,
+round numbers, and the strikes with the most call or put OI. The line turns amber within 0.06% of the
+index (about 16 Nifty or 50 Sensex points) or 3% of the premium (at least 3 points). It is
+display only: no exit uses it.
 
 ## No-trade zones (4 Dec 2026)
 

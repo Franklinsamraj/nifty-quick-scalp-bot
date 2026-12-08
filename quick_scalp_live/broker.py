@@ -6,6 +6,7 @@ from threading import Condition, Event, RLock, Thread
 from datetime import datetime
 import time as time_module
 import math
+import re
 from typing import Any, Callable, Protocol
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -18,6 +19,12 @@ from .strategy import RiskManager
 IST = ZoneInfo("Asia/Kolkata")
 FINAL_ORDER_STATUSES = {"TRADED", "REJECTED", "CANCELLED", "EXPIRED"}
 OPEN_ORDER_STATUSES = {"TRANSIT", "PENDING", "PART_TRADED", "CONFIRM", "TRIGGERED"}
+# Pending marks (Position.execution_pending) left by an SL change: no sell order was sent.
+NO_SELL_MARKS = ("SL resize outcome unknown", "Partial exit rejected;",
+                 "Added lots filled; broker SL resize", "Partial reentry SL ")
+# Marks that name the sell order(s) whose outcome is unknown.
+SELL_MARK = re.compile(r"(?:Partial exit|Exit) ([\w+-]+) (?:requires|outcome requires)")
+MISSING_ORDER_SECONDS = 10.0
 
 
 class BrokerError(RuntimeError):
@@ -242,6 +249,7 @@ class DhanLiveBroker:
         self.fill_timeout = fill_timeout
         self.option_stop_limit_buffer_ticks = option_stop_limit_buffer_ticks
         self.tracked_positions: Callable[[], list[Position]] | None = None
+        self._missing_sells: dict[str, float] = {}
         self._exchange_by_security: dict[str, str] = {}
         self._execution_lock = RLock()
         self._order_updates: dict[str, dict[str, Any]] = {}
@@ -641,11 +649,18 @@ class DhanLiveBroker:
         order_id = str(response.get("orderId", ""))
         if not order_id:
             raise BrokerError("Dhan accepted no protective stop order ID")
-        try:
-            order = self.order_by_id(order_id)
-        except Exception as exc:
-            raise PositionSyncPending(
-                f"protective order {order_id} status unknown; reconcile before further sells") from exc
+        order: dict[str, Any] = {}
+        for attempt in range(3):
+            try:
+                order = self.order_by_id(order_id)
+                break
+            except Exception:
+                if attempt < 2:
+                    time_module.sleep(0.3)
+        else:
+            # Dhan gave the stop an ID, so keep it with the position. Raising here left the lots
+            # just bought untracked; the bot's own price check backs the stop up.
+            return order_id
         status = str(order.get("orderStatus", response.get("orderStatus", ""))).upper()
         if status not in OPEN_ORDER_STATUSES and status != "TRADED":
             detail = order.get("omsErrorDescription") or status
@@ -685,8 +700,23 @@ class DhanLiveBroker:
             "triggerPrice": round_to_tick(position.hard_stop_price, position.tick_size, "down"),
             "validity": "DAY",
         }
-        self.rest.request("PUT", f"/orders/{quote(position.protective_order_id, safe='')}",
-                          payload=payload, retry_safe=False)
+        def matches(order: dict[str, Any]) -> bool:
+            return (str(order.get("orderStatus", "")).upper() in {"PENDING", "CONFIRM"}
+                    and _integer(order, "filledQty", "tradedQty") == 0
+                    and _integer(order, "quantity") == qty
+                    and abs(_number(order, "triggerPrice") - payload["triggerPrice"]) < position.tick_size / 2)
+
+        # Dhan answers 400 "Nothing To Modify" when the stop is already as asked (7 Dec 2026: the
+        # stop still had the runner's quantity after a re-entry, and every later exit was refused).
+        if matches(current):
+            return
+        try:
+            self.rest.request("PUT", f"/orders/{quote(position.protective_order_id, safe='')}",
+                              payload=payload, retry_safe=False)
+        except Exception:
+            if matches(self.order_by_id(position.protective_order_id)):
+                return
+            raise
         deadline = time_module.monotonic() + self.fill_timeout
         while True:
             order = self.order_by_id(position.protective_order_id)
@@ -704,16 +734,49 @@ class DhanLiveBroker:
         status = str(current.get("orderStatus", "")).upper()
         if status not in OPEN_ORDER_STATUSES:
             return status
-        self.rest.request("DELETE", f"/orders/{quote(order_id, safe='')}",
-                          retry_safe=False)
-        deadline = time_module.monotonic() + 3.0
+        refused: Exception | None = None
+        try:
+            self.rest.request("DELETE", f"/orders/{quote(order_id, safe='')}",
+                              retry_safe=False)
+        except Exception as exc:
+            # The order can fill between the read above and this cancel (Dhan: "Order Has
+            # Traded"). The order book decides the outcome, not the refused cancel.
+            refused = exc
+        deadline = time_module.monotonic() + (3.0 if refused is None else 1.0)
         while time_module.monotonic() < deadline:
-            current = self.order_by_id(order_id)
+            try:
+                current = self.order_by_id(order_id)
+            except Exception:
+                if refused is not None:
+                    raise refused
+                raise
             status = str(current.get("orderStatus", "")).upper()
             if status not in OPEN_ORDER_STATUSES:
                 return status
             time_module.sleep(0.2)
+        if refused is not None:
+            raise refused
         raise BrokerError(f"protective order {order_id} did not cancel in time")
+
+    @serialized_execution
+    def filled_stop_order(self, order_id: str) -> dict[str, Any] | None:
+        """The order if Dhan has completely filled it, else None. Never cancels or places anything.
+
+        With the account snapshot running, Dhan is asked only once the order feed or the snapshot
+        already shows the fill, so a resting stop costs no request."""
+        if self._entry_snapshot_thread is not None:
+            with self._order_condition:
+                known = self._order_updates.get(str(order_id))
+            seen = [known] + [row for row in (self._orders_snapshot or {}).get("orders", [])
+                              if str(row.get("orderId")) == str(order_id)]
+            if not any(str((row or {}).get("orderStatus", "")).upper() == "TRADED" for row in seen):
+                return None
+        order = self.order_by_id(order_id)
+        if (str(order.get("orderStatus", "")).upper() != "TRADED"
+                or _integer(order, "filledQty", "tradedQty") <= 0
+                or _number(order, "averageTradedPrice", "averagePrice") <= 0):
+            return None
+        return order
 
     def _emergency_flatten_partial(self, security_id: str, quantity: int,
                                    correlation_id: str,
@@ -728,6 +791,60 @@ class DhanLiveBroker:
             security_id=security_id, quantity=quantity,
             product_type=product_type)
         self._place_and_wait(payload)
+
+    def _undo_unprotected_entry(self, security_id: str, quantity: int, correlation_id: str,
+                                product_type: str) -> tuple[str | None, str | None]:
+        """Sell lots whose protective stop could not be placed.
+
+        Returns (stop order ID, None) once Dhan confirms the sell: the entry never happened.
+        Otherwise returns a pending mark: the lots must stay tracked, and the next exit looks the
+        sell up and sells only what is left."""
+        reference = (correlation_id + "F")[:30]
+        stop_id = None
+        try:
+            self._emergency_flatten_partial(security_id, quantity, reference, product_type=product_type)
+        except Exception:
+            pass                                             # the order book decides below
+        sold = 0
+        try:
+            order = self.order_by_correlation(reference) or {}
+            if str(order.get("orderStatus", "")).upper() in FINAL_ORDER_STATUSES:
+                sold = _integer(order, "filledQty", "tradedQty")
+        except Exception:
+            pass
+        try:
+            # The stop's own outcome was unknown: one left behind would open a short.
+            stray = self.order_by_correlation((correlation_id + "S")[:30]) or {}
+            if str(stray.get("orderStatus", "")).upper() in OPEN_ORDER_STATUSES:
+                stop_id = str(stray.get("orderId") or "") or None
+            if stop_id and sold == quantity and self._cancel_order(stop_id) in FINAL_ORDER_STATUSES:
+                stop_id = None
+        except Exception:
+            pass
+        if sold == quantity:
+            return stop_id, None
+        return stop_id, (f"Exit {reference} outcome requires reconciliation before replacement "
+                         "protection or another sell")
+
+    @serialized_execution
+    def settle_unsold(self, position: Position) -> bool:
+        """Clear a pending mark once Dhan confirms that its orders sold nothing and the stop is intact."""
+        if not position.execution_pending:
+            return True
+        _, sold, _ = self._settle_pending_sells(position)    # raises while a sell may be in flight
+        if sold:
+            return False
+        if position.protective_order_id:
+            stop = self.order_by_id(position.protective_order_id)
+            if (str(stop.get("orderStatus", "")).upper() not in {"PENDING", "CONFIRM"}
+                    or _integer(stop, "filledQty", "tradedQty") > 0):
+                return False
+        owned = position.remaining_quantity if position.remaining_quantity is not None else position.quantity
+        row = self._position_row(position.security_id, position.product_type)
+        if _integer(row or {}, "netQty") < owned:
+            return False
+        position.execution_pending = None
+        return True
 
     @serialized_execution
     def add(self, instrument: Instrument, *, lots: int, reference_price: float,
@@ -879,20 +996,20 @@ class DhanLiveBroker:
                                             correlation_id + "F", product_type=product_type)
             raise BrokerError("Indicator stop is not below the actual fill; position flattened")
         protective_id: str | None = None
+        unsold: str | None = None
         if with_protective_stop:
             try:
                 protective_id = self._place_protective_stop(
                     instrument, entry_fill.quantity, stop, correlation_id + "S",
                     product_type=product_type)
-            except PositionSyncPending:
-                raise
             except Exception:
-                self._emergency_flatten_partial(
-                    instrument.security_id, entry_fill.quantity, correlation_id + "F",
-                    product_type=product_type)
-                raise
+                protective_id, unsold = self._undo_unprotected_entry(
+                    instrument.security_id, entry_fill.quantity, correlation_id, product_type)
+                if unsold is None:
+                    raise
 
         return Position(
+            execution_pending=unsold,
             trade_id=correlation_id, side=signal.side,
             security_id=instrument.security_id, symbol=instrument.symbol,
             strike=float(instrument.strike or 0), quantity=entry_fill.quantity,
@@ -1140,42 +1257,78 @@ class DhanLiveBroker:
     def close(self, position: Position, reason: str, reference_price: float,
               correlation_id: str) -> TradeResult:
         self._position_exchange(position)
-        if position.execution_pending:
-            raise PositionSyncPending(position.execution_pending)
-        row = self._position_row(position.security_id, position.product_type)
-        net = _integer(row or {}, "netQty")
-        if net <= 0:
-            return self._closed_fill(position, reason)
+        current_rem = position.remaining_quantity if position.remaining_quantity is not None else position.quantity
+        # A pending mark no longer refuses the exit: ask Dhan what the earlier orders did and
+        # sell only what is left. It still refuses while an earlier sell may be in flight.
+        earlier, settled, proceeds = self._settle_pending_sells(position)
+        if not settled:
+            row = self._position_row(position.security_id, position.product_type)
+            if _integer(row or {}, "netQty") <= 0:
+                return self._closed_fill(position, reason)
         if position.protective_order_id:
             protective_status = self._cancel_order(position.protective_order_id)
-            if protective_status == "TRADED":
-                return self._closed_fill(position, self._stop_exit_reason(position))
+            stop = self.order_by_id(position.protective_order_id)
+            stop_filled = _integer(stop, "filledQty", "tradedQty")
+            if protective_status == "TRADED" and not settled and stop_filled in (0, current_rem):
+                result = self._closed_fill(position, self._stop_exit_reason(position))
+                position.execution_pending = None
+                return result
+            if stop_filled:
+                # The stop covered only some of the lots (the rest were re-entered): keep its fill.
+                price = _number(stop, "averageTradedPrice", "avgTradedPrice")
+                if price <= 0:
+                    raise PositionSyncPending("protective stop fill has no confirmed price; reconciliation required")
+                settled += stop_filled
+                proceeds += stop_filled * price
+        if settled > current_rem:
+            raise PositionSyncPending("confirmed exits exceed the tracked quantity; reconcile in Dhan")
+        quantity = current_rem - settled
+
+        def combined(fill: Fill | None) -> TradeResult:
+            average = (proceeds + (fill.quantity * fill.average_price if fill else 0.0)) / current_rem
+            whole = Fill(fill.order_id if fill else correlation_id, correlation_id, position.security_id,
+                         current_rem, average, fill.timestamp if fill else datetime.now(IST),
+                         strategy_id=position.strategy_id, product_type=position.product_type)
+            position.remaining_quantity = 0
+            position.execution_pending = None
+            return TradeResult(whole, reason, (average - position.entry_price) * current_rem,
+                               is_partial=False, strategy_id=position.strategy_id)
+
+        if quantity == 0:
+            return combined(None)
         row = self._position_row(position.security_id, position.product_type)
         net = _integer(row or {}, "netQty")
-        if net <= 0:
+        if net <= 0 and not settled:
             return self._closed_fill(position, reason)
-        current_rem = position.remaining_quantity if position.remaining_quantity is not None else position.quantity
-        if net < current_rem:
+        if net < quantity:
             raise BrokerError("account net quantity is below this strategy's remaining position")
-        quantity = min(current_rem, net)
         payload = self._order_payload(
             correlation_id=correlation_id, transaction="SELL",
             security_id=position.security_id, quantity=quantity,
             product_type=position.product_type)
         try:
             fill = self._place_and_wait(payload)
-        except BrokerError:
-            failed = self.order_by_correlation(payload["correlationId"])
-            if (failed is not None
-                    and str(failed.get("orderStatus", "")).upper() in OPEN_ORDER_STATUSES):
-                order_id = str(failed.get("orderId", ""))
-                if order_id:
-                    self._cancel_order(order_id)
-                    failed = self.order_by_id(order_id)
+        except Exception as exc:
+            # Name every unsettled sell, so that the next attempt can look each one up.
+            unknown = (f"Exit {'+'.join([*earlier, payload['correlationId']])} outcome requires "
+                       "reconciliation before replacement protection or another sell")
+            try:
+                failed = self.order_by_correlation(payload["correlationId"])
+                if (failed is not None
+                        and str(failed.get("orderStatus", "")).upper() in OPEN_ORDER_STATUSES):
+                    order_id = str(failed.get("orderId", ""))
+                    if order_id:
+                        self._cancel_order(order_id)
+                        failed = self.order_by_id(order_id)
+            except Exception:
+                position.execution_pending = unknown
+                raise PositionSyncPending(unknown) from exc
             if (failed is None or str(failed.get("orderStatus", "")).upper() not in FINAL_ORDER_STATUSES
                     or _integer(failed, "filledQty", "tradedQty") > 0):
-                position.execution_pending = "Exit outcome requires reconciliation before replacement protection or another sell"
-                raise PositionSyncPending(position.execution_pending)
+                position.execution_pending = unknown
+                raise PositionSyncPending(unknown) from exc
+            if settled:
+                raise                    # keep the filled orders' references; the next attempt sells the rest
             remaining_row = self._position_row(position.security_id, position.product_type)
             remaining = _integer(remaining_row or {}, "netQty")
             if remaining > 0 and position.protective_order_id:
@@ -1185,29 +1338,83 @@ class DhanLiveBroker:
                     tick_size=position.tick_size)
                 position.protective_order_id = self._place_protective_stop(
                     instrument, min(current_rem, remaining),
-                    position.hard_stop_price, correlation_id + "R",
+                    position.hard_stop_price, (correlation_id + "R")[:30],
                     product_type=position.product_type)
+            position.execution_pending = None    # nothing sold, and the stop covers every lot again
             raise
+        if settled:
+            return combined(fill)
         position.remaining_quantity = 0
+        position.execution_pending = None
         return TradeResult(fill, reason,
                            (fill.average_price - position.entry_price) * fill.quantity,
                            is_partial=False, strategy_id=position.strategy_id)
 
+    def _settle_pending_sells(self, position: Position) -> tuple[list[str], int, float]:
+        """(sell references, filled quantity, proceeds) of the sells behind a pending mark.
+
+        Raises while a sell may still be in flight, so an exit can never sell twice."""
+        mark = position.execution_pending
+        if not mark or mark.startswith(NO_SELL_MARKS):
+            return [], 0, 0.0            # only an SL change was unconfirmed; close() cancels that SL
+        match = SELL_MARK.match(mark)
+        if match is None:
+            raise PositionSyncPending(mark)
+        references, filled, proceeds = match.group(1).split("+"), 0, 0.0
+        for reference in references:
+            order = self.order_by_correlation(reference)
+            if order is None:
+                # Dhan can list a new order late: believe "no such order" only after a while.
+                first = self._missing_sells.setdefault(reference, time_module.monotonic())
+                if time_module.monotonic() - first < MISSING_ORDER_SECONDS:
+                    raise PositionSyncPending(mark)
+                continue
+            self._missing_sells.pop(reference, None)
+            if str(order.get("orderStatus", "")).upper() in OPEN_ORDER_STATUSES:
+                order_id = str(order.get("orderId", ""))
+                self._cancel_order(order_id)
+                order = self.order_by_id(order_id)
+            if str(order.get("orderStatus", "")).upper() not in FINAL_ORDER_STATUSES:
+                raise PositionSyncPending(mark)
+            quantity = _integer(order, "filledQty", "tradedQty")
+            price = _number(order, "averageTradedPrice", "avgTradedPrice")
+            if quantity and price <= 0:
+                raise PositionSyncPending(mark)
+            filled += quantity
+            proceeds += quantity * price
+        return references, filled, proceeds
+
     @serialized_execution
     def reset_close(self, position: Position, correlation_id: str,
                     intents: list[dict[str, Any]], before_submit: Callable[[], None] | None = None,
-                    booked_pnl: float | None = None) -> TradeResult:
-        """Explicit operator recovery: settle known exits before selling the balance."""
+                    booked_pnl: float | None = None,
+                    reentries: list[dict[str, Any]] | None = None) -> TradeResult:
+        """Explicit operator recovery: settle known exits before selling the balance.
+
+        ``reentries`` are the confirmed partial re-entries of this trade (correlation_id and
+        quantity). ``position.quantity`` does not include the lots they bought back."""
         self._position_exchange(position)
         owned = position.remaining_quantity
+        reentries = reentries or []
+        rebought = sum(int(row["quantity"]) for row in reentries)
         known: dict[str, dict[str, Any]] = {}
         protective_refs = {(position.trade_id + suffix)[:30]
                            for suffix in ("S", "R1", "R2", "R3", "R4", "R5", "F", "F8", "F9")}
-        for order in self.rest.orders():
-            if str(order.get("correlationId", "")) in protective_refs:
-                known[str(order["orderId"])] = order
+        reentry_stop_refs = {(str(row["correlation_id"]) + "S")[:30] for row in reentries}
+        leg = (position.exit_plan or {}).get("partial_reentry") if reentries else None
+        leg_stop = str((leg or {}).get("protective_order_id") or "")
         booked = {str(row["broker_order_id"]) for row in intents
                   if row.get("status") == "FILLED" and row.get("broker_order_id")}
+        for order in self.rest.orders():
+            correlation = str(order.get("correlationId", ""))
+            if correlation in protective_refs or correlation in reentry_stop_refs:
+                order_id = str(order["orderId"])
+                known[order_id] = order
+                # An earlier re-entry's stop was booked when it filled; only the current one is open.
+                if correlation in reentry_stop_refs and order_id != leg_stop:
+                    booked.add(order_id)
+        if leg_stop:
+            known[leg_stop] = self.order_by_id(leg_stop)
         for intent in intents:
             order = self.order_by_correlation(intent["correlation_id"][:30])
             if order is None:
@@ -1220,6 +1427,15 @@ class DhanLiveBroker:
             known[order_id] = order
         if position.protective_order_id:
             known[position.protective_order_id] = self.order_by_id(position.protective_order_id)
+        previously_booked = position.quantity + rebought - owned
+        if reentries:
+            # The blended entry changed after the earlier sells, so their proceeds come from the
+            # orders themselves. Check before any stop is cancelled: a refusal must change nothing.
+            booked_pnl = None
+            if sum(_integer(order, "filledQty", "tradedQty") for order_id, order in known.items()
+                   if order_id in booked) != previously_booked:
+                raise PositionSyncPending("Booked partial fills do not match this re-entered position; "
+                                          "nothing was changed, use the normal exit")
         proceeds = 0.0
         filled = 0
         booked_filled, booked_proceeds = 0, 0.0
@@ -1238,7 +1454,6 @@ class DhanLiveBroker:
             if order_id in booked:
                 booked_filled += qty
                 booked_proceeds += qty * price
-        previously_booked = position.quantity - owned
         if booked_pnl is None:
             if booked_filled != previously_booked:
                 raise PositionSyncPending("Booked partial fills need reconciliation before reset")
@@ -1310,6 +1525,138 @@ class DhanLiveBroker:
         raise PositionSyncPending(
             f"Position {position.trade_id}: broker quantity is zero but no confirmed protective exit fill; reconciliation pending")
 
+    def _manual_exit(self, position, remaining, orders):
+        """The result of selling this whole position by hand in Dhan, or None if that is not certain.
+
+        Certain means: the contract is flat, no other strategy holds it, and the hand-placed sells
+        since the entry add up to exactly this position, with no hand-placed buys."""
+        others = [p for p in (self.tracked_positions() if self.tracked_positions else [])
+                  if p is not None and p is not position and p.trade_id != position.trade_id
+                  and p.security_id == position.security_id
+                  and p.product_type.upper() == position.product_type.upper()]
+        if others or remaining <= 0:
+            return None
+        manual = [order for order in orders
+                  if str(order.get('securityId')) == position.security_id
+                  and str(order.get('productType', '')).upper() == position.product_type.upper()
+                  and str(order.get('correlationId') or '').upper() in ('', 'NA', 'NONE', 'NULL')
+                  and _integer(order, 'filledQty', 'tradedQty') > 0
+                  and _timestamp(order) >= position.opened_at]
+        if not manual or any(str(order.get('transactionType', '')).upper() != 'SELL'
+                             or str(order.get('orderStatus', '')).upper() not in FINAL_ORDER_STATUSES
+                             or _number(order, 'averageTradedPrice', 'averagePrice') <= 0
+                             for order in manual):
+            return None
+        if sum(_integer(order, 'filledQty', 'tradedQty') for order in manual) != remaining:
+            return None
+        # A stop left behind would open a short when it triggers.
+        leg = (position.exit_plan or {}).get('partial_reentry') or {}
+        for order_id in filter(None, (position.protective_order_id, leg.get('protective_order_id'))):
+            self._cancel_order(order_id)
+            if _integer(self.order_by_id(order_id), 'filledQty', 'tradedQty') > 0:
+                return None
+        price = sum(_integer(order, 'filledQty', 'tradedQty')
+                    * _number(order, 'averageTradedPrice', 'averagePrice') for order in manual) / remaining
+        last = max(manual, key=_timestamp)
+        fill = Fill(str(last['orderId']), position.trade_id, position.security_id, remaining, price,
+                    _timestamp(last), strategy_id=position.strategy_id, product_type=position.product_type)
+        return TradeResult(fill, 'Manual exit in Dhan', (price - position.entry_price) * remaining,
+                           is_partial=False, strategy_id=position.strategy_id)
+
+    @serialized_execution
+    def manual_reconcile(self, position: Position, intents: list[dict[str, Any]],
+                         reentries: list[dict[str, Any]], *, apply: bool = False) -> dict[str, Any]:
+        """Operator check of a stuck position against fresh Dhan data. Never buys or sells.
+
+        Returns action "book_exit" (with the TradeResult), "clear_mark" or "in_sync". Anything that
+        does not match exactly raises and changes nothing. ``apply`` cancels stops left behind by an
+        exit and clears the pending marks; without it nothing is changed."""
+        remaining = position.remaining_quantity if position.remaining_quantity is not None else position.quantity
+        def same(security_id: Any, product: Any) -> bool:
+            return (str(security_id) == position.security_id
+                    and str(product or "").upper() == position.product_type.upper())
+        others = sum(int(p.remaining_quantity if p.remaining_quantity is not None else p.quantity)
+                     for p in (self.tracked_positions() if self.tracked_positions else [])
+                     if p is not None and p.trade_id != position.trade_id
+                     and same(p.security_id, p.product_type))
+        orders = [row for row in self.rest.orders() if same(row.get("securityId"), row.get("productType"))]
+        held = sum(_integer(row, "netQty") for row in self.rest.positions()
+                   if same(row.get("securityId"), row.get("productType"))) - others
+        suffixes = ("S", "R1", "R2", "R3", "R4", "R5", "F", "F8", "F9")
+        stop_refs = {(position.trade_id + suffix)[:30] for suffix in suffixes}
+        leg_refs = {(str(row["correlation_id"]) + "S")[:30] for row in reentries}
+        exit_refs = {str(row["correlation_id"])[:30] for row in intents}
+        leg_stop = str(((position.exit_plan or {}).get("partial_reentry") or {}).get("protective_order_id") or "")
+        stop_ids = {str(value) for value in (position.protective_order_id, leg_stop) if value}
+        booked = {str(row["broker_order_id"]) for row in intents
+                  if row.get("status") == "FILLED" and row.get("broker_order_id")}
+        listed, fills, open_stops = set(), [], []
+        for order in orders:
+            order_id, reference = str(order.get("orderId")), str(order.get("correlationId") or "")
+            listed.add(reference)
+            by_hand = reference.upper() in ("", "NA", "NONE", "NULL")
+            is_stop = order_id in stop_ids or reference in stop_refs or reference in leg_refs
+            if not (is_stop or reference in exit_refs or by_hand):
+                continue                                     # another trade's order
+            is_open = str(order.get("orderStatus", "")).upper() not in FINAL_ORDER_STATUSES
+            filled = _integer(order, "filledQty", "tradedQty")
+            if is_open and is_stop and not filled:
+                open_stops.append(order)
+                continue
+            if is_open:
+                raise PositionSyncPending(f"Order {order_id} is still open in Dhan; wait for it or cancel it there, then try again")
+            if not filled or order_id in booked or (reference in leg_refs and order_id != leg_stop):
+                continue                                     # nothing filled, or already in the P/L
+            if by_hand and not is_stop and _timestamp(order) < position.opened_at:
+                continue
+            if str(order.get("transactionType", "")).upper() != "SELL":
+                raise PositionSyncPending("There is a hand-placed BUY of this contract in Dhan, so its fills cannot be told apart")
+            if _number(order, "averageTradedPrice", "averagePrice") <= 0:
+                raise PositionSyncPending(f"Order {order_id} has no fill price yet; try again in a few seconds")
+            fills.append(order)
+        for intent in intents:
+            # Dhan can list a new order late: a recent sell that is not listed may still appear.
+            if (intent.get("status") in {"SUBMITTED", "UNKNOWN", "RECONCILIATION_REQUIRED"}
+                    and str(intent["correlation_id"])[:30] not in listed
+                    and (datetime.now(IST) - datetime.fromisoformat(str(intent["created_at"]))).total_seconds()
+                    < MISSING_ORDER_SECONDS):
+                raise PositionSyncPending("A sell sent moments ago is not listed in Dhan yet; try again in 10 seconds")
+        sold = sum(_integer(order, "filledQty", "tradedQty") for order in fills)
+        facts = {"bot_quantity": remaining, "dhan_quantity": held, "sold_quantity": sold}
+        if held == 0 and sold == remaining > 0:
+            if others:
+                raise PositionSyncPending("Another strategy holds the same contract, so these sells cannot be assigned safely")
+            if apply:
+                for order in open_stops:                     # left behind, it would open a short
+                    order_id = str(order["orderId"])
+                    self._cancel_order(order_id)
+                    after = self.order_by_id(order_id)
+                    if (str(after.get("orderStatus", "")).upper() not in FINAL_ORDER_STATUSES
+                            or _integer(after, "filledQty", "tradedQty") > 0):
+                        raise PositionSyncPending(f"Stop {order_id} could not be cancelled cleanly; check it in Dhan now")
+                position.execution_pending = None
+            price = sum(_integer(order, "filledQty", "tradedQty")
+                        * _number(order, "averageTradedPrice", "averagePrice") for order in fills) / sold
+            last = max(fills, key=_timestamp)
+            fill = Fill(str(last["orderId"]), position.trade_id, position.security_id, sold, price,
+                        _timestamp(last), strategy_id=position.strategy_id, product_type=position.product_type)
+            return dict(facts, action="book_exit", exit_price=price, open_stops=len(open_stops),
+                        result=TradeResult(fill, "Reconciled with Dhan", (price - position.entry_price) * sold,
+                                           is_partial=False, strategy_id=position.strategy_id))
+        if held == remaining and sold == 0:
+            covered = sum(_integer(order, "quantity") for order in open_stops)
+            plan = position.exit_plan or {}
+            stuck = bool(position.execution_pending or plan.get("pending"))
+            if apply:
+                position.execution_pending = None
+                if plan.get("pending"):
+                    plan["pending"] = None                   # the exit plan's own sell: none was filled
+            return dict(facts, action="clear_mark" if stuck else "in_sync", stop_quantity=covered)
+        raise PositionSyncPending(
+            f"Not settled: the bot has {remaining}, Dhan has {held}, and {sold} sold is not booked yet. "
+            "Try Exit position. If that fails, sell this position's remaining quantity in Dhan, "
+            "then press Reconcile again")
+
     def _reconcile_cached(self, position):
         try:
             snapshot = self.account_snapshot()
@@ -1355,6 +1702,10 @@ class DhanLiveBroker:
                 result = confirmed(order, 'Recovered confirmed strategy exit')
                 if result is not None:
                     return result
+        if net == 0:
+            result = self._manual_exit(position, remaining, snapshot['orders'])   # REST rows carry the correlation
+            if result is not None:
+                return result
         raise PositionSyncPending(
             f'Position {position.trade_id}: broker/local quantity {net}/{remaining}; '
             'awaiting confirmed attributable fills, replacement entries blocked')

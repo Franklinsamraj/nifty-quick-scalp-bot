@@ -204,6 +204,14 @@ def test_dashboard_multi_strategy_and_risk_endpoints():
         "/positions/exit", auth=auth,
         json={"strategy_id": "NIFTY_VWMA", "trade_id": "trade-123"}).status_code == 403
 
+    for sent, expected in (({}, False), ({"apply": True}, True), ({"apply": "yes"}, False)):
+        assert client.post("/positions/reconcile", auth=auth, headers=headers, json={
+            "strategy_id": "NIFTY_INDEX_CONSENSUS", "trade_id": "t-1", **sent}).status_code == 200
+        assert calls[-1] == ("reconcile_position", {
+            "strategy_id": "NIFTY_INDEX_CONSENSUS", "trade_id": "t-1", "apply": expected})
+    assert client.post("/positions/reconcile", auth=auth, json={
+        "strategy_id": "NIFTY_INDEX_CONSENSUS", "trade_id": "t-1"}).status_code == 403
+
     r_clear_stale = client.post(
         "/positions/clear-stale", auth=auth, headers=headers,
         json={"strategy_id": "NIFTY_INDEX_CONSENSUS", "trade_id": "stale-123",

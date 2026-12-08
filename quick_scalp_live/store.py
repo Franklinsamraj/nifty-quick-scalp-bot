@@ -28,6 +28,7 @@ class StateStore:
         # the engine, so each trade keeps the index level and option delta at entry and
         # exit for later analysis. It never blocks or fails a trade write.
         self.market_context = None
+        self._trade_name_cache: dict[str, str | None] = {}
         # Optional strategy_id -> {name, type, mode, controls} provider: each trade keeps the
         # settings it was opened with, so reviews never depend on a deployment's name.
         self.entry_config = None
@@ -471,10 +472,38 @@ class StateStore:
                                  "open_count": int(row["open_count"] or 0)}
         return summary
 
+    def live_pnl_by_strategy(self, trading_date: date | str) -> dict[str, float]:
+        """Booked live P/L of one day for each strategy id, retired ones included."""
+        day = trading_date.isoformat() if hasattr(trading_date, "isoformat") else str(trading_date)
+        with self._lock, self._connect() as db:
+            rows = db.execute("""SELECT strategy_id, COALESCE(SUM(profit_loss), 0) FROM trades
+                                 WHERE trading_date=? AND execution_mode='live'
+                                 GROUP BY strategy_id""", (day,)).fetchall()
+        return {str(row[0]): float(row[1]) for row in rows}
+
+    def entry_times(self, trading_date: date | str, strategy_id: str,
+                    execution_mode: str) -> list[tuple[str, datetime]]:
+        """(side, entry time) of a strategy's positions opened on one day, oldest first."""
+        day = trading_date.isoformat() if hasattr(trading_date, "isoformat") else str(trading_date)
+        with self._lock, self._connect() as db:
+            rows = db.execute("""SELECT side, entry_time FROM trades
+                                 WHERE trading_date=? AND strategy_id=? AND execution_mode=?
+                                 ORDER BY entry_time""", (day, strategy_id, execution_mode)).fetchall()
+        return [(str(row[0]), datetime.fromisoformat(str(row[1]))) for row in rows]
+
     def exit_intents_for_trade(self, trade_id: str) -> list[dict[str, Any]]:
         with self._lock, self._connect() as db:
             rows = db.execute("""SELECT * FROM order_intents WHERE role IN ('EXIT', 'PARTIAL_EXIT', 'RESET_EXIT')
                                AND json_valid(payload_json) AND json_extract(payload_json,'$.trade_id')=?""", (trade_id,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def reentry_intents_for_trade(self, trade_id: str) -> list[dict[str, Any]]:
+        """Confirmed partial re-entries of a trade, with the lots each one bought back."""
+        with self._lock, self._connect() as db:
+            rows = db.execute("""SELECT correlation_id, json_extract(payload_json,'$.lots') AS lots
+                FROM order_intents WHERE role='PARTIAL_REENTRY' AND status='FILLED'
+                AND json_valid(payload_json) AND json_extract(payload_json,'$.trade_id')=?""",
+                              (trade_id,)).fetchall()
         return [dict(row) for row in rows]
 
     def has_unknown_execution(self, strategy_id):
@@ -602,6 +631,8 @@ class StateStore:
             if position.exit_plan:
                 config["exit_plan"] = position.exit_plan
             config.setdefault("lots", position.lots)
+            # Days to expiry of the contract bought, so reviews can group by 0DTE, 1DTE ...
+            config["dte"] = self.days_to_expiry(position.symbol, position.opened_at.date().isoformat())
             return json.dumps(config, separators=(",", ":"), default=str)
         except Exception:
             return None
@@ -668,6 +699,22 @@ class StateStore:
                 """, (result.exit_fill.timestamp.isoformat(),
                       result.exit_fill.average_price, result.reason,
                       result.pnl, highest_price, exit_index, exit_delta, lowest, trade_id))
+                # The whole trade is settled: an earlier uncertain exit of it must not keep
+                # blocking this strategy's entries (has_unknown_execution).
+                self._settle_uncertain_exits(db, trade_id)
+
+    @staticmethod
+    def _settle_uncertain_exits(db: sqlite3.Connection, trade_id: str) -> None:
+        db.execute("""UPDATE order_intents SET status='FAILED',updated_at=?
+            WHERE role IN ('EXIT','PARTIAL_EXIT','RESET_EXIT')
+            AND status IN ('UNKNOWN','RECONCILIATION_REQUIRED')
+            AND json_valid(payload_json) AND json_extract(payload_json,'$.trade_id')=?""",
+                   (datetime.now().astimezone().isoformat(), trade_id))
+
+    def settle_uncertain_exits(self, trade_id: str) -> None:
+        """Dhan shows none of this trade's uncertain sells filled: stop them blocking entries."""
+        with self._lock, self._connect() as db:
+            self._settle_uncertain_exits(db, trade_id)
 
     def clear_stale_trade(self, trade_id: str, strategy_id: str, *, reason: str) -> None:
         """Close only local state after an independently verified broker-flat exit."""
@@ -969,9 +1016,34 @@ class StateStore:
                                entry_index_price, exit_index_price, entry_delta, exit_delta
                         FROM trades ORDER BY entry_time DESC LIMIT 20
                     """).fetchall()
+        rows = [dict(row) for row in trades]
+        names = self._trade_names([row["trade_id"] for row in rows])
+        for row in rows:
+            row["strategy_name"] = names.get(row["trade_id"])
         return {"daily": dict(daily) if daily else None,
-                "trades": [dict(row) for row in trades],
+                "trades": rows,
                 "trade_actions": self.trade_actions(date_filter) if date_filter else []}
+
+    def _trade_names(self, trade_ids: list[str]) -> dict[str, str | None]:
+        """The strategy name each trade was opened with. It never changes, and the status is built
+        every second, so each trade's settings are read and parsed once."""
+        cache = self._trade_name_cache
+        missing = [trade_id for trade_id in trade_ids if trade_id not in cache]
+        if missing:
+            if len(cache) > 5000:
+                cache.clear()
+                missing = list(trade_ids)
+            with self._lock, self._connect() as db:
+                for start in range(0, len(missing), 500):
+                    part = missing[start:start + 500]
+                    for row in db.execute(f"SELECT trade_id, entry_config_json FROM trades "
+                                          f"WHERE trade_id IN ({','.join('?' * len(part))})", part):
+                        try:
+                            config = json.loads(row["entry_config_json"] or "{}")
+                            cache[row["trade_id"]] = config.get("name")
+                        except (TypeError, ValueError, AttributeError):
+                            cache[row["trade_id"]] = None
+        return {trade_id: cache.get(trade_id) for trade_id in trade_ids}
 
     def exit_edits(self, *, start_day: str, end_day: str | None = None,
                    trade_ids: set[str] | None = None) -> dict[str, list[dict[str, Any]]]:
@@ -1025,10 +1097,14 @@ class StateStore:
                 SELECT trade_id,trading_date,execution_mode,strategy_id,side,security_id,symbol,
                        strike,lots,quantity,remaining_quantity,entry_time,entry_price,exit_time,
                        exit_price,exit_reason,profit_loss,status,broker_order_id,entry_stage,
-                       entry_index_price,exit_index_price,entry_delta,exit_delta,highest_price
+                       entry_index_price,exit_index_price,entry_delta,exit_delta,highest_price,
+                       CASE WHEN json_valid(entry_config_json)
+                            THEN json_extract(entry_config_json,'$.name') END AS strategy_name
                 FROM trades {where}
                 ORDER BY trading_date DESC, entry_time DESC LIMIT ?
             """, values).fetchall()]
+        for row in rows:
+            row['dte'] = self.days_to_expiry(row['symbol'], row['trading_date'])
         if rows:
             first = min(row['trading_date'] for row in rows)
             edits = self.exit_edits(start_day=first, end_day=max(row['trading_date'] for row in rows),

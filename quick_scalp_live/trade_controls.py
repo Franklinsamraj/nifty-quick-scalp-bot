@@ -619,6 +619,35 @@ class TradeControls:
             self.save_day()
         return hit
 
+    EXIT_RETRY_SECONDS = 2.0
+
+    def _retry_failed_exit(self, pos, tick):
+        """A failed exit must not switch the stop and target off (found 8 Dec 2026).
+
+        The stop, and an exit that was already decided, go through broker.close(): it looks up what
+        the earlier orders sold and sells only the rest, so it can be repeated safely. Any other
+        failure where nothing was sold only releases the plan; the next tick checks it normally."""
+        now = time_module.monotonic()
+        trade_id, due = getattr(self, '_exit_retry', (None, 0.0))
+        if trade_id == pos.trade_id and now < due:
+            return
+        self._exit_retry = (pos.trade_id, now + self.EXIT_RETRY_SECONDS)
+        plan = pos.exit_plan
+        pending = plan.get('pending') or {}
+        unsold = pos.remaining_quantity == pending.get('before')
+        stop_hit = pos.hard_stop_price > 0 and tick.price <= pos.hard_stop_price
+        decided = (str(pos.execution_pending or '').startswith('Exit ')
+                   or (unsold and pending.get('kind') in ('stop', 'lock')
+                       and pending.get('quantity') == pos.remaining_quantity))
+        if stop_hit or decided:
+            kind = pending.get('kind')
+            reason = ('Fixed SL Hit' if stop_hit or kind == 'stop' else profit_lock.REASON if kind == 'lock'
+                      else 'Fixed Target Hit' if kind == 'target' else 'Exit completed after a failed order')
+            self._plan_close(reason, tick.price, tick.timestamp)
+        elif unsold and not pos.execution_pending:
+            plan['pending'] = None
+            self.save_day()
+
     def plan_tick(self, tick):
         pos = self.position
         if pos is None or pos.security_id != tick.security_id:
@@ -627,6 +656,7 @@ class TradeControls:
         if pos.exit_plan:
             self._settle_plan(pos)
         if pos.execution_pending or pos.exit_plan.get('pending'):
+            self._retry_failed_exit(pos, tick)
             return True
         if late_session(tick.timestamp):
             if pos.hard_stop_price > 0 and tick.price <= pos.hard_stop_price:

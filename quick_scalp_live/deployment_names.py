@@ -7,17 +7,21 @@ effective trade controls on create and on every settings change, in a compact fo
     Nifty ST · 3L · ITM3 · T +10 all · trail 5m · no SL
     Sensex ST · 3L · ₹250 · T +30 all · trail 3m · no SL
     Nifty QS · 1L · T +10 · trail VWAP 1m · SL 20
+    Nifty ST 0DTE · 3L · ITM2 · T +9 · runner · trail 15m-adaptive · max 3/trend · SL 27 (3×T)
+
+The days to expiry of the contracts traded today (0DTE = expiry day) follow the strategy's name
+once the day's expiry is known, and are refreshed every trading day.
 """
 from __future__ import annotations
 
 from typing import Any, Iterable
 
-from . import profit_lock
+from . import profit_lock, sl_rules
 
 PREFIX = {"QS_NIFTY": "Nifty QS", "QS_SENSEX": "Sensex QS", "N2": "Nifty ST", "ST_SENSEX": "Sensex ST",
           "ST3_NIFTY": "Nifty ST 3m"}
 SEP = " · "
-MAX_LENGTH = 90
+MAX_LENGTH = 130      # the stop is the last part of a name, so a name must not be cut
 
 ST_TRAIL = {"INDEX_ST_ADAPTIVE_15M": "trail 15m-adaptive"}
 QS_TRAIL = {"VWAP_1M": "trail VWAP 1m", "SUPERTREND_1M": "trail ST 1m", "SUPERTREND_3M": "trail ST 3m",
@@ -140,11 +144,11 @@ def _retrace(controls: dict[str, Any], quick_scalp: bool) -> str | None:
     return f"retrace {_g(points)}" if points > 0 else None
 
 
-def auto_name(kind: str, controls: dict[str, Any]) -> str:
+def auto_name(kind: str, controls: dict[str, Any], dte: int | None = None) -> str:
     """The compact name for a deployment of this type running these trade controls."""
     quick_scalp = kind.startswith("QS_")
     size, lots = _lots(controls)
-    parts = [PREFIX.get(kind, kind), size]
+    parts = [PREFIX.get(kind, kind) + (f" {dte}DTE" if dte is not None else ""), size]
     strike = _qs_strike(controls) if quick_scalp else _st_strike(controls)
     if strike:
         parts.append(strike)
@@ -163,8 +167,10 @@ def auto_name(kind: str, controls: dict[str, Any]) -> str:
     retrace = _retrace(controls, quick_scalp)
     if retrace:
         parts.append(retrace)
-    sl = _num(controls.get("sl_points"))
-    parts.append(f"SL {_g(sl)}" if sl > 0 else "no SL")
+    per_trend = int(_num(controls.get("max_trend_entries")))
+    if not quick_scalp and per_trend > 0:
+        parts.append(f"max {per_trend}/trend")
+    parts.append(sl_rules.name_part(controls))
     name = SEP.join(parts)
     return name if len(name) <= MAX_LENGTH else name[:MAX_LENGTH - 1] + "…"
 
