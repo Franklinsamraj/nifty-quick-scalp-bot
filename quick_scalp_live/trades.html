@@ -49,7 +49,7 @@ td.r,th.r{text-align:right}
   </section>
   <section class="stats" id="stats" aria-label="Totals"></section>
   <section class="panel">
-    <div class="tw"><table><thead><tr><th>Date</th><th>Strategy</th><th>Mode</th><th>Contract</th><th>Side</th><th class="r">Lots</th><th>Entry</th><th class="r">In</th><th>Exit</th><th class="r">Out</th><th class="r" title="Option points captured (+) or lost (−): exit − entry premium">Opt pts</th><th class="r" title="Index level at entry">Index in</th><th class="r" title="Index level at exit">Index out</th><th class="r" title="Index points moved in the trade's favour: up for CE, down for PE">Idx pts</th><th class="r" title="Option delta at entry">Δ in</th><th class="r" title="Option delta at exit">Δ out</th><th>Reason</th><th class="r" title="Exit settings changed while the position was open">Edits</th><th class="r">P&amp;L</th></tr></thead><tbody id="rows"></tbody></table></div>
+    <div class="tw"><table><thead><tr><th>Date</th><th>Strategy</th><th title="Days to expiry of the contract on the trade day">DTE</th><th>Mode</th><th>Contract</th><th>Side</th><th class="r">Lots</th><th>Entry</th><th class="r">In</th><th>Exit</th><th class="r">Out</th><th class="r" title="Option points captured (+) or lost (−): exit − entry premium">Opt pts</th><th class="r" title="Index level at entry">Index in</th><th class="r" title="Index level at exit">Index out</th><th class="r" title="Index points moved in the trade's favour: up for CE, down for PE">Idx pts</th><th class="r" title="Option delta at entry">Δ in</th><th class="r" title="Option delta at exit">Δ out</th><th>Reason</th><th class="r" title="Exit settings changed while the position was open">Edits</th><th class="r">P&amp;L</th></tr></thead><tbody id="rows"></tbody></table></div>
     <div class="err" id="err" role="alert"></div>
   </section>
 </main>
@@ -94,6 +94,8 @@ function syncMode(){Array.prototype.forEach.call($('mode').children,function(b){
 $('mode').addEventListener('click',function(e){var m=e.target.getAttribute('data-m');if(m===null)return;mode=m;try{localStorage.setItem('trade-log-mode',m)}catch(x){}syncMode();load()});
 ['start','end','strategy'].forEach(function(id){$(id).addEventListener('change',function(){id==='strategy'?render():load()})});
 function label(id){return names[id]||id}
+// The name the trade was opened with; a deployment's name changes with its settings and the day's DTE.
+function tradeName(t){return t.strategy_name||label(t.strategy_id)}
 function loadNames(){
   return fetch('/api/status',{cache:'no-store'}).then(function(r){return r.ok?r.json():null}).then(function(s){
     if(!s)return;
@@ -119,13 +121,13 @@ function render(){
     ['Option pts (sum)',closed.length?pts(optSum):'—',cls(optSum)],['Index pts in favour (sum)',idxCount?pts(idxSum)+(idxCount<closed.length?' · '+idxCount+' of '+closed.length+' trades':''):'—',cls(idxSum)]];
   $('stats').innerHTML=stats.map(function(s){return '<div class="stat"><div class="k">'+esc(s[0])+'</div><div class="v '+s[2]+'">'+esc(s[1])+'</div></div>'}).join('');
   $('rows').innerHTML=rows.length?rows.map(function(t){var open=t.status!=='CLOSED',m=String(t.execution_mode||'').toLowerCase();
-    return '<tr><td>'+esc(t.trading_date)+'</td><td>'+esc(label(t.strategy_id))+'</td><td><span class="pill '+esc(m)+'">'+esc(m.toUpperCase())+'</span></td><td>'+esc(t.symbol)+'</td><td>'+esc(t.side)+'</td><td class="r">'+esc(t.lots)+'</td><td>'+hhmm(t.entry_time)+'</td><td class="r">'+px(t.entry_price)+'</td><td>'+(open?'<span class="dim">open</span>':hhmm(t.exit_time))+'</td><td class="r">'+(open?'—':px(t.exit_price))+'</td><td class="r '+cls(optPts(t))+'">'+pts(optPts(t))+'</td>'+
+    return '<tr><td>'+esc(t.trading_date)+'</td><td title="'+esc(t.strategy_id)+'">'+esc(tradeName(t))+'</td><td>'+(t.dte==null?'—':esc(t.dte)+'DTE')+'</td><td><span class="pill '+esc(m)+'">'+esc(m.toUpperCase())+'</span></td><td>'+esc(t.symbol)+'</td><td>'+esc(t.side)+'</td><td class="r">'+esc(t.lots)+'</td><td>'+hhmm(t.entry_time)+'</td><td class="r">'+px(t.entry_price)+'</td><td>'+(open?'<span class="dim">open</span>':hhmm(t.exit_time))+'</td><td class="r">'+(open?'—':px(t.exit_price))+'</td><td class="r '+cls(optPts(t))+'">'+pts(optPts(t))+'</td>'+
       '<td class="r">'+px(t.entry_index_price)+'</td><td class="r">'+px(t.exit_index_price)+'</td><td class="r '+cls(idxPts(t))+'">'+pts(idxPts(t))+'</td>'+
       '<td class="r">'+dl(t.entry_delta)+'</td><td class="r">'+dl(t.exit_delta)+'</td><td>'+esc(t.exit_reason||'')+'</td>'+editsCell(t)+'<td class="r '+cls(t.profit_loss)+'">'+(open?'—':esc(inr(t.profit_loss)))+'</td></tr>'}).join('')
-    :'<tr><td colspan="19" class="empty">No trades in this range'+(mode?' for '+mode.toUpperCase():'')+'</td></tr>';
+    :'<tr><td colspan="20" class="empty">No trades in this range'+(mode?' for '+mode.toUpperCase():'')+'</td></tr>';
 }
 $('csv').addEventListener('click',function(){
-  var cols=['trading_date','strategy_id','execution_mode','symbol','side','lots','quantity','entry_time','entry_price','exit_time','exit_price','exit_reason','profit_loss','status','trade_id',
+  var cols=['trading_date','strategy_name','dte','strategy_id','execution_mode','symbol','side','lots','quantity','entry_time','entry_price','exit_time','exit_price','exit_reason','profit_loss','status','trade_id',
             'option_points','entry_index_price','exit_index_price','index_points_in_favour','entry_delta','exit_delta'];
   cols.push('exit_edits');
   var derived={option_points:optPts,index_points_in_favour:idxPts,exit_edits:function(t){return editsText(t)||null}};

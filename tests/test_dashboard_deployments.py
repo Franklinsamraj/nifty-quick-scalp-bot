@@ -332,6 +332,17 @@ def test_name_preview_move_reference_and_builtin_park_endpoints(tmp_path):
     named = client.post("/api/deployments/name-preview", json={"type": "N2", "params": params}, auth=AUTH)
     assert named.json()["name"] == "Nifty ST · 2L · T +10 all · trail 3m · no SL"
     assert client.post("/api/deployments/name-preview", json={"type": "X"}, auth=AUTH).status_code == 422
+    ruled = {"entry_lots": 1, "target_points": 9, "sl_rule": "TARGET", "sl_multiple": 3}
+    preview = client.post("/api/deployments/name-preview", json={"type": "N2", "params": ruled}, auth=AUTH).json()
+    assert preview["name"].endswith("SL 27 (3×T)") and preview["note"] is None
+    ruled["sl_rule"] = "MEDIAN_MOVE"                          # no trades yet: the form says why
+    preview = client.post("/api/deployments/name-preview", json={"type": "N2", "params": ruled}, auth=AUTH).json()
+    assert "at least 20" in preview["note"]
+    allow = "/api/deployments/NIFTY_N21_INDEX_CONSENSUS/allow-entries"
+    assert client.post(allow, json={"count": 2}, auth=AUTH).status_code == 403
+    assert client.post(allow, json={"count": 2}, auth=AUTH, headers=HEADERS).status_code == 200
+    assert calls[-1] == ("deployment_control", {"count": 2, "command": "allow-entries",
+                                                "id": "NIFTY_N21_INDEX_CONSENSUS"})
     ref = client.get("/api/move-reference?index=NIFTY&family=ST", auth=AUTH).json()
     assert ref["ok"] and ref["legs"] == 0 and [b["key"] for b in ref["buckets"]] == ["0", "1", "2-3", "4+"]
     assert client.get("/api/move-reference?execution_mode=x", auth=AUTH).status_code == 422

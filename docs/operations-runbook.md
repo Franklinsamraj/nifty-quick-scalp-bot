@@ -347,7 +347,18 @@ keeps 60% of the day's peak.
 - Blank activation turns it off. Events: `TRAILING_PROFIT_FLOOR_ARMED`,
   `TRAILING_PROFIT_FLOOR_TRIGGERED`, `TRAILING_PROFIT_FLOOR_SET`.
 
-The separate Daily P&L floor is a fixed level you raise by hand.
+The separate Daily P&L floor is a fixed level you raise by hand. It counts the booked live P/L of
+deployments retired today too. Until 9 Dec 2026 retiring one dropped its profit from the total, which
+fired the floor by mistake on 8 Dec.
+
+## Levels ahead of an open trade
+
+Each open trade's row shows the next level in front of it, for the index (above for a CALL, below
+for a PUT) and for the strike (its own earlier highs). It uses the previous day's high, low and close, the
+high and low of the last sessions, today's high and low (made more than 5 minutes ago), the first 15 minutes,
+round numbers, and the strikes with the most call or put OI. The line turns amber within 0.06% of the
+index (about 16 Nifty or 50 Sensex points) or 3% of the premium (at least 3 points). It is
+display only: no exit uses it.
 
 ## No-trade zones (4 Dec 2026)
 

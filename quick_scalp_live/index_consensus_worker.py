@@ -651,10 +651,18 @@ class IndexConsensusWorker(MaCrossoverWorker):
                 <= self.last_exit_at.replace(second=0, microsecond=0)):
             self.entry_gate_reason = 'WAITING_FOR_NEXT_COMPLETED_CANDLE'
             return
+        blocked = self._trend_limit_block(signal.entry_side)
+        if blocked:
+            self.entry_gate_reason = blocked
+            return
         allowed, reason = can_enter(self.strategy_id, signal.entry_side)
         self.entry_gate_reason = reason
         if allowed:
             self.enter(signal.entry_side, now, quote.price)
+
+    def _trend_limit_block(self, side):
+        """The reason a per-trend entry limit refuses this entry, or None (NiftyStWorker)."""
+        return None
 
     def _refresh_stale_index_quote(self, now, existing=None):
         """Use a recent finalized REST minute when the live index stream stalls."""
@@ -1181,6 +1189,7 @@ class IndexConsensusWorker(MaCrossoverWorker):
                     else:
                         self.late_session_exit(tick.timestamp)
                 return
+            self._rearm_failed_partial(p, tick.price)
             if p.hard_stop_price > 0 and tick.price <= p.hard_stop_price:
                 self.close('Fixed SL Hit', tick.price)
             elif p.exit_plan.get('target_enabled') and tick.price >= p.target_price:
@@ -1206,6 +1215,8 @@ class IndexConsensusWorker(MaCrossoverWorker):
                 cycle_lots = int(p.exit_plan['partial_exit_lots'])
                 cycle_points = float(p.exit_plan.get('partial_target_points')
                                      or max(0, float(p.exit_plan['partial_exit_price']) - p.entry_price))
+                leg = dict(p.exit_plan.get('partial_reentry') or {})
+                held_before = p.remaining_quantity
                 if self._release_partial_reentry_protection(p):
                     # Persist consumption before submitting: a rejected or uncertain
                     # order must never be submitted again on every market tick.
@@ -1217,6 +1228,8 @@ class IndexConsensusWorker(MaCrossoverWorker):
                     finally:
                         self._partial_cycle = None
                     p.exit_plan['partial_result'] = result.get('message') or result.get('error')
+                    if not result.get('ok') and self.position is p and p.remaining_quantity == held_before:
+                        self._partial_target_failed(p, leg)
                     held_lots = (p.remaining_quantity or 0) // self._lot_size(p)
                     if result.get('ok'):
                         # A partial does not start a new position: preserve its peak.
@@ -1774,6 +1787,9 @@ class IndexConsensusWorker(MaCrossoverWorker):
                 f'Partial reentry filled {filled} versus expected {qty}; reconcile before another exit')
             self.save_day()
             return position.execution_pending
+        if leg.execution_pending:
+            # Its stop failed and the sell that undoes it is unconfirmed: the next exit settles it.
+            position.execution_pending = leg.execution_pending
         old_qty = position.remaining_quantity or 0
         total = old_qty + filled
         position.entry_price = ((position.entry_price * old_qty)
@@ -1794,6 +1810,50 @@ class IndexConsensusWorker(MaCrossoverWorker):
         if not retrace:
             return f'Reentered {lots} lot(s); SL {distance:.2f} points below at {stop:.2f}'
         return f'Reentered {lots} lot(s); SL and retrace are {distance:.2f} points'
+
+    PARTIAL_RETRY_SECONDS = (2.0, 60.0)      # first wait after a failed target sell, longest wait
+
+    def _partial_target_failed(self, p, leg):
+        """The target sell failed: keep every lot protected and let the target try again."""
+        p.exit_plan['partial_failed'] = p.remaining_quantity
+        trade_id, _, wait = getattr(self, '_partial_retry', (None, 0.0, 0.0))
+        first, longest = self.PARTIAL_RETRY_SECONDS
+        wait = min(longest, wait * 2) if trade_id == p.trade_id and wait else first
+        self._partial_retry = (p.trade_id, time.monotonic() + wait, wait)
+        if leg:
+            # Its broker stop was cancelled for this sell. The bot keeps watching its stop price.
+            p.exit_plan['partial_reentry'] = {**leg, 'protective_order_id': None}
+        if self.mode == 'live' and p.protective_order_id:
+            try:
+                if self.broker.settle_unsold(p):
+                    self.broker.update_protective_stop(p)          # cover every held lot again
+            except Exception as exc:
+                self.store.event('WARNING', 'PARTIAL_TARGET_STOP_NOT_RESTORED', strategy_id=self.strategy_id,
+                                 trade_id=p.trade_id, error=str(exc))
+        self.save_day()
+
+    def _rearm_failed_partial(self, p, price):
+        """Arm a failed partial target again, once Dhan confirms that nothing was sold."""
+        plan = p.exit_plan
+        if (not plan.get('partial_failed') or tick_age.stale()
+                or price < float(plan.get('partial_exit_price') or float('inf'))):
+            return
+        if plan['partial_failed'] != p.remaining_quantity:
+            plan.pop('partial_failed')                             # the quantity changed since: not ours to retry
+            return
+        trade_id, due, wait = getattr(self, '_partial_retry', (None, 0.0, 0.0))
+        if trade_id == p.trade_id and time.monotonic() < due:
+            return
+        if p.execution_pending:
+            self._partial_retry = (p.trade_id, time.monotonic() + self.PARTIAL_RETRY_SECONDS[0], wait)
+            try:
+                if not self.broker.settle_unsold(p):
+                    return
+            except Exception:
+                return                                             # still uncertain: ask again later
+        plan.pop('partial_failed')
+        plan['partial_done'] = False
+        self.save_day()
 
     def _release_partial_reentry_protection(self, position):
         """Cancel the prior re-entry SL before another recurring partial sell."""
@@ -1923,6 +1983,50 @@ class IndexConsensusWorker(MaCrossoverWorker):
         if str(position.execution_pending or '').startswith(self.REENTRY_SL_PENDING):
             position.execution_pending = None
 
+    def _book_reentry_stop(self, position, leg, order):
+        """Book the bought-back lots that their own broker stop sold; returns the fill price."""
+        order_id = leg['protective_order_id']
+        qty = int(order.get('filledQty') or order.get('tradedQty') or leg['quantity'])
+        price = float(order.get('averageTradedPrice') or order.get('averagePrice') or leg['stop_price'])
+        fill = Fill(str(order_id), str(order.get('correlationId') or ''),
+                    position.security_id, qty, price, datetime.now(IST),
+                    strategy_id=self.strategy_id, product_type=self.product_type)
+        position.remaining_quantity = max(0, (position.remaining_quantity or 0) - qty)
+        position.lots = max(0, position.remaining_quantity // self._lot_size(position))
+        # Against the blended entry, like every other sell: the lots still held keep it, so
+        # using the leg's own price would count the difference between the two twice.
+        pnl = (price - position.entry_price) * qty
+        self.realized_pnl += pnl
+        self.store.record_partial_exit(position.trade_id, position.remaining_quantity, fill, pnl)
+        position.exit_plan.pop('partial_reentry', None)
+        self._clear_reentry_sl_pending(position)
+        self.save_day()
+        return price
+
+    def settle_filled_reentry_stop(self):
+        """Book a buy-back stop that filled at Dhan while the bot's own ticks never reached it.
+
+        The stop fills on the exchange's touch, the bot's check needs a tick at that price. On
+        8 Dec 2026 the bot showed 3 lots for 11 minutes after Dhan had sold two. Runs with the
+        regular broker check; it only reads orders."""
+        position = self.position
+        leg = position.exit_plan.get('partial_reentry') if position else None
+        find = getattr(self.broker, 'filled_stop_order', None)
+        if self.mode != 'live' or not leg or not leg.get('protective_order_id') or find is None:
+            return False
+        mark = str(position.execution_pending or '')
+        if mark and not mark.startswith(self.REENTRY_SL_PENDING):
+            return False                       # another order is unsettled: the next exit sorts it out
+        order = find(leg['protective_order_id'])
+        if order is None:
+            return False
+        price = self._book_reentry_stop(position, leg, order)
+        self._finish_partial_reentry_exit(position, 'Partial Reentry SL Hit', price)
+        self.store.event('INFO', 'REENTRY_STOP_BOOKED', strategy_id=self.strategy_id,
+                         trade_id=position.trade_id, price=price,
+                         remaining_quantity=position.remaining_quantity)
+        return True
+
     def _cancel_partial_reentry_protection(self, position, leg, reason):
         order_id = leg.get('protective_order_id')
         if self.mode != 'live' or not order_id:
@@ -1937,22 +2041,7 @@ class IndexConsensusWorker(MaCrossoverWorker):
                 position.execution_pending = f'{self.REENTRY_SL_PENDING}status is {status}; reconcile before another exit'
                 self.save_day()
                 return 'PENDING'
-            order = self.broker.order_by_id(order_id)
-            qty = int(order.get('filledQty') or order.get('tradedQty') or leg['quantity'])
-            price = float(order.get('averageTradedPrice') or order.get('averagePrice') or leg['stop_price'])
-            fill = Fill(str(order_id), str(order.get('correlationId') or ''),
-                        position.security_id, qty, price, datetime.now(IST),
-                        strategy_id=self.strategy_id, product_type=self.product_type)
-            position.remaining_quantity = max(0, (position.remaining_quantity or 0) - qty)
-            position.lots = max(0, position.remaining_quantity // self._lot_size(position))
-            # Against the blended entry, like every other sell: the lots still held keep it, so
-            # using the leg's own price would count the difference between the two twice.
-            pnl = (price - position.entry_price) * qty
-            self.realized_pnl += pnl
-            self.store.record_partial_exit(position.trade_id, position.remaining_quantity, fill, pnl)
-            position.exit_plan.pop('partial_reentry', None)
-            self._clear_reentry_sl_pending(position)
-            self.save_day()
+            self._book_reentry_stop(position, leg, self.broker.order_by_id(order_id))
             return 'FILLED'
         except Exception as exc:
             position.execution_pending = f'{self.REENTRY_SL_PENDING}cancellation needs reconciliation: {exc}'

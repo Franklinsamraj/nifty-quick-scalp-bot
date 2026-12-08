@@ -115,6 +115,42 @@ the partial sell, and the cycle settings were attached only after it had complet
 target did not re-arm. The next target was also measured from the position's average entry,
 so re-entered lots aimed for less than T.
 
+A bought-back lot's broker stop is also booked as soon as Dhan shows it filled (`REENTRY_STOP_BOOKED`),
+not only when the bot sees a tick at that price. On 8 Dec 2026 that tick came 11 minutes later and
+the dashboard showed 3 lots while 1 was held.
+
+## Entry limit per 5m trend (9 Dec 2026)
+
+**Max entries per 5m trend** (`max_trend_entries`), 0 = off (default). 3 = the first entry and two
+re-entries on the same side. The next one is refused (`TREND_LIMIT_3_OF_3_WAITING_FOR_A_NEW_5M_TREND`)
+until the index 5m Supertrend (21,1) turns; the count starts again at the close of the 5m candle
+that turned it. All N2-family types have it, Nifty ST 3m and Sensex ST included.
+
+- Entries are counted from the trade records, so a restart keeps the count. Lots a Runner buys
+  back belong to their position and are not counted. Each deployment has its own count.
+- **Allow more** on the dashboard asks how many extra entries to allow. They last until the next
+  5m trend. Events: `TREND_ENTRY_LIMIT_REACHED`, `TREND_ENTRIES_ALLOWED`.
+- The name gains `max 3/trend`.
+
+## Stop-loss from the target or the usual move (9 Dec 2026)
+
+**Stop-loss from** (`sl_rule`) decides how the stop distance is set; the order path is unchanged.
+
+| Choice | Stop distance |
+|---|---|
+| `POINTS` (default) | the typed points, 0 = no stop |
+| `TARGET` | multiple × Final target (points): +9 with 3 = 27 |
+| `MEDIAN_MOVE` | multiple × the median best move of closed live ST trades with the same days to expiry, last 30 days |
+
+The multiple (`sl_multiple`) is 3 by default. `TARGET` follows a later target change. `MEDIAN_MOVE`
+needs 20 trades for those days to expiry, else it uses all of them together, else it is refused. It
+is worked out again each trading day while flat (`SL_FROM_DATA_UPDATED`); without enough data the
+last stop stays (`SL_FROM_DATA_KEPT`). The best move of a trade that was closed at its target stops
+there, so the median is close to the targets used. The name shows the result: `SL 27 (3×T)`.
+
+Quick Scalp does not have this: its re-entry rule uses the SL points as the minimum gap to VWAP,
+so a wide stop would block every re-entry.
+
 ## Nifty ST 3m (no 5m gate)
 
 Added 3 Dec 2026 as its own deployment type, `ST3_NIFTY` ("Nifty ST 3m (no 5m gate)" on

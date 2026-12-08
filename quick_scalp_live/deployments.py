@@ -35,6 +35,7 @@ from .index_consensus_worker import IndexConsensusWorker
 from .models import Position
 from .nifty_st_worker import NiftySt3mWorker, NiftyStWorker
 from .exit_ladder import ST_RULES as LADDER_ST_RULES
+from . import sl_rules
 from .trade_controls import QS_ST_RULES, QS_STRIKE_RANKS
 from .workers import ExistingStrategyWorker
 
@@ -86,7 +87,7 @@ N2_PARAMS = ("entry_lots", "target_points", "target_percent", "sl_points", "exit
              "retrace_points", "retrace_percent", "funds_percent", "strike_mode",
              "call_strike_offset", "put_strike_offset", "target_premium", "target_delta", "premium_use",
              "option_3m_selected", "option_3m_opposite", "runner",
-             "profit_lock_after", "profit_lock_points")
+             "profit_lock_after", "profit_lock_points", "sl_rule", "sl_multiple", "max_trend_entries")
 ALLOWED_PARAMS = {"QS_NIFTY": QS_PARAMS, "QS_SENSEX": QS_PARAMS, "N2": N2_PARAMS, "ST_SENSEX": N2_PARAMS,
                   "ST3_NIFTY": N2_PARAMS}
 
@@ -170,9 +171,21 @@ def param_specs() -> dict[str, list[dict[str, Any]]]:
              help="0 = no fixed target; the remainder trails on the exit rule"),
         dict(key="target_percent", label="Final target (% of premium)", kind="number", min=0, default=0,
              help="0 = use points; e.g. 30 = entry premium + 30%"),
+        dict(key="sl_rule", label="Stop-loss from", kind="select", default="POINTS",
+             options=list(sl_rules.RULES),
+             help="POINTS = the points typed below. TARGET = a multiple of the Final target points. "
+                  "MEDIAN_MOVE = a multiple of the median best move of past live trades with the same "
+                  "days to expiry (the table below the form), worked out again each trading day"),
         dict(key="sl_points", label="Stop-loss (points)", kind="number", min=0, default=0,
-             help="0 = no fixed stop"),
+             show_if=dict(sl_rule="POINTS"), help="0 = no fixed stop"),
+        dict(key="sl_multiple", label="Stop-loss multiple", kind="number", min=0.5, max=10,
+             default=sl_rules.DEFAULT_MULTIPLE, show_if=dict(sl_rule=["TARGET", "MEDIAN_MOVE"]),
+             help="3 with a +9 target = stop 27 points below entry, so a small dip does not end the trade"),
         *lock,
+        dict(key="max_trend_entries", label="Max entries per 5m trend", kind="int", min=0, max=50, default=0,
+             help=f"0 = no limit. 3 = the first entry and 2 re-entries on the same side; the count starts "
+                  f"again when the {index} 5m Supertrend turns. Lots a Runner buys back are not counted. "
+                  "The dashboard can allow more for the current trend"),
         dict(key="option_3m_selected", label="Armed strike 3m ST", kind="bool", default=False,
              help="Also require the strike to buy green on its completed 3m Supertrend (21,1)"),
         dict(key="option_3m_opposite", label="Opposite strike 3m ST", kind="bool", default=False,
@@ -332,6 +345,7 @@ class DeploymentManager:
         self._attempt_at: dict[str, float] = {}
         self._backfilled_generation: dict[str, int] = {}
         self._auto_named = False
+        self._day_refreshed: dict[str, tuple[Any, int]] = {}
 
     # ------------------------------------------------------------ persistence
     def _save(self) -> None:
@@ -367,19 +381,51 @@ class DeploymentManager:
         """The generated name, unique among the other active deployments in the same book."""
         taken = [spec["name"] for other, spec in self.specs.items()
                  if other != sid and spec.get("status") == "active" and spec.get("mode", "paper") == mode]
-        return unique_name(auto_name(kind, worker.trade_controls()), taken)
+        return unique_name(auto_name(kind, worker.trade_controls(), self._dte(kind, worker)), taken)
 
-    def _rename(self, sid: str, worker: Any, why: str) -> str | None:
+    def _index_expiry(self, kind: str) -> date | None:
+        """The day's expiry from the built-in Quick Scalp worker, which is prepared first."""
+        builtin = getattr(self.bot, "sensex_existing_worker" if kind in SENSEX_TYPES else "existing_worker", None)
+        return getattr(builtin, "expiry", None)
+
+    def _dte(self, kind: str, worker: Any) -> int | None:
+        """Days to expiry of the contracts this deployment trades today; None until known."""
+        expiry = getattr(worker, "expiry", None) or self._index_expiry(kind)
+        today = self.bot.trading_date or datetime.now(IST).date()
+        return (expiry - today).days if isinstance(expiry, date) and expiry >= today else None
+
+    def _refresh_day(self, sid: str, worker: Any) -> bool:
+        """Once a day, while flat: today's 0DTE / 1DTE in the name and a stop taken from data.
+        Returns True when it did the day's work."""
+        kind = self.specs[sid]["type"]
+        dte = self._dte(kind, worker)
+        key = (self.bot.trading_date, dte)
+        if dte is None or self._day_refreshed.get(sid) == key or worker.position is not None:
+            return False
+        self._day_refreshed[sid] = key
+        try:
+            if kind in ST_TYPES:
+                worker.refresh_sl_from_data()
+                self._record_rule_sl(self.specs[sid].setdefault("params", {}), worker)
+            if self._rename(sid, worker, "new trading day", history=False) is not None:
+                self._save()
+        except Exception as exc:          # a label must never stop the engine
+            LOG.warning("Could not refresh deployment %s for the day: %s", sid, exc)
+        return True
+
+    def _rename(self, sid: str, worker: Any, why: str, history: bool = True) -> str | None:
         """Regenerate a deployment's name from its settings; returns the old name if it changed."""
         spec = self.specs[sid]
         new = self._name_for(sid, spec["type"], worker, spec.get("mode", "paper"))
         old = spec.get("name")
         if new == old:
             return None
-        history = list(spec.get("previous_names") or [])
-        history.append(dict(name=old, until=datetime.now(IST).isoformat(), why=why))
-        spec["previous_names"] = history[-10:]
         spec["name"] = worker.strategy_name = new
+        if not history:                   # the daily DTE change would push real changes out
+            return old
+        names = list(spec.get("previous_names") or [])
+        names.append(dict(name=old, until=datetime.now(IST).isoformat(), why=why))
+        spec["previous_names"] = names[-10:]
         self.bot.store.event("INFO", "DEPLOYMENT_RENAMED", strategy_id=sid, old=old, new=new, why=why)
         return old
 
@@ -468,6 +514,7 @@ class DeploymentManager:
             worker.history_executor = bot._history_executor
             worker.subscribe = bot._on_new_instruments
             worker._can_enter_callback = bot.check_can_enter
+            worker.expiry_provider = lambda: self._index_expiry(kind)
         worker.strategy_name = spec["name"]
         live_funds = getattr(getattr(bot, "live_broker", None), "available_entry_funds", None)
         if live_funds is not None:
@@ -584,6 +631,10 @@ class DeploymentManager:
             if command == "ladder":
                 return worker.configure_exit_ladder(payload.get("exit_ladder") or [],
                                                     payload.get("target_percent"))
+            if command == "allow-entries":
+                if not hasattr(worker, "allow_trend_entries"):
+                    return _fail(422, "Only the Supertrend strategies have an entry limit")
+                return worker.allow_trend_entries(payload.get("count", 1))
             if command in ("position", "trail"):
                 return self._edit_position(worker, command, payload)
             if command == "update":
@@ -657,6 +708,7 @@ class DeploymentManager:
             if isinstance(result, dict) and result.get("ok") is False:
                 return result
         worker.load_trade_controls()
+        self._record_rule_sl(params, worker)
         name = self._name_for(sid, kind, worker, mode)
         spec["name"] = worker.strategy_name = name
         # Only now is anything registered or persisted.
@@ -718,6 +770,7 @@ class DeploymentManager:
                 merged = {**before, **params}
                 if "entry_lots" not in params and float(params.get("funds_percent") or 0) > 0:
                     merged.pop("entry_lots", None)    # switched to funds-based sizing
+                self._record_rule_sl(merged, worker)
                 spec["params"] = merged
                 changes = {key: [before.get(key), merged.get(key)]
                            for key in sorted(set(before) | set(merged)) if before.get(key) != merged.get(key)}
@@ -729,6 +782,12 @@ class DeploymentManager:
         self._save()
         return {"ok": True, "message": "Saved for the next entry; an open position keeps its own exit plan",
                 "deployment": self.describe(sid, self.bot.latest_prices)}
+
+    @staticmethod
+    def _record_rule_sl(params: dict[str, Any], worker: Any) -> None:
+        """Keep the points a stop rule came to in the saved parameters (and the change log)."""
+        if params.get("sl_rule", "POINTS") != "POINTS":
+            params["sl_points"] = worker.trade_controls()["sl_points"]
 
     def _start(self, worker: Any) -> dict[str, Any]:
         self.bot._clear_restart_pause(worker)
@@ -773,8 +832,17 @@ class DeploymentManager:
 
     # --------------------------------------------------------- engine hooks
     def reset_day(self, trading_date: date) -> None:
-        for worker in self.deployed.values():
+        renamed = False
+        for sid, worker in self.deployed.items():
             worker.reset_day(trading_date)
+            # Yesterday's days to expiry leave the name until today's expiry is known.
+            try:
+                renamed = self._rename(sid, worker, "new trading day", history=False) is not None or renamed
+            except Exception as exc:
+                LOG.warning("Could not rename deployment %s for the day: %s", sid, exc)
+        self._day_refreshed.clear()
+        if renamed:
+            self._save()
         self._backfilled_generation.clear()
 
     def set_phase_all(self, phase: str, message: str = "") -> None:
@@ -833,6 +901,8 @@ class DeploymentManager:
         if not (self.deployed and bot.prepared and bot.feed_safe and not bot.needs_backfill
                 and getattr(bot, "credentials_ready", False)):
             return
+        # One per pass: each may write to disk, and the open is the busiest moment.
+        next((True for sid, worker in self.deployed.items() if self._refresh_day(sid, worker)), None)
         mono = time_module.monotonic()
         for sid, worker in self.deployed.items():
             if mono - self._attempt_at.get(sid, 0.0) < RETRY_SECONDS:
@@ -859,6 +929,7 @@ class DeploymentManager:
 
     def _prepare(self, worker: Any, now: datetime) -> None:
         bot = self.bot
+        self._refresh_day(worker.strategy_id, worker)     # before this worker can take an entry
         if isinstance(worker, ExistingStrategyWorker):
             contracts = worker.prepare(now, bot.rest, bot.started_at, bot._completed_candle_cache)
         else:

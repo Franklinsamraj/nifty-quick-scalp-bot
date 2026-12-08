@@ -551,6 +551,8 @@ details.today>summary h2::after{content:' ▾';font-size:11px}details.today:not(
 .tp-near .nx .w{overflow:hidden;text-overflow:ellipsis;min-width:0}
 .tp-near .nx b.d{margin-left:auto;padding-left:6px;font-variant-numeric:tabular-nums;flex:none}
 .tp-near .nx.loss b.d{color:var(--down)}.tp-near .nx.win b.d{color:var(--up)}
+.tp-near .nx.lvl .k{color:var(--muted)}.tp-near .nx.lvl{color:var(--muted)}
+.tp-near .nx.lvl.close{color:var(--warn);font-weight:700}.tp-near .nx.lvl.close .k{color:var(--warn)}
 .tp-near .rule{color:var(--muted);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tp-acts{grid-area:acts;display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:flex-end}
 .tp-acts .btn.danger{font-weight:800}
@@ -995,6 +997,7 @@ function settingTags(m){
   out.push(num(t.funds_percent)?'funds '+num(t.funds_percent)+'%':(num(t.entry_lots)||1)+' lot'+((num(t.entry_lots)||1)>1?'s':''));
   if(num(t.target_points)>0)out.push('T '+num(t.target_points)+' pts');else if(num(t.target_percent)>0)out.push('T '+num(t.target_percent)+'%');
   if(num(t.sl_points)>0)out.push('SL '+num(t.sl_points)+' pts');
+  if(num(t.max_trend_entries)>0)out.push('max '+num(t.max_trend_entries)+' per 5m trend');
   if(!qs&&t.exit_rule)out.push(EXIT_SHORT[t.exit_rule]||('exit '+String(t.exit_rule).toLowerCase().replace(/_/g,' ')));
   if(qs&&TRAIL_SHORT[t.trailing_mode])out.push(TRAIL_SHORT[t.trailing_mode]);
   var sp=m.pos&&m.pos.exit_plan||t;
@@ -1756,6 +1759,8 @@ function act(m,a,btn,extra){
   var id=m.def.key;
   if(busy[id])return;
   if(a==='reconcile'){if(canReconcile(m))reconcile(m,btn);return}
+  if(a==='allow-entries'){var more=window.prompt('"'+m.def.title+'" has used its entries for this 5m trend. How many more until the next 5m trend?','1');
+    if(more===null)return;extra={count:Number(more)}}
   if(a==='exit'&&!armed[id]){armed[id]=true;rerenderActions(id);setTimeout(function(){delete armed[id];rerenderActions(id)},5000);return}
   if(a==='exit')delete armed[id];
   if(a==='start'&&m.mode==='live'&&!window.confirm('Start "'+m.def.title+'" in LIVE? It places real orders when its entry conditions are met.'))return;
@@ -1769,10 +1774,10 @@ function act(m,a,btn,extra){
 function rerenderActions(id){var c=cards[id];if(c&&c.model){c.actSig='';renderActions(c,c.model)}if(lastStatus){renderOpenTrades(tradeModels);renderIdle()}if(SM.key===id)smActs()}
 function renderActions(c,m){
   var host=f(c,'acts'),id=m.def.key,paused=!!m.s.manual_paused,other=m.mode==='live'?'paper':'live';
-  var sig=[paused,!!m.pos,armed[id],m.mode,!!busy[id],m.pos&&m.pos.execution_pending].join('|');
+  var sig=[paused,!!m.pos,armed[id],m.mode,!!busy[id],m.pos&&m.pos.execution_pending,trendFull(m)].join('|');
   if(sig===c.actSig)return;c.actSig=sig;
   host.innerHTML=(m.pos?'<button class="btn danger'+(armed[id]?' armed':'')+'" data-a="exit" type="button">'+(armed[id]?'Confirm exit':'Exit position')+'</button>':'')+reconcileBtn(m)+
-    (paused?'<button class="btn primary" data-a="start" type="button">Start</button>':'<button class="btn" data-a="pause" type="button" title="Stop new entries; an open position keeps its exits">Pause</button>')+
+    (paused?'<button class="btn primary" data-a="start" type="button">Start</button>':'<button class="btn" data-a="pause" type="button" title="Stop new entries; an open position keeps its exits">Pause</button>')+allowBtn(m)+
     '<a class="btn" href="/record?strategy='+encodeURIComponent(id)+'&amp;mode='+encodeURIComponent(m.mode)+'" title="Results across days: equity, drawdown, day by day, exits, premium bands">Record</a>'+
     (m.def.deployment?'<button class="btn" data-a="clone" data-mode="'+other+'" type="button">Run copy in '+other.toUpperCase()+'</button>'+
                       '<a class="btn" href="'+esc(m.def.settingsUrl)+'" title="Saved parameters for the next entry">Settings</a>'
@@ -1823,10 +1828,15 @@ function strikeLine(m){
   bits.push(idxTick(m));
   return '<div class="pd">'+bits.join(' · ')+'</div>';
 }
+// Entries used in the current 5m trend; the button allows more until the next one starts.
+function trendFull(m){var t=m.s.trend_entries;return !!(t&&m.def.deployment&&num(t.used)>=num(t.allowed))}
+function trendChip(m){var t=m.s.trend_entries;if(!t)return '';
+  return '<span class="cnt '+(trendFull(m)?'some':'all')+'" title="'+esc('Entries on this side since the 5m trend started'+(t.since?' at '+hhmm(t.since):'')+(num(t.extra)?'; '+t.extra+' extra allowed by you':''))+'"><i></i>trend '+esc(t.used)+'/'+esc(t.allowed)+'</span>'}
+function allowBtn(m){return trendFull(m)?'<button class="btn" data-a="allow-entries" type="button"'+(busy[m.def.key]?' disabled':'')+' title="Override the limit for the current 5m trend only">Allow more</button>':''}
 function checkNow(m){
   if(m.group==='idle')return '<span class="why" title="'+esc(m.s.message||'')+'">Paused'+(m.s.message?' · '+esc(m.s.message):'')+'</span>';
   var groups=conditionGroups(m),reason=(m.s.conditions&&m.s.conditions.blocking_reason)||'';
-  return '<div class="ck">'+groups.map(function(g){var met=g.items.filter(function(i){return i.ok}).length,n=g.items.length;
+  return '<div class="ck">'+trendChip(m)+groups.map(function(g){var met=g.items.filter(function(i){return i.ok}).length,n=g.items.length;
     return '<span class="cnt '+(met===n?'all':met?'some':'')+'" title="'+esc(g.items.map(function(i){return (i.ok?'✓ ':'✗ ')+i.label}).join('\n'))+'"><i></i>'+esc(g.title.split(' ')[0])+' '+met+'/'+n+'</span>'}).join('')+
     (reason?'<span class="why" title="'+esc(reasonText(reason))+'">'+esc(reasonText(reason))+'</span>':(groups.length?'':'<span class="why">'+esc(m.s.message||m.s.phase||'')+'</span>'))+'</div>'+
     strikeLine(m);
@@ -1835,7 +1845,7 @@ function rowActs(m){
   var id=m.def.key,dis=busy[id]?' disabled':'';
   return (m.pos?'<button class="btn danger'+(armed[id]?' armed':'')+'" data-a="exit" type="button"'+dis+'>'+(armed[id]?'Confirm exit':'Exit')+'</button>':'')+
     (m.s.manual_paused?'<button class="btn primary" data-a="start" type="button"'+dis+'>Start</button>'
-                      :'<button class="btn" data-a="pause" type="button" title="Stop new entries; an open position keeps its exits"'+dis+'>Pause</button>');
+                      :'<button class="btn" data-a="pause" type="button" title="Stop new entries; an open position keeps its exits"'+dis+'>Pause</button>')+allowBtn(m);
 }
 function ensureRow(m){
   var r=srows[m.def.key];if(r)return r;
@@ -1899,6 +1909,14 @@ function tradeNearHtml(m){
     (wn?line(wn,'win','Next booking'):'')+
     (rule.length?'<div class="rule">'+esc(rule.join(' · '))+'</div>':'');
 }
+// The next high / low / round / OI level in front of the trade (display only; the bot does not act on it).
+function levelLines(m){
+  var lv=((lastStatus&&lastStatus.position_levels)||{})[m.pos.trade_id]||{},call=String(m.pos.side||'').toUpperCase()!=='PUT';
+  var line=function(l,who,kind){if(!l)return '';var d=num(l.distance);
+    return '<div class="nx lvl'+(l.near?' close':'')+'" title="'+esc(who+': '+kind+' at '+fmtIdx(l.price)+' ('+l.name+'). A hint for a manual exit; the bot does not act on it')+'">'+
+      '<span class="k">'+(l.near?'⚠ '+who+' near':who+' next')+'</span><span class="w">'+esc(l.name)+' '+esc(fmtIdx(l.price))+'</span><b class="d">'+(d===null?'':d.toFixed(d<10?1:0)+' pts')+'</b></div>'};
+  return line(lv.index,idxName(m),call?'resistance':'support')+line(lv.strike,'Strike','resistance');
+}
 function tradeExtras(p){
   var plan=p.exit_plan||{},bits=[];
   if(num(plan.partial_exit_lots)&&!plan.partial_done)bits.push('Partial '+plan.partial_exit_lots+' lot(s)'+(num(plan.partial_exit_price)?' @ '+px(plan.partial_exit_price):''));
@@ -1928,7 +1946,7 @@ function renderTradePanel(m){
   setText(ptsEl,(pts!==null?sp(pts)+' pts':'—')+(move!==null?' ('+(move>0?'+':'')+move.toFixed(1)+'%)':''));
   setText(q('day'),'day '+sgn(m.net)+(total?' · '+m.wins+'W/'+m.losses+'L':''));
   updateRangeBar(q,p,x,sl,tg);
-  setHtml(q('near'),tradeNearHtml(m)+tradeExtras(p));
+  setHtml(q('near'),tradeNearHtml(m)+levelLines(m)+tradeExtras(p));
   var asig=[!!m.s.manual_paused,armed[id],!!busy[id],!!TRADE_OPEN[id]].join('|');
   if(asig!==t.actSig){t.actSig=asig;setHtml(q('acts'),tradeActs(m))}
   return t;

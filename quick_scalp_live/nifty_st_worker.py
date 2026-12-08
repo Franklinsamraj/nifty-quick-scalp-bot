@@ -10,7 +10,9 @@ import math
 import time as time_module
 from .index_consensus_worker import IndexConsensusWorker
 from .broker import round_to_tick
-from . import profit_lock
+from . import profit_lock, sl_rules
+from .indicators import supertrend_series
+from .marketdata import aggregate_1m_to_5m
 from .models import Instrument
 from .trade_controls import flag, integer, positive
 from .ma_worker import IST
@@ -25,6 +27,7 @@ PREMIUM_USES = ('TRADE', 'BOTH')
 PREMIUM_REFRESH_SECONDS = 60
 # Strikes from ATM: +N = N strikes in the money, -N = N out of the money.
 MAX_STRIKE_OFFSET = 10
+MAX_TREND_ENTRIES = 50
 NIFTY_SECURITY_ID = '13'
 # Opt-in trailing exit: index 5m ST reversal while the index 15m ST agrees with the
 # position, index 3m ST reversal while it does not. Re-chosen at every check.
@@ -165,6 +168,9 @@ class NiftyStWorker(IndexConsensusWorker):
         controls['runner'] = bool(saved.get('runner', False))
         controls['profit_lock_after'] = float(saved.get('profit_lock_after', 0) or 0)
         controls['profit_lock_points'] = float(saved.get('profit_lock_points', profit_lock.DEFAULT_LOCK))
+        controls['sl_rule'] = str(saved.get('sl_rule') or 'POINTS')
+        controls['sl_multiple'] = float(saved.get('sl_multiple') or sl_rules.DEFAULT_MULTIPLE)
+        controls['max_trend_entries'] = int(saved.get('max_trend_entries') or 0)
         # Read by the entry gates (_option_3m_required).
         self._option_3m = (controls['option_3m_selected'], controls['option_3m_opposite'])
         return controls
@@ -239,6 +245,12 @@ class NiftyStWorker(IndexConsensusWorker):
             values.get('target_points', previous['target_points']))
         if runner:
             self._check_runner(values, previous)
+        max_trend_entries = integer(values.get('max_trend_entries', previous['max_trend_entries']),
+                                    'Max entries per 5m trend (0 = no limit)', 0, MAX_TREND_ENTRIES)
+        sl_rule, sl_multiple = sl_rules.validated(values.get('sl_rule', previous['sl_rule']),
+                                                  values.get('sl_multiple', previous['sl_multiple']))
+        if sl_rule != 'POINTS':
+            values = {**values, 'sl_points': self._sl_from_rule(sl_rule, sl_multiple, values, previous)}
         premium_use = str(values.get('premium_use', previous['premium_use'])).upper()
         if premium_use not in PREMIUM_USES:
             raise ValueError('Picked strike use must be TRADE or BOTH')
@@ -265,7 +277,8 @@ class NiftyStWorker(IndexConsensusWorker):
                      put_strike_offset=put_offset, strike_mode=strike_mode,
                      target_premium=target_premium, target_delta=round(target_delta, 3), premium_use=premium_use,
                      option_3m_selected=option_3m_selected, option_3m_opposite=option_3m_opposite,
-                     runner=runner, profit_lock_after=lock_after, profit_lock_points=lock_points)
+                     runner=runner, profit_lock_after=lock_after, profit_lock_points=lock_points,
+                     sl_rule=sl_rule, sl_multiple=sl_multiple, max_trend_entries=max_trend_entries)
         if premium_changed:
             self._premium_picks, self._trade_contracts = {}, {}
             self._premium_checked, self._premium_future = 0.0, None
@@ -296,7 +309,122 @@ class NiftyStWorker(IndexConsensusWorker):
 
     def reset_day(self, trading_date):
         super().reset_day(trading_date)
+        self._entry_times = None
         self._reset_stale_strikes()
+
+    # ------------------------------------------------- stop-loss from a rule
+    def current_dte(self):
+        """Days to expiry of the contracts traded today, or None before they are known."""
+        expiry = self.expiry or getattr(self, 'expiry_provider', lambda: None)()
+        day = self.trading_date or datetime.now(IST).date()
+        return (expiry - day).days if expiry is not None and expiry >= day else None
+
+    def _sl_from_rule(self, rule, multiple, values, previous):
+        number = lambda key: float(values.get(key, previous[key]) or 0)
+        median = None
+        if rule == 'MEDIAN_MOVE':
+            median = sl_rules.median_best_move(self.store, self.index_key, self.current_dte(),
+                                               self.trading_date)
+        return sl_rules.points(rule, multiple, typed=number('sl_points'), median=median,
+                               target_points=number('target_points'),
+                               target_percent=number('target_percent'))
+
+    def refresh_sl_from_data(self):
+        """Recompute a MEDIAN_MOVE stop for today's days to expiry; used for the next entry.
+
+        The last stop stays when there is no longer enough data: it never turns into "no SL"."""
+        controls = self.trade_controls()
+        if controls['sl_rule'] != 'MEDIAN_MOVE':
+            return False
+        old = controls['sl_points']
+        try:
+            self.update_trade_controls({})
+        except ValueError as exc:
+            self.store.event('WARNING', 'SL_FROM_DATA_KEPT', strategy_id=self.strategy_id,
+                             sl_points=old, error=str(exc))
+            return False
+        new = self.trade_controls()['sl_points']
+        if new != old:
+            self.store.event('INFO', 'SL_FROM_DATA_UPDATED', strategy_id=self.strategy_id,
+                             old=old, new=new, dte=self.current_dte())
+        return new != old
+
+    # ------------------------------------------------- entries per 5m trend
+    def _index_trend_start(self):
+        """(trend, when it started) of the own index's completed 5m ST (21,1), or (None, None).
+
+        The start is the close of the 5m candle that turned the Supertrend."""
+        raw = self.candles.get(self.nifty.security_id, [])
+        fingerprint = (id(raw), len(raw), id(raw[-1]) if raw else None)
+        cached = getattr(self, '_trend_start_cache', None)
+        if cached is None or cached[0] != fingerprint:
+            bars = aggregate_1m_to_5m(raw)
+            trends = [trend for _, trend in supertrend_series(bars, 21, 1.0)]
+            found = (None, None)
+            if trends and trends[-1] in {'UP', 'DOWN'}:
+                first = len(trends) - 1
+                while first > 0 and trends[first - 1] == trends[-1]:
+                    first -= 1
+                found = (trends[-1], bars[first].timestamp + timedelta(minutes=5))
+            cached = self._trend_start_cache = (fingerprint, found, raw)
+        return cached[1]
+
+    def _trend_grants(self):
+        saved = self.store.load_runtime_settings(self.mode, self.strategy_id + '_TREND_GRANTS') or {}
+        return [(datetime.fromisoformat(at), int(count)) for at, count in saved.get('grants', [])]
+
+    def trend_entries(self, side=None):
+        """Positions opened on ``side`` since the current 5m trend started, and how many are allowed.
+
+        Counted from the trade records, so a restart or a corrected candle cannot lose the count.
+        Lots a Runner buys back belong to their position and are not entries."""
+        limit = self.trade_controls()['max_trend_entries']
+        if not limit:
+            return None
+        trend, start = self._index_trend_start()
+        side = side or {'UP': 'CALL', 'DOWN': 'PUT'}.get(trend)
+        if getattr(self, '_entry_times', None) is None:
+            day = self.trading_date or datetime.now(IST).date()
+            self._entry_times = self.store.entry_times(day, self.strategy_id, self.mode)
+        used = sum(1 for opened, at in self._entry_times
+                   if opened == side and (start is None or self._ist(at) >= start))
+        extra = sum(count for at, count in self._trend_grants() if start is not None and at >= start)
+        return dict(limit=limit, extra=extra, allowed=limit + extra, used=used, side=side, trend=trend,
+                    since=start.isoformat() if start else None)
+
+    def _trend_limit_block(self, side):
+        state = self.trend_entries(side)
+        if state is None or state['used'] < state['allowed']:
+            return None
+        marker = (side, state['since'], state['allowed'])
+        if marker != getattr(self, '_trend_limit_logged', None):
+            self._trend_limit_logged = marker
+            self.store.event('INFO', 'TREND_ENTRY_LIMIT_REACHED', strategy_id=self.strategy_id, **state)
+        return f"TREND_LIMIT_{state['used']}_OF_{state['allowed']}_WAITING_FOR_A_NEW_5M_TREND"
+
+    def allow_trend_entries(self, count=1):
+        """Allow ``count`` more entries until the next 5m trend starts (dashboard override)."""
+        count = integer(count, 'Extra entries', 1, MAX_TREND_ENTRIES)
+        with self.lock:
+            state = self.trend_entries()
+            if state is None:
+                raise ValueError('This strategy has no entry limit')
+            if state['since'] is None:
+                raise ValueError('The 5m trend is not known yet; try again after the next 5m candle')
+            now = datetime.now(IST)
+            grants = [(at, n) for at, n in self._trend_grants() if at.date() == now.date()] + [(now, count)]
+            self.store.save_runtime_settings(
+                self.mode, {'grants': [[at.isoformat(), n] for at, n in grants]},
+                self.strategy_id + '_TREND_GRANTS')
+            state = self.trend_entries()
+            self.store.event('INFO', 'TREND_ENTRIES_ALLOWED', strategy_id=self.strategy_id,
+                             count=count, **{k: state[k] for k in ('used', 'allowed', 'since')})
+            return {'ok': True, 'message': f"{count} more allowed: {state['used']} of {state['allowed']} "
+                                           'entries used until the next 5m trend'}
+
+    def _after_entry_fill(self, *args, **kwargs):
+        super()._after_entry_fill(*args, **kwargs)
+        self._entry_times = None
 
     # ------------------------------------------------------- stale strikes
     def _reset_stale_strikes(self):
@@ -543,6 +671,8 @@ class NiftyStWorker(IndexConsensusWorker):
             return False
         if any(self._option_3m_required()) and self._option_3m_block(selected, opposite, now):
             return False
+        if self._trend_limit_block(side):
+            return False
         armed = getattr(self, '_target_reentry', False)
         in_target_window = armed is True or (bool(armed) and self._ist(now) < armed)
         if (not in_target_window and self.last_exit_at
@@ -769,6 +899,7 @@ class NiftyStWorker(IndexConsensusWorker):
             index=self.index_key, trend=trend, value=getattr(reading, 'supertrend', None),
             candle_start=bar.timestamp.isoformat() if bar else None,
             candle_close=bar.close if bar else None)
+        result['trend_entries'] = self.trend_entries()
         own = list(self.index_entry_timeframes)
         result['index_signals']['index_timeframes_minutes'] = own
         result['index_signals']['entry_timeframe'] = (

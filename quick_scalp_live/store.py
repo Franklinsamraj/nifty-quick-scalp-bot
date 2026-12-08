@@ -471,6 +471,25 @@ class StateStore:
                                  "open_count": int(row["open_count"] or 0)}
         return summary
 
+    def live_pnl_by_strategy(self, trading_date: date | str) -> dict[str, float]:
+        """Booked live P/L of one day for each strategy id, retired ones included."""
+        day = trading_date.isoformat() if hasattr(trading_date, "isoformat") else str(trading_date)
+        with self._lock, self._connect() as db:
+            rows = db.execute("""SELECT strategy_id, COALESCE(SUM(profit_loss), 0) FROM trades
+                                 WHERE trading_date=? AND execution_mode='live'
+                                 GROUP BY strategy_id""", (day,)).fetchall()
+        return {str(row[0]): float(row[1]) for row in rows}
+
+    def entry_times(self, trading_date: date | str, strategy_id: str,
+                    execution_mode: str) -> list[tuple[str, datetime]]:
+        """(side, entry time) of a strategy's positions opened on one day, oldest first."""
+        day = trading_date.isoformat() if hasattr(trading_date, "isoformat") else str(trading_date)
+        with self._lock, self._connect() as db:
+            rows = db.execute("""SELECT side, entry_time FROM trades
+                                 WHERE trading_date=? AND strategy_id=? AND execution_mode=?
+                                 ORDER BY entry_time""", (day, strategy_id, execution_mode)).fetchall()
+        return [(str(row[0]), datetime.fromisoformat(str(row[1]))) for row in rows]
+
     def exit_intents_for_trade(self, trade_id: str) -> list[dict[str, Any]]:
         with self._lock, self._connect() as db:
             rows = db.execute("""SELECT * FROM order_intents WHERE role IN ('EXIT', 'PARTIAL_EXIT', 'RESET_EXIT')
@@ -611,6 +630,8 @@ class StateStore:
             if position.exit_plan:
                 config["exit_plan"] = position.exit_plan
             config.setdefault("lots", position.lots)
+            # Days to expiry of the contract bought, so reviews can group by 0DTE, 1DTE ...
+            config["dte"] = self.days_to_expiry(position.symbol, position.opened_at.date().isoformat())
             return json.dumps(config, separators=(",", ":"), default=str)
         except Exception:
             return None
@@ -1050,10 +1071,14 @@ class StateStore:
                 SELECT trade_id,trading_date,execution_mode,strategy_id,side,security_id,symbol,
                        strike,lots,quantity,remaining_quantity,entry_time,entry_price,exit_time,
                        exit_price,exit_reason,profit_loss,status,broker_order_id,entry_stage,
-                       entry_index_price,exit_index_price,entry_delta,exit_delta,highest_price
+                       entry_index_price,exit_index_price,entry_delta,exit_delta,highest_price,
+                       CASE WHEN json_valid(entry_config_json)
+                            THEN json_extract(entry_config_json,'$.name') END AS strategy_name
                 FROM trades {where}
                 ORDER BY trading_date DESC, entry_time DESC LIMIT ?
             """, values).fetchall()]
+        for row in rows:
+            row['dte'] = self.days_to_expiry(row['symbol'], row['trading_date'])
         if rows:
             first = min(row['trading_date'] for row in rows)
             edits = self.exit_edits(start_day=first, end_day=max(row['trading_date'] for row in rows),
